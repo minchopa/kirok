@@ -46,14 +46,14 @@ $env:Path = "$bin;$env:Path"
 
 ## 소스 빌드 (Go 1.27, Bash)
 
-`bridge/`에서 `./scripts/build-release.sh 0.4.1`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
+`bridge/`에서 `./scripts/build-release.sh 0.4.2`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
 
 ```sh
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.4.1 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.4.1" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.4.2 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.4.2" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -399,3 +399,20 @@ curl -H "Authorization: Bearer $KIROK_TOKEN" -F file=@speech.wav -F language=ko 
 ```
 
 `capabilities.transcribe`와 `transcribe_model`은 설정 상태를 표시하며 러너 가동 여부는 실제 전사로 확인합니다. `language`와 `mode`는 선택 사항이며 `mode`는 러너로 전달하지 않습니다. 큰 파일은 임시 디스크를 거쳐 전송되고 요청 종료 시 삭제됩니다. 응답은 `{"text":"안녕","words":[{"word":"안녕","start":0,"end":1.2}],"language":"ko","model":"cohere"}` 형식이며 시각 단위는 초입니다. 단어 정보가 없으면 전체 길이가 있을 때 한 구간으로 반환하고 길이도 없으면 빈 배열을 반환합니다. 비활성 시 503, 크기 초과 시 413, 러너 실패 시 502, 시간 초과 시 504를 반환합니다.
+
+## 비공개 GitHub 릴리스 업데이트 (v0.4.2, 기본 OFF)
+
+브리지를 실행하는 PC 계정으로 `gh auth login`을 완료하고 `gh api repos/Stopthinkingman/kirok/releases/latest --jq .tag_name`으로 읽기 권한을 확인하세요. 아래 설정에서 `enabled`를 `true`로 변경한 뒤 브리지를 다시 시작하면 페어링된 기기가 최신 릴리스 설명과 설치 파일을 받을 수 있습니다.
+
+```yaml
+updates:
+  enabled: false
+  repo: Stopthinkingman/kirok
+  gh_path: ""       # 비워 두면 PATH에서 gh 탐색. 필요하면 절대 경로 지정
+  timeout_sec: 120  # 요청별 제한 시간. 다운로드 시 최신 릴리스 조회 포함
+```
+
+`repo`에는 `owner/name` 형식의 저장소만 지정하세요. `GET /v1/health`의 `capabilities.updates`는 설정의 활성화 여부를 나타냅니다. 두 업데이트 경로 모두 브리지 Bearer 토큰이 필요하며 비활성 상태에서는 HTTP 503과 `updates_disabled`를 반환합니다.
+
+- `GET /v1/updates/latest`는 태그, 제목, 본문과 허용된 에셋의 이름, 바이트 크기, 브리지 상대 URL을 반환합니다.
+- `GET /v1/updates/asset/{name}`은 최신 릴리스에 있는 150 MiB 이하의 `.apk`와 `SHA256SUMS`만 스트리밍합니다. 이전 릴리스의 파일이 404를 반환하면 최신 목록을 다시 조회하세요.

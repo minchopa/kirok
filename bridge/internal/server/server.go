@@ -23,6 +23,7 @@ import (
 	"github.com/Stopthinkingman/kirok/bridge/internal/sinks"
 	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
 	"github.com/Stopthinkingman/kirok/bridge/internal/transcribe"
+	"github.com/Stopthinkingman/kirok/bridge/internal/updates"
 )
 
 // MaxBodyBytes caps POST bodies.
@@ -33,13 +34,14 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.4.1"
+var Version = "0.4.2"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
 
 // Server is the HTTP handler.
 type Server struct {
+	updates    updates.Client
 	dispatcher *sinks.Dispatcher
 	cfg        *config.Config
 	jobs       *jobs.Manager
@@ -57,13 +59,15 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	if health == nil {
 		health = func(ctx context.Context) []provider.Status { return provider.Check(ctx, cfg) }
 	}
-	return &Server{dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health}
+	return &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health}
 }
 
 // Handler returns the routed, authenticated handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.handleHealth)
+	mux.HandleFunc("GET /v1/updates/latest", s.handleUpdates)
+	mux.HandleFunc("GET /v1/updates/asset/{name}", s.handleUpdates)
 	mux.HandleFunc("POST /v1/transcribe", s.handleTranscribe)
 	mux.HandleFunc("POST /v1/sinks/deliver", s.handleDeliver)
 	mux.HandleFunc("POST /v1/summaries", s.handleSubmit)
@@ -124,6 +128,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"fallback_order": s.cfg.FallbackOrder,
 		"version":        Version,
 		"capabilities": map[string]any{
+			"updates":          s.updates.Config.Enabled,
 			"transcribe":       s.cfg.Transcribe.Enabled && s.cfg.Transcribe.Validate() == nil,
 			"transcribe_model": s.cfg.Transcribe.Model,
 			"sinks":            s.dispatcher.Names(),

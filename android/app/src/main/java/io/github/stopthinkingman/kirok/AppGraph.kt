@@ -62,6 +62,7 @@ class AppGraph(context: Context) {
     }
 
     fun engine(id: SttEngineId, s: AppSettings): TranscribeEngine = when (id) {
+        SttEngineId.AUTO -> error("Resolve AUTO before creating a client")
         SttEngineId.GEMINI -> GeminiEngineAdapter(gemini(s))
         SttEngineId.MAI_2_5 -> MaiTranscribeClient(http,
             if (s.maiProvider == MaiProvider.AZURE) s.azureSpeechKey else s.openRouterKey,

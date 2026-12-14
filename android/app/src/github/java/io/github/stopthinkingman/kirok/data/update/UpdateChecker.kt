@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.data.update
 
 import io.github.stopthinkingman.kirok.BuildConfig
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -8,7 +9,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-data class Release(val version: String, val name: String, val apk: HttpUrl, val sums: HttpUrl?)
+data class Release(val version: String, val name: String, val apk: HttpUrl, val sums: HttpUrl?, val viaBridge: Boolean = false)
+
+internal fun AppSettings.updateUrl(path: String): HttpUrl {
+    require(bridgeConfigured && bridgeCapabilities.updates)
+    return bridgeUrl.trimEnd('/').toHttpUrl().newBuilder().addPathSegments("v1/updates/$path").build()
+}
+
+internal fun AppSettings.updateRequest(path: String) = Request.Builder()
+    .url(updateUrl(path)).header("Authorization", "Bearer $bridgeToken").build()
 
 internal fun isNewer(candidate: String, current: String): Boolean {
     fun parts(value: String): List<Long> {
@@ -28,19 +37,26 @@ internal fun HttpUrl.checkedAsset(redirect: Boolean = false): HttpUrl {
     return this
 }
 
-internal fun parseRelease(json: String, current: String): Release? {
+internal fun parseRelease(json: String, current: String, bridge: AppSettings? = null): Release? {
     val root = Json.parseToJsonElement(json).jsonObject
     val tag = root.getValue("tag_name").jsonPrimitive.content
     if (!isNewer(tag, current)) return null
     val assets = root.getValue("assets").jsonArray.map { it.jsonObject }
     fun JsonObject.name() = getValue("name").jsonPrimitive.content
-    fun JsonObject.url() = getValue("browser_download_url").jsonPrimitive.content.toHttpUrl().checkedAsset()
+    fun JsonObject.url(): HttpUrl {
+        if (bridge == null) return getValue("browser_download_url").jsonPrimitive.content.toHttpUrl().checkedAsset()
+        val path = "asset/" + name()
+        val relative = (get("url") ?: getValue("browser_download_url")).jsonPrimitive.content
+        require(relative == "/v1/updates/$path")
+        return bridge.updateUrl(path)
+    }
     val apk = assets.firstOrNull { it.name().startsWith("kirok-") && it.name().endsWith("-github-release.apk") }
         ?: assets.firstOrNull { it.name().endsWith(".apk") }
         ?: return null
     require(Regex("""[a-zA-Z0-9._+-]+""").matches(apk.name()))
     val sums = assets.firstOrNull { it.name() == "SHA256SUMS" }
-    return Release(tag.removePrefix("v"), apk.name(), apk.url(), sums?.url())
+    require(bridge == null || sums != null)
+    return Release(tag.removePrefix("v"), apk.name(), apk.url(), sums?.url(), bridge != null)
 }
 
 internal val updateClient = OkHttpClient.Builder()
@@ -52,14 +68,19 @@ internal val updateClient = OkHttpClient.Builder()
 class UpdateChecker(client: OkHttpClient = updateClient) {
     private val api = client.newBuilder().callTimeout(15, TimeUnit.SECONDS).followRedirects(false).build()
 
-    fun latest(current: String = BuildConfig.VERSION_NAME): Release? {
+    fun latest(current: String = BuildConfig.VERSION_NAME, bridge: AppSettings? = null): Release? {
         val request = Request.Builder()
             .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .build()
-        return api.newCall(request).execute().use {
+        api.newCall(request).execute().use {
+            if (it.isSuccessful) return parseRelease(it.body!!.string(), current)
+            check(it.code == 403 || it.code == 404)
+        }
+        val settings = requireNotNull(bridge)
+        return api.newCall(settings.updateRequest("latest")).execute().use {
             check(it.isSuccessful)
-            parseRelease(it.body!!.string(), current)
+            parseRelease(it.body!!.string(), current, settings)
         }
     }
 }

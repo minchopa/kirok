@@ -10,8 +10,10 @@ import java.nio.ShortBuffer
 
 class SttBudgetTest {
     @Test fun ratesAndCards() {
-        assertEquals(listOf(3200L,1667L,0L), SttEngineId.entries.map { BudgetGuard(it.microsPerMinute).estimateMicros(60000) })
-        for (id in SttEngineId.entries) {
+        val engines = SttEngineId.entries.filterNot { it == SttEngineId.AUTO }
+        assertEquals(SttEngineId.AUTO, EngineCards.cards.keys.first())
+        assertEquals(listOf(3200L,1667L,0L), engines.map { BudgetGuard(it.microsPerMinute).estimateMicros(60000) })
+        for (id in engines) {
             val card = EngineCards.cards.getValue(id)
             assertTrue(card.facts.contains(if (id.microsPerMinute == 0L) "$0" else Money.format(id.microsPerMinute * 60)))
             assertEquals(id.caps.maxVocabulary > 0, card.facts.contains("1,000"))

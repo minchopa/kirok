@@ -57,6 +57,7 @@ class SettingsRepository internal constructor(
         val LAST_PERIODIC = longPreferencesKey("last_periodic")
         val LAST_SCAN = longPreferencesKey("last_scan")
         val ENGINE = stringPreferencesKey("stt_engine")
+        val PREFER_COST = booleanPreferencesKey("stt_prefer_cost")
         val PROVIDER = stringPreferencesKey("stt_mai_provider")
         val ROUTER = stringPreferencesKey("enc_openrouter_key")
         val AZURE = stringPreferencesKey("enc_azure_speech_key")
@@ -114,6 +115,7 @@ class SettingsRepository internal constructor(
             lastPeriodicRunMs = this[K.LAST_PERIODIC] ?: 0,
             lastScanMs = this[K.LAST_SCAN] ?: 0,
             sttEngine = SttEngineId.entries.find { it.key == this[K.ENGINE] } ?: SttEngineId.GEMINI,
+            sttPreferCost = this[K.PREFER_COST] ?: false,
             maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
             openRouterKey = secret(K.ROUTER),
             azureSpeechKey = secret(K.AZURE),
@@ -236,9 +238,15 @@ class SettingsRepository internal constructor(
         // Commit the Room hold first. A failed settings write can only leave rows paused.
         if (current.sttEngine != id) holdPending()
         store.edit {
-            it[K.TARGETS] = it.toSettings().consentedEngines + id.key
+            val targets = if (id == SttEngineId.AUTO) setOf(id.key, SttEngineId.GEMINI.key, SttEngineId.MAI_2_5.key) else setOf(id.key)
+            it[K.TARGETS] = it.toSettings().consentedEngines + targets
             it[K.ENGINE] = id.key
         }
+    }
+
+    suspend fun setSttPreferCost(enabled: Boolean) = withTranscriptionTarget { current ->
+        if (current.sttEngine == SttEngineId.AUTO && current.sttPreferCost != enabled) holdPending()
+        store.edit { it[K.PREFER_COST] = enabled }
     }
 
     suspend fun setMaiProvider(provider: MaiProvider) = withTranscriptionTarget { current ->

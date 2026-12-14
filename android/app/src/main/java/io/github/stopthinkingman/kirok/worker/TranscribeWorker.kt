@@ -81,7 +81,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val id = rec.id
         if (TranscribeQueue.submissionUnknown(rec)) return needsAction(rec, s, TranscribeQueue.LOST_RESPONSE)
         if (!s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
-        val engine = rec.interactionId?.let(EngineRef::engineOf) ?: s.sttEngine
+        val engine = rec.interactionId?.let(EngineRef::engineOf) ?: s.resolveEngine(rec.durationMs)
+            ?: return needsAction(rec, s, requireNotNull(s.transcribeNotReadyReason))
         val client = g.engine(engine, s)
         val resuming = rec.interactionId != null
         if (engine == SttEngineId.MAI_2_5 && resuming) {
@@ -253,6 +254,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun retry(rec: RecordingEntity, original: AppSettings, reason: String) {
         g.settings.withTranscriptionTarget { current ->
             val changed = current.sttEngine != original.sttEngine || current.maiProvider != original.maiProvider
+                || current.resolveEngine(rec.durationMs) != original.resolveEngine(rec.durationMs)
             if (changed && g.recordings.get(rec.id)?.interactionId == null) {
                 g.recordings.transition(rec.id, RecordingState.NEEDS_ACTION, TranscribeQueue.ENGINE_CHANGED) {
                     it.copy(autoEligible = false)

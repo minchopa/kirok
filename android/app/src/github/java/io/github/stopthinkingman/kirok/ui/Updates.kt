@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.stopthinkingman.kirok.data.update.*
+import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.GtBanner
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.Tone
@@ -25,6 +26,7 @@ import kotlinx.coroutines.*
 import java.io.File
 
 class Updates(app: Application) : AndroidViewModel(app) {
+    private val settings = app.graph.settings
     private val prefs = app.getSharedPreferences("updates", 0)
     var release by mutableStateOf<Release?>(null)
         private set
@@ -46,7 +48,7 @@ class Updates(app: Application) : AndroidViewModel(app) {
         checking = true
         viewModelScope.launch {
             try {
-                val latest = withContext(Dispatchers.IO) { UpdateChecker().latest() }
+                val latest = withContext(Dispatchers.IO) { UpdateChecker().latest(bridge = settings.current()) }
                 release = latest?.takeIf { manual || it.version != prefs.getString("hidden", null) }
                 if (manual && latest == null) notifyUser("현재 최신 버전입니다.")
             } catch (e: CancellationException) {
@@ -71,7 +73,7 @@ class Updates(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 ready = withContext(Dispatchers.IO) {
-                    UpdateDownloader().download(getApplication<Application>().cacheDir, target) {
+                    UpdateDownloader(bridge = if (target.viaBridge) settings.current() else null).download(getApplication<Application>().cacheDir, target) {
                         ensureActive()
                         progress = it
                     }

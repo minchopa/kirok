@@ -11,6 +11,8 @@ const val LOCAL_DISABLED = "PC의 로컬 전사가 꺼져 있어요. PC를 켜�
 data class EngineCaps(val diarizeMaxMs: Long?, val maxVocabulary: Int, val maxAudioMs: Long?, val resumable: Boolean)
 
 enum class SttEngineId(val key: String, val wire: String, val microsPerMinute: Long, val caps: EngineCaps) {
+    // Conservative preview rate when no key is configured. Never submitted directly.
+    AUTO("auto", "auto", 3200, EngineCaps(MAI_MAX_MS, 1000, null, false)),
     GEMINI("gemini", TRANSCRIBE_MODEL, 3200, EngineCaps(DIARIZATION_MAX_MS, 1000, null, true)),
     MAI_2_5("mai", "mai-transcribe-2.5", 1667, EngineCaps(MAI_MAX_MS, 1000, MAI_MAX_MS, false)),
     LOCAL_COHERE("local", "cohere-transcribe-2.0-nano", 0, EngineCaps(null, 0, null, true))

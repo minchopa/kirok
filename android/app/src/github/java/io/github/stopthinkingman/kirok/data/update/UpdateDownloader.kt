@@ -1,16 +1,25 @@
 package io.github.stopthinkingman.kirok.data.update
 
 import io.github.stopthinkingman.kirok.util.Hashing
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
 import java.io.File
 
-class UpdateDownloader(client: OkHttpClient = updateClient) {
+class UpdateDownloader(client: OkHttpClient = updateClient, private val bridge: AppSettings? = null) {
     private val http = client.newBuilder().followRedirects(false).build()
 
-    private fun <T> fetch(asset: HttpUrl, read: (ResponseBody) -> T): T {
+    private fun <T> fetch(asset: HttpUrl, bridgeName: String?, read: (ResponseBody) -> T): T {
+        if (bridgeName != null) {
+            val request = requireNotNull(bridge).updateRequest("asset/$bridgeName")
+            require(request.url == asset)
+            http.newCall(request).execute().use {
+                check(it.isSuccessful)
+                return read(it.body!!)
+            }
+        }
         var url = asset.checkedAsset()
         repeat(5) {
             val request = Request.Builder().url(url).build()
@@ -27,7 +36,8 @@ class UpdateDownloader(client: OkHttpClient = updateClient) {
         val dir = File(cacheDir, "exports/updates").apply { mkdirs() }
         val temp = File.createTempFile("update-", ".part", dir)
         try {
-            fetch(release.apk) { body ->
+            require(!release.viaBridge || release.sums != null)
+            fetch(release.apk, release.name.takeIf { release.viaBridge }) { body ->
                 val size = body.contentLength()
                 val input = body.byteStream()
                 temp.outputStream().use { output ->
@@ -45,7 +55,7 @@ class UpdateDownloader(client: OkHttpClient = updateClient) {
             }
             release.sums?.let { sums ->
                 progress("무결성 확인 중")
-                val expected = fetch(sums) { body ->
+                val expected = fetch(sums, "SHA256SUMS".takeIf { release.viaBridge }) { body ->
                     val entry = Regex("""([a-fA-F0-9]{64})\s+\*?(?:\./)?${Regex.escape(release.name)}""")
                     body.string().lineSequence().mapNotNull { entry.matchEntire(it)?.groupValues?.get(1) }.single()
                 }

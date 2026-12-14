@@ -49,6 +49,17 @@ class TranscribeQueueTest {
             settings.setMaiProvider(MaiProvider.AZURE)
             assertEquals(RecordingState.NEEDS_ACTION, rows.first().state)
             assertEquals(listOf(resume, summary), rows.drop(1))
+            for (target in listOf(SttEngineId.AUTO, SttEngineId.MAI_2_5)) {
+                rows = listOf(rec(1, RecordingState.QUEUED), rec(2, RecordingState.RETRYING), resume)
+                settings.selectEngine(target)
+                assertTrue(rows.take(2).all { it.state == RecordingState.NEEDS_ACTION && !it.autoEligible })
+                assertEquals(resume, rows.last())
+                if (target == SttEngineId.AUTO) {
+                    assertTrue(settings.current().consentedEngines.containsAll(setOf("auto", "gemini", "mai")))
+                    settings.setSttPreferCost(true)
+                    assertTrue(settings.current().sttPreferCost)
+                }
+            }
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             dir.deleteRecursively()

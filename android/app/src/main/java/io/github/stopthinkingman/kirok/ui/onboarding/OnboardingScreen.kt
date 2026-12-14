@@ -108,7 +108,7 @@ fun OnboardingScreen(settings: AppSettings) {
                     GtButton("다음", {
                         page = if (settings.sttEngine == SttEngineId.GEMINI) Page.KEY_WHY else Page.BRIDGE
                     }, Modifier.fillMaxWidth(), enabled = settings.sttEngine.key in settings.consentedEngines &&
-                        (settings.sttEngine != SttEngineId.MAI_2_5 || settings.transcribeNotReadyReason == null))
+                        (settings.sttEngine !in setOf(SttEngineId.MAI_2_5, SttEngineId.AUTO) || settings.transcribeNotReadyReason == null))
                 }
                 Page.KEY_WHY -> KeyWhyStep(onHowTo = { page = Page.KEY_GET }, onHaveKey = { page = Page.KEY_PASTE })
                 Page.KEY_GET -> KeyGetStep(onNext = { page = Page.KEY_PASTE })

@@ -58,7 +58,7 @@ class MaiTranscribeClientTest {
             assertEquals("two", t.words.last().text)
             val req = server.takeRequest()
             assertEquals("/speechtotext/transcriptions:transcribe?api-version=2025-10-15", req.path)
-            assertEquals("test", req.getHeader("Ocp-Apim-Subscription-Key"))
+            assertEquals("tok-123", req.getHeader("Ocp-Apim-Subscription-Key"))
             val body = req.body.readUtf8()
             assertPrivateUpload(req, body)
             listOf("definition", "MAI-Transcribe-2.5", "timestamps", "diarization", "phraseList", "name=\"audio\"")

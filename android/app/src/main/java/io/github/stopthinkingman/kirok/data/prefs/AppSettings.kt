@@ -78,6 +78,7 @@ data class AppSettings(
     val checklistAcked: Set<String> = emptySet(),
     /** The home start-checklist card was hidden (설정 > 도움말 reopens it). */
     val sttEngine: SttEngineId = SttEngineId.GEMINI,
+    val sttPreferCost: Boolean = false,
     val maiProvider: MaiProvider = MaiProvider.OPENROUTER,
     val openRouterKey: String = "",
     val azureSpeechKey: String = "",
@@ -85,11 +86,21 @@ data class AppSettings(
     val consentedEngines: Set<String> = if (consentGiven) setOf("gemini") else emptySet(),
     val checklistHidden: Boolean = false,
 ) {
-    val sttBudget get() = BudgetGuard(sttEngine.microsPerMinute)
+    private val maiConfigured get() = when (maiProvider) {
+        MaiProvider.OPENROUTER -> openRouterKey.isNotBlank()
+        MaiProvider.AZURE -> azureSpeechKey.isNotBlank() && validAzureEndpoint(azureEndpoint)
+    }
+    fun resolveEngine(durationMs: Long) = if (sttEngine == SttEngineId.AUTO)
+        SttRouter.resolve(durationMs, geminiConfigured, maiConfigured, sttPreferCost) else sttEngine
+
+    val sttBudget get() = BudgetGuard(sttEngine.microsPerMinute) { duration ->
+        (resolveEngine(duration) ?: sttEngine).microsPerMinute
+    }
     fun costLabel(cost: Long) = if (sttEngine == SttEngineId.LOCAL_COHERE) "무료(내 PC)" else io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
     val transcribeNotReadyReason get() = notReadyReason(sttEngine)
     fun notReadyReason(id: SttEngineId): String? = when {
         !consentGiven || id.key !in consentedEngines -> "데이터 전송 동의가 필요합니다"
+        id == SttEngineId.AUTO && !geminiConfigured && !maiConfigured -> "설정에서 Gemini 또는 MAI API 키를 입력해 주세요"
         id == SttEngineId.GEMINI && !geminiConfigured -> "설정에서 Gemini API 키를 입력해 주세요"
         id == SttEngineId.MAI_2_5 && maiProvider == MaiProvider.AZURE ->
             if (azureSpeechKey.isBlank() || !validAzureEndpoint(azureEndpoint)) "Azure Speech 키와 리소스 엔드포인트를 확인해 주세요" else null

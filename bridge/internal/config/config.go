@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -50,6 +52,7 @@ type ProviderConfig struct {
 
 // Config is the on-disk bridge configuration.
 type Config struct {
+	Updates       UpdatesConfig    `yaml:"updates"`
 	Transcribe    TranscribeConfig `yaml:"transcribe"`
 	Sinks         sinks.Config     `yaml:"sinks,omitempty"`
 	Listen        string           `yaml:"listen"`
@@ -68,6 +71,7 @@ type Config struct {
 // Default returns a configuration with every default filled in and no token.
 func Default() *Config {
 	return &Config{
+		Updates:       UpdatesConfig{Repo: "Stopthinkingman/kirok", TimeoutSec: 120},
 		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", MaxBodyMB: 50, TimeoutSec: 600},
 		Listen:        "127.0.0.1:8787",
 		FallbackOrder: append([]string(nil), DefaultFallbackOrder...),
@@ -127,6 +131,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	var onDisk Config
+	onDisk.Updates = cfg.Updates
 	onDisk.Transcribe = cfg.Transcribe
 	if err := yaml.Unmarshal(data, &onDisk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -143,6 +148,7 @@ func merge(dst, src *Config) {
 		dst.Listen = src.Listen
 	}
 	dst.Token = src.Token
+	dst.Updates = src.Updates
 	dst.Transcribe = src.Transcribe
 	dst.Sinks = src.Sinks
 	dst.PublicURL = src.PublicURL
@@ -176,6 +182,9 @@ func merge(dst, src *Config) {
 
 // Validate checks provider names in the fallback order.
 func (c *Config) Validate() error {
+	if err := c.Updates.Validate(); err != nil {
+		return err
+	}
 	if err := c.Transcribe.Validate(); err != nil {
 		return err
 	}
@@ -248,6 +257,28 @@ func (c TranscribeConfig) Validate() error {
 	}
 	if c.TimeoutSec < 1 || int64(c.TimeoutSec) > int64((1<<63-1)/time.Second)-30 || c.Model == "" {
 		return errors.New("invalid transcribe.timeout_sec or model")
+	}
+	return nil
+}
+
+type UpdatesConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	Repo       string `yaml:"repo"`
+	GHPath     string `yaml:"gh_path,omitempty"`
+	TimeoutSec int    `yaml:"timeout_sec"`
+}
+
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9_.-]+$`)
+
+func (c UpdatesConfig) Validate() error {
+	if c == (UpdatesConfig{}) {
+		return nil
+	}
+	if !repoPattern.MatchString(c.Repo) || path.Base(c.Repo) == "." || path.Base(c.Repo) == ".." {
+		return errors.New("updates.repo must be owner/name")
+	}
+	if c.TimeoutSec < 1 || int64(c.TimeoutSec) > int64((1<<63-1)/time.Second)-30 {
+		return errors.New("invalid updates.timeout_sec")
 	}
 	return nil
 }
