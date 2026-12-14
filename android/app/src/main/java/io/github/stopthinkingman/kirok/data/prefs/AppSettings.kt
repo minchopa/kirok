@@ -1,0 +1,95 @@
+package io.github.stopthinkingman.kirok.data.prefs
+
+import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.folders.FolderRules
+import io.github.stopthinkingman.kirok.data.model.RecordingType
+import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
+
+enum class ThemeMode(val labelKo: String) { SYSTEM("시스템 설정"), LIGHT("라이트"), DARK("다크") }
+
+data class AppSettings(
+    val consentGiven: Boolean = false,
+    val consentAtMs: Long = 0,
+    val onboardingDone: Boolean = false,
+    /** Only recordings added after this instant are processed automatically. */
+    val installTimestampMs: Long = 0,
+    val watchFolders: List<String> = DEFAULT_FOLDERS,
+    /** Optional SAF tree URIs (for devices where recordings are not indexed by MediaStore). */
+    val safTreeUris: List<String> = emptyList(),
+    val safSince: Map<String, Long> = emptyMap(),
+    val autoVoice: Boolean = true,
+    val autoCall: Boolean = true,
+    val minDurationSec: Int = 10,
+    val monthlyBudgetMicros: Long = BudgetGuard.DEFAULT_MONTHLY_BUDGET_MICROS,
+    val cellularLimitBytes: Long = UploadPolicy.DEFAULT_CELLULAR_LIMIT_BYTES,
+    val providerPriority: List<String> = DEFAULT_PROVIDERS,
+    val vocabulary: List<String> = emptyList(),
+    val lastPeriodicRunMs: Long = 0,
+    val lastScanMs: Long = 0,
+    // Secrets (decrypted in memory only; encrypted at rest with the Android Keystore)
+    val geminiApiKey: String = "",
+    val bridgeUrl: String = "",
+    val bridgeToken: String = "",
+    // ---- v2
+    /**
+     * When each watched folder was switched on (normalized folder → epoch ms). Files added to a folder before it
+     * was enabled are held (never auto-billed). A missing entry means "since install" (existing users, defaults).
+     */
+    val watchFolderSince: Map<String, Long> = emptyMap(),
+    /** Sub-folders explicitly switched off under a watched parent (longest rule wins, see [FolderRules]). */
+    val excludedFolders: List<String> = emptyList(),
+    /** Template for voice recordings (call folders always use `call`). */
+    val defaultTemplate: RecordingType = RecordingType.AUTO,
+    /** Last capabilities reported by the bridge's /v1/health. */
+    val bridgeCapabilities: BridgeCapabilities = BridgeCapabilities.LEGACY,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    // ---- v3
+    /** DataStore folders were copied into `watch_sources` (closed-fail flag, §3.5). */
+    val sourcesMigrated: Boolean = false,
+    val todosMigrated: Boolean = false,
+    val glossaryMigrated: Boolean = false,
+    /** §5: home record button visible (설정 > 녹음). */
+    val showRecordButton: Boolean = true,
+    /** §5.1: queue a finished in-app recording without the end sheet (cost shown in a snackbar). */
+    val recordAutoProcess: Boolean = true,
+    /** §5.7: one-time notice before the first recording. */
+    val recorderNoticeShown: Boolean = false,
+    // ---- v3 Phase 2
+    /** §6.7: one-time notice before the first multi-recording question. */
+    val crossAskNoticeShown: Boolean = false,
+    /** §6.8 home sort (enum name of [io.github.stopthinkingman.kirok.data.organize.RecordingSort]). */
+    val homeSort: String = "NEWEST",
+    /** §6.9 global extra template rule (JSON [io.github.stopthinkingman.kirok.data.summaries.AutoRule]); null = none. */
+    val globalAutoRule: String? = null,
+    /** §6.9 summary language ("" = same as the transcript). */
+    val summaryLanguage: String = "",
+    // ---- v3.1
+    /** §1.1: transcription/summary/polish/Ask only on an unmetered network (default off = v3 behaviour). */
+    val wifiOnly: Boolean = false,
+    /** §2.2: the one-time home card with the automatic device index result. */
+    val indexOfferShown: Boolean = false,
+    /** §2.5: last index filter — period, length and kind only (JSON of [io.github.stopthinkingman.kirok.data.index.SavedIndexFilter]). */
+    val indexFilter: String? = null,
+    // ---- v0.2 (Kirok public release, RELEASE_PLAN §2.2)
+    /** Start-checklist items the user marked done by hand (wire ids of [io.github.stopthinkingman.kirok.ui.home.ChecklistItem]). */
+    val checklistAcked: Set<String> = emptySet(),
+    /** The home start-checklist card was hidden (설정 > 도움말 reopens it). */
+    val checklistHidden: Boolean = false,
+) {
+    fun sameBridge(other: AppSettings) = bridgeUrl == other.bridgeUrl && bridgeToken == other.bridgeToken
+
+    val bridgeConfigured: Boolean get() = bridgeUrl.isNotBlank() && bridgeToken.isNotBlank()
+    val geminiConfigured: Boolean get() = geminiApiKey.isNotBlank()
+
+    /** Activation time of the folder rule governing [relativePath]. */
+    fun folderActiveSinceMs(relativePath: String?): Long =
+        FolderRules.activeSince(FolderRules.governingFolder(relativePath, watchFolders, excludedFolders), watchFolderSince, installTimestampMs)
+
+    companion object {
+        val DEFAULT_FOLDERS = listOf("Recordings/Voice Recorder/", "Recordings/Call/")
+        val DEFAULT_PROVIDERS = listOf("agy", "claude", "codex")
+        val ALL_PROVIDERS = listOf("agy", "claude", "codex")
+        const val MAX_VOCABULARY = 1000
+    }
+}

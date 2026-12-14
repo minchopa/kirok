@@ -1,0 +1,37 @@
+# systemd --user unit for the Kirok summary bridge.
+#
+# Install:
+#   install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
+#   install -Dm644 deploy/kirok-bridge.service ~/.config/systemd/user/kirok-bridge.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now kirok-bridge
+#   loginctl enable-linger "$USER"   # keep running while logged out
+#
+# The CLIs (agy, claude, codex) must already be logged in with your
+# subscription accounts in this user's HOME. API-key variables are
+# stripped from every CLI run by the bridge itself.
+
+[Unit]
+Description=Kirok subscription AI summary bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# user services do not inherit the login shell PATH; the CLIs live in ~/.local/bin
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/kirok-bridge serve
+Restart=on-failure
+RestartSec=5
+# serve waits up to ~40s on SIGTERM (HTTP drain + in-flight job cleanup)
+TimeoutStopSec=60
+
+# Hardening that still lets the CLIs read/write their own state under HOME
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h %t
+UMask=0077
+
+[Install]
+WantedBy=default.target

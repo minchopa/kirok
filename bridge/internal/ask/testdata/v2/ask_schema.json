@@ -1,0 +1,1 @@
+{"additionalProperties":false,"properties":{"answer":{"type":"string"},"citations":{"items":{"additionalProperties":false,"properties":{"quote":{"type":"string"},"t":{"type":"string"}},"required":["t","quote"],"type":"object"},"type":"array"},"follow_ups":{"items":{"type":"string"},"type":"array"}},"required":["answer","citations","follow_ups"],"type":"object"}

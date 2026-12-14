@@ -1,0 +1,28 @@
+# ---- kotlinx.serialization ----
+-keepattributes *Annotation*, InnerClasses, Signature, Exceptions
+-dontnote kotlinx.serialization.**
+-keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
+-keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
+-keep,includedescriptorclasses class io.github.stopthinkingman.kirok.**$$serializer { *; }
+-keepclassmembers class io.github.stopthinkingman.kirok.** { *** Companion; }
+-keepclasseswithmembers class io.github.stopthinkingman.kirok.** { kotlinx.serialization.KSerializer serializer(...); }
+-keep @kotlinx.serialization.Serializable class io.github.stopthinkingman.kirok.** { *; }
+
+# ---- OkHttp ----
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# ---- Room (entities/DAO generated code) ----
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep @androidx.room.Entity class * { *; }
+
+# ---- WorkManager workers are instantiated reflectively ----
+-keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+
+# Never log secrets: strip verbose/debug logging in release.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

@@ -1,0 +1,109 @@
+package io.github.stopthinkingman.kirok
+
+import io.github.stopthinkingman.kirok.data.db.DbMigrations
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Guards MIGRATION_1_2 against drift from the schema Room exports (schemas/…/2.json). Full structural equality
+ * (v1 + migration == fresh v2, via sqlite PRAGMAs) was verified when writing it; this keeps the copied SQL honest.
+ */
+class MigrationSqlTest {
+    private fun schema(v: Int) = Json.parseToJsonElement(
+        File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/$v.json").readText(),
+    ).jsonObject["database"]!!.jsonObject
+
+    private fun entity(v: Int, table: String) = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        .first { it["tableName"]!!.jsonPrimitive.content == table }
+
+    private fun sql(e: kotlinx.serialization.json.JsonObject, table: String) =
+        e["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table)
+
+    @Test
+    fun schemaVersionsExported() {
+        assertEquals(2, schema(2)["version"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test
+    fun ftsStatementMatchesExportedSchema() {
+        assertEquals(sql(entity(2, "recordings_fts"), "recordings_fts"), DbMigrations.FTS_V2_CREATE)
+        assertTrue(DbMigrations.FTS_V2_CREATE in DbMigrations.V1_TO_V2)
+    }
+
+    @Test
+    fun newTablesAndIndicesMatchExportedSchema() {
+        for (t in listOf("ask_messages", "highlights")) {
+            val e = entity(2, t)
+            assertTrue("$t table", sql(e, t) in DbMigrations.V1_TO_V2)
+            e["indices"]!!.jsonArray.forEach { idx ->
+                assertTrue("$t index", idx.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", t) in DbMigrations.V1_TO_V2)
+            }
+        }
+        val recIdx = entity(2, "recordings")["indices"]!!.jsonArray.map { it.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", "recordings") }
+        assertTrue(recIdx.any { it in DbMigrations.V1_TO_V2 && "deletedAtMs" in it })
+    }
+
+    @Test
+    fun everyNewRecordingsColumnIsAdded() {
+        fun cols(v: Int) = entity(v, "recordings")["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content }.toSet()
+        val added = cols(2) - cols(1)
+        assertEquals(setOf("deletedAtMs", "starred", "starredAtMs", "userNote", "titleEdited", "includeMindmap", "tags"), added)
+        added.forEach { c -> assertTrue(c, DbMigrations.V1_TO_V2.any { it.startsWith("ALTER TABLE `recordings` ADD COLUMN `$c`") }) }
+        // NOT NULL columns need SQL defaults matching @ColumnInfo(defaultValue = "0")
+        val v2Fields = entity(2, "recordings")["fields"]!!.jsonArray.map { it.jsonObject }
+        listOf("starred", "titleEdited").forEach { c ->
+            val f = v2Fields.first { it["columnName"]!!.jsonPrimitive.content == c }
+            assertEquals("0", f["defaultValue"]!!.jsonPrimitive.content)
+            assertTrue(DbMigrations.V1_TO_V2.any { it.contains("`$c` INTEGER NOT NULL DEFAULT 0") })
+        }
+    }
+}
+
+/** MIGRATION_2_3 statements against `schemas/…/3.json` (every new table, index, column and the FTS table). */
+class MigrationSqlV3Test {
+    private fun schema(v: Int) = Json.parseToJsonElement(
+        File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/$v.json").readText(),
+    ).jsonObject["database"]!!.jsonObject
+
+    private fun entities(v: Int) = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        .associateBy { it["tableName"]!!.jsonPrimitive.content }
+
+    private fun sql(raw: String, table: String) = raw.replace("\${TABLE_NAME}", table)
+
+    @Test
+    fun everyNewTableAndIndexIsCreated() {
+        val v2 = entities(2)
+        val v3 = entities(3)
+        val created = v3.keys - v2.keys
+        assertEquals(13, created.size)
+        for (t in created) {
+            val e = v3.getValue(t)
+            assertTrue("$t table", sql(e["createSql"]!!.jsonPrimitive.content, t) in DbMigrations.V2_TO_V3)
+            e["indices"]?.jsonArray?.forEach { idx ->
+                assertTrue("$t index", sql(idx.jsonObject["createSql"]!!.jsonPrimitive.content, t) in DbMigrations.V2_TO_V3)
+            }
+        }
+    }
+
+    @Test
+    fun recordingsColumnsIndicesAndFts() {
+        val v2 = entities(2).getValue("recordings")
+        val v3 = entities(3).getValue("recordings")
+        fun cols(e: kotlinx.serialization.json.JsonObject) = e["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content }.toSet()
+        val added = cols(v3) - cols(v2)
+        assertEquals(setOf("sourceId", "contentTimeMs", "volume", "transcriptRev", "collectionId", "askExcluded", "searchExtra"), added)
+        added.forEach { c -> assertTrue(c, DbMigrations.V2_TO_V3.any { it.startsWith("ALTER TABLE `recordings` ADD COLUMN `$c`") }) }
+        val newIdx = v3["indices"]!!.jsonArray.map { sql(it.jsonObject["createSql"]!!.jsonPrimitive.content, "recordings") } -
+            v2["indices"]!!.jsonArray.map { sql(it.jsonObject["createSql"]!!.jsonPrimitive.content, "recordings") }.toSet()
+        assertEquals(3, newIdx.size)
+        newIdx.forEach { assertTrue(it, it in DbMigrations.V2_TO_V3) }
+        assertEquals(sql(entities(3).getValue("recordings_fts")["createSql"]!!.jsonPrimitive.content, "recordings_fts"), io.github.stopthinkingman.kirok.data.db.DbMigrationsV3.FTS_V3_CREATE)
+        assertEquals(3, schema(3)["version"]!!.jsonPrimitive.content.toInt())
+    }
+}

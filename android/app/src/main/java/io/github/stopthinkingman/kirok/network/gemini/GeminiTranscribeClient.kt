@@ -1,0 +1,313 @@
+package io.github.stopthinkingman.kirok.network.gemini
+
+import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.util.await
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+
+/**
+ * Client for Gemini Files API (resumable upload) + Interactions API (`gemini-transcribe-1`).
+ * Authentication uses only the `x-goog-api-key` header (never a URL query parameter).
+ */
+class GeminiTranscribeClient(
+    private val http: OkHttpClient,
+    private val apiKey: () -> String,
+    baseUrl: String = DEFAULT_GEMINI_BASE_URL,
+    private val chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE,
+    private val pollIntervalMs: Long = 5_000,
+    private val maxPollIntervalMs: Long = 30_000,
+    private val maxPollDurationMs: Long = 2 * 60 * 60 * 1000L,
+    private val fileActivePollMs: Long = 2_000,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val base: HttpUrl = baseUrl.toHttpUrl()
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    init {
+        require(chunkSizeBytes > 0 && chunkSizeBytes % UPLOAD_GRANULARITY == 0) {
+            "chunk size must be a multiple of 256 KiB"
+        }
+    }
+
+    /**
+     * Full pipeline: upload → wait ACTIVE → create background interaction → poll → result.
+     * The remote audio file is deleted in `finally` (under [NonCancellable]) on success, on any terminal
+     * failure (interaction failed, poll timeout, auth/protocol errors) and on cancellation before an
+     * interaction exists. It is kept only while a created interaction may still be running
+     * (worker cancelled or a retryable error mid-poll) so that [resume] can finish and delete it.
+     */
+    suspend fun transcribe(
+        audio: AudioSource,
+        options: TranscriptionOptions,
+        listener: TranscribeListener = object : TranscribeListener {},
+    ): Transcript {
+        var remote: RemoteFile? = null
+        var interactionId: String? = null
+        var finished = false
+        try {
+            remote = uploadFile(audio)
+            listener.onFileUploaded(remote.name)
+            val active = awaitFileActive(remote)
+            listener.onSubmitting()
+            interactionId = createInteraction(active, audio.mimeType, options)
+            listener.onInteractionCreated(interactionId)
+            return pollInteraction(interactionId).also { finished = true }
+        } catch (e: GeminiException) {
+            if (!e.retryable) finished = true // terminal failure: the interaction will not be resumed
+            throw e
+        } finally {
+            // While a created interaction may still be running (cancelled worker, network/timeout error) the
+            // input file must stay: resume() polls it later and deletes it then.
+            if (remote != null && (interactionId == null || finished)) deleteRemoteQuietly(remote.name, listener)
+        }
+    }
+
+    /**
+     * Resume after process death: poll the stored interaction only (no re-upload, no re-billing),
+     * then delete the remote file once the interaction reached a terminal state (success, failure,
+     * poll timeout). Cancellation / retryable errors keep it for the next resume.
+     */
+    suspend fun resume(
+        interactionId: String,
+        remoteFileName: String?,
+        listener: TranscribeListener = object : TranscribeListener {},
+    ): Transcript {
+        var finished = false
+        try {
+            return pollInteraction(interactionId).also { finished = true }
+        } catch (e: GeminiException) {
+            if (!e.retryable) finished = true
+            throw e
+        } finally {
+            if (finished) remoteFileName?.let { deleteRemoteQuietly(it, listener) }
+        }
+    }
+
+    // ---------------------------------------------------------------- Files API
+
+    suspend fun uploadFile(audio: AudioSource): RemoteFile {
+        val startUrl = base.newBuilder().addPathSegments("upload/v1beta/files").build()
+        val meta = buildJsonObject { putJsonObject("file") { put("display_name", audio.displayName) } }
+        val start = Request.Builder().url(startUrl)
+            .header(API_KEY_HEADER, key())
+            .header("X-Goog-Upload-Protocol", "resumable")
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Header-Content-Length", audio.sizeBytes.toString())
+            .header("X-Goog-Upload-Header-Content-Type", audio.mimeType)
+            .post(meta.toString().toRequestBody(JSON))
+            .build()
+        val uploadUrl = execute(start) { resp ->
+            resp.header("X-Goog-Upload-URL") ?: resp.header("x-goog-upload-url")
+                ?: throw GeminiException.Protocol("업로드 URL(X-Goog-Upload-URL)이 없습니다")
+        }
+
+        var offset = 0L
+        var finalBody: JsonObject? = null
+        audio.open().use { input ->
+            val buf = ByteArray(chunkSizeBytes)
+            while (true) {
+                val n = input.readNBytes(buf, 0, chunkSizeBytes)
+                val last = n < chunkSizeBytes || offset + n >= audio.sizeBytes
+                val chunk = buf.copyOf(n).toRequestBody(OCTET)
+                val req = Request.Builder().url(uploadUrl)
+                    .header(API_KEY_HEADER, key())
+                    .header("X-Goog-Upload-Command", if (last) "upload, finalize" else "upload")
+                    .header("X-Goog-Upload-Offset", offset.toString())
+                    .post(chunk)
+                    .build()
+                val body = execute(req) { resp -> resp.body?.string().orEmpty() }
+                offset += n
+                if (last) {
+                    finalBody = parseObject(body)
+                    break
+                }
+            }
+        }
+        val fileObj = (finalBody?.get("file") as? JsonObject) ?: finalBody
+            ?: throw GeminiException.Protocol("업로드 완료 응답이 비어 있습니다")
+        return fileObj.toRemoteFile()
+    }
+
+    suspend fun getFile(name: String): RemoteFile {
+        val url = base.newBuilder().addPathSegments("v1beta").addPathSegments(name.trimStart('/')).build()
+        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).get().build()
+        return execute(req) { parseObject(it.body?.string().orEmpty()) }.let { o ->
+            ((o["file"] as? JsonObject) ?: o).toRemoteFile()
+        }
+    }
+
+    suspend fun awaitFileActive(file: RemoteFile, timeoutMs: Long = 10 * 60 * 1000L): RemoteFile {
+        var current = file
+        val deadline = clock() + timeoutMs
+        while (true) {
+            when (current.state?.uppercase()) {
+                null, "ACTIVE" -> return current
+                "FAILED" -> throw GeminiException.FileProcessingFailed("파일 상태 FAILED (${current.name})")
+            }
+            if (clock() > deadline) throw GeminiException.Timeout("파일이 ACTIVE 상태가 되지 않았습니다")
+            delay(fileActivePollMs)
+            current = getFile(current.name).let { if (it.uri == null) it.copy(uri = current.uri) else it }
+        }
+    }
+
+    suspend fun deleteFile(name: String) {
+        val url = base.newBuilder().addPathSegments("v1beta").addPathSegments(name.trimStart('/')).build()
+        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).delete().build()
+        try {
+            execute(req) { }
+        } catch (e: GeminiException.Http) {
+            if (e.code != 404) throw e // already gone is fine
+        }
+    }
+
+    private suspend fun deleteRemoteQuietly(name: String, listener: TranscribeListener) {
+        withContext(NonCancellable) {
+            try {
+                deleteFile(name)
+                listener.onRemoteFileDeleted(name)
+            } catch (_: Exception) {
+                // Best effort; Files API also expires uploads after 48h. The caller keeps the name to retry.
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Interactions API
+
+    fun buildInteractionRequest(file: RemoteFile, mimeType: String, options: TranscriptionOptions): JsonObject =
+        buildJsonObject {
+            put("model", TRANSCRIBE_MODEL)
+            putJsonArray("input") {
+                add(buildJsonObject {
+                    put("type", "audio")
+                    put("uri", file.uri ?: file.name)
+                    put("mime_type", file.mimeType ?: mimeType)
+                })
+            }
+            put("background", true)
+            putJsonObject("generation_config") {
+                putJsonObject("transcription_config") {
+                    put("mode", "verbatim")
+                    put("timestamp_granularities", buildJsonArray { add(JsonPrimitive("word")) })
+                    if (options.diarize) put("diarization_mode", "speaker")
+                    if (options.languageCodes.isNotEmpty()) {
+                        put("language_codes", buildJsonArray { options.languageCodes.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    val vocab = options.customVocabulary.take(MAX_CUSTOM_VOCABULARY)
+                    if (vocab.isNotEmpty()) {
+                        put("custom_vocabulary", buildJsonArray { vocab.forEach { add(JsonPrimitive(it)) } })
+                    }
+                }
+            }
+        }
+
+    suspend fun createInteraction(file: RemoteFile, mimeType: String, options: TranscriptionOptions): String {
+        val url = base.newBuilder().addPathSegments("v1beta/interactions").build()
+        val body = buildInteractionRequest(file, mimeType, options)
+        // OkHttp must never replay a paid request after a lost response.
+        val payload = body.toString().toRequestBody(JSON)
+        val oneShot = object : okhttp3.RequestBody() {
+            override fun contentType() = payload.contentType()
+            override fun contentLength() = payload.contentLength()
+            override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
+            override fun isOneShot() = true
+        }
+        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).post(oneShot).build()
+        val obj = execute(req) { parseObject(it.body?.string().orEmpty()) }
+        return interactionId(obj)?.takeIf { it.isNotBlank() } ?: throw GeminiException.Protocol("interaction id가 응답에 없습니다")
+    }
+
+    suspend fun getInteraction(id: String): JsonObject {
+        val url = base.newBuilder().addPathSegments("v1beta/interactions")
+            .addPathSegment(id.removePrefix("interactions/")).build()
+        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).get().build()
+        return execute(req) { parseObject(it.body?.string().orEmpty()) }
+    }
+
+    suspend fun pollInteraction(id: String): Transcript {
+        val deadline = clock() + maxPollDurationMs
+        var wait = pollIntervalMs
+        while (true) {
+            val obj = getInteraction(id)
+            val status = ((obj["status"] ?: obj["state"]) as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            when (status) {
+                "completed", "succeeded", "done", "state_succeeded" -> return TranscriptResponseParser.parse(obj)
+                "failed", "cancelled", "canceled", "expired", "state_failed" -> {
+                    val err = (obj["error"] as? JsonObject)?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull }
+                    throw GeminiException.InteractionFailed(err ?: status)
+                }
+            }
+            if (clock() > deadline) throw GeminiException.PollTimeout("전사 폴링 시간 초과")
+            delay(wait)
+            wait = minOf(wait * 3 / 2, maxPollIntervalMs)
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun key(): String = apiKey().trim().also {
+        if (it.isEmpty()) throw GeminiException.Auth("API 키가 설정되지 않았습니다")
+    }
+
+    private suspend fun <T> execute(request: Request, block: (Response) -> T): T {
+        val response = try {
+            http.newCall(request).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            throw GeminiException.Network(e)
+        }
+        response.use { resp ->
+            if (!resp.isSuccessful) {
+                val msg = runCatching { resp.body?.string() }.getOrNull().orEmpty().take(500)
+                throw when (resp.code) {
+                    401, 403 -> GeminiException.Auth("HTTP ${resp.code}")
+                    else -> GeminiException.Http(resp.code, msg)
+                }
+            }
+            return block(resp)
+        }
+    }
+
+    private fun parseObject(body: String): JsonObject = try {
+        if (body.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(body).jsonObject
+    } catch (e: Exception) {
+        throw GeminiException.Protocol("JSON 해석 실패")
+    }
+
+    private fun JsonObject.toRemoteFile(): RemoteFile {
+        fun s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+        val name = s("name") ?: throw GeminiException.Protocol("file.name이 없습니다")
+        return RemoteFile(name = name, uri = s("uri"), mimeType = s("mimeType") ?: s("mime_type"), state = s("state"))
+    }
+
+    private fun interactionId(o: JsonObject): String? =
+        listOf("id", "name", "interaction_id").firstNotNullOfOrNull { (o[it] as? JsonPrimitive)?.contentOrNull }
+
+    companion object {
+        const val API_KEY_HEADER = "x-goog-api-key"
+        const val UPLOAD_GRANULARITY = 256 * 1024
+        const val DEFAULT_CHUNK_SIZE = 32 * UPLOAD_GRANULARITY // 8 MiB
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val OCTET = "application/octet-stream".toMediaType()
+    }
+}

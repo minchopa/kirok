@@ -1,0 +1,310 @@
+package io.github.stopthinkingman.kirok.worker
+
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import io.github.stopthinkingman.kirok.data.budget.BudgetDecision
+import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
+import io.github.stopthinkingman.kirok.data.budget.NetworkHold
+import io.github.stopthinkingman.kirok.data.budget.UploadDecision
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.util.NetworkGate
+import io.github.stopthinkingman.kirok.network.gemini.AudioSource
+import io.github.stopthinkingman.kirok.network.gemini.GeminiException
+import io.github.stopthinkingman.kirok.network.gemini.TranscribeListener
+import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
+import io.github.stopthinkingman.kirok.network.gemini.VocabularyMerger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+
+/**
+ * The single serial transcription queue ([TranscribeQueue.UNIQUE_NAME]). Each run drains every runnable
+ * recording one at a time: sweep orphaned remote uploads → for each recording: budget reservation →
+ * cellular size check → upload + transcribe (or resume polling) → chain [SummarizeWorker].
+ *
+ * Serial processing (plus a process-wide [Mutex] as a second guard against overlapping runs) removes the
+ * race where parallel workers all passed the budget check before any of them booked its cost.
+ */
+class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    private val g = context.graph
+
+    private class FolderDisabled : Exception()
+    private enum class Outcome { DONE, RETRY, DEFERRED }
+
+    override suspend fun doWork(): Result = RUN_LOCK.withLock {
+        val s = g.settings.current()
+        sweepOrphanedRemoteFiles(s)
+
+        val attempted = mutableSetOf<Long>()
+        var waitingForWifi = false
+        while (true) {
+            val candidates = g.recordings.inStates(*TranscribeQueue.RUNNABLE.toTypedArray())
+            val rec = TranscribeQueue.next(candidates, attempted, System.currentTimeMillis()) ?: break
+            attempted += rec.id
+            val settings = g.settings.current()
+            val outcome = try {
+                processOne(rec, settings)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never let one bad recording fail the whole queue (it would be re-picked first forever).
+                handleUnexpected(rec, settings, e)
+            }
+            if (outcome == Outcome.DEFERRED) waitingForWifi = true
+        }
+        // Computed after the pass: due RETRYING rows held for Wi-Fi are QUEUED now and arm no timer (W4).
+        val retryDelay = TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis())
+        for (wake in NetworkHold.afterTranscribePass(waitingForWifi, retryDelay)) when (wake) {
+            NetworkHold.Wake.TRANSCRIBE_RETRY -> WorkScheduler.scheduleTranscribeRetry(applicationContext, maxOf(retryDelay ?: 0L, 1_000L))
+            NetworkHold.Wake.TRANSCRIBE_WIFI -> WorkScheduler.scheduleTranscribeOnUnmetered(applicationContext)
+            else -> Unit
+        }
+        Result.success()
+    }
+
+    private suspend fun processOne(rec: RecordingEntity, s: AppSettings): Outcome {
+        val id = rec.id
+        if (TranscribeQueue.submissionUnknown(rec)) return needsAction(rec, s, TranscribeQueue.LOST_RESPONSE)
+        if (!s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
+        if (!s.geminiConfigured) return needsAction(rec, s, "Gemini API 키가 없습니다. 설정에서 입력해 주세요.")
+
+        val resuming = rec.interactionId != null
+        val estimate = BudgetGuard().estimateMicros(rec.durationMs)
+        if (!resuming) {
+            if (!uploadAllowed(rec, s)) return holdForFolder(rec, s)
+            // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
+            // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs
+            // (resuming) are never held.
+            val metered = NetworkGate.isMetered(applicationContext)
+            val upload = UploadPolicy.decide(rec.sizeBytes, metered, s.cellularLimitBytes, s.wifiOnly)
+            if (upload is UploadDecision.WaitForUnmetered) {
+                g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload))
+                return Outcome.DEFERRED
+            }
+            // New transcription confirmed: check the budget and book the estimate atomically, before any upload.
+            val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros) ?: return Outcome.DONE
+            if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
+        } else {
+            // Idempotent backfill: an interaction from an older run must be on the ledger exactly once.
+            g.recordings.confirmCharge(id, rec.interactionId!!, rec.durationMs, estimate)
+        }
+
+        try {
+            setForeground(foregroundInfo(rec.displayName))
+        } catch (_: Exception) {
+            // ForegroundServiceStartNotAllowedException etc.: continue as a normal background job.
+        }
+
+        val client = g.gemini(s)
+        val listener = object : TranscribeListener {
+            override suspend fun onFileUploaded(remoteFileName: String) {
+                g.recordings.update(id) { it.copy(remoteFileName = remoteFileName) }
+            }
+
+            override suspend fun onSubmitting() {
+                // A long upload may outlive the folder selection.
+                if (!uploadAllowed(g.recordings.get(id) ?: rec, g.settings.current())) throw FolderDisabled()
+                checkNotNull(g.recordings.transition(id, RecordingState.TRANSCRIBING))
+            }
+
+            override suspend fun onInteractionCreated(interactionId: String) {
+                // Persist id + charge in one transaction: after a crash/reboot we only poll, never re-upload
+                // or re-bill, and the budget always sees the cost.
+                withContext(NonCancellable) {
+                    g.recordings.markInteractionCreated(id, interactionId, rec.durationMs, estimate)
+                }
+            }
+
+            override suspend fun onRemoteFileDeleted(remoteFileName: String) {
+                g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
+            }
+        }
+
+        return try {
+            val transcript: Transcript = if (resuming) {
+                g.recordings.transition(id, RecordingState.TRANSCRIBING, null) ?: return Outcome.DONE
+                client.resume(rec.interactionId!!, rec.remoteFileName, listener)
+            } else {
+                // A stale upload from an interrupted run (before an interaction existed): clean it up first.
+                val stale = rec.remoteFileName
+                if (stale != null && !deleteRemote(id, stale, s)) {
+                    // Keep the name (never orphan it by overwriting) and try again later.
+                    return handleGeminiError(rec, s, GeminiException.Network(java.io.IOException("stale upload cleanup failed")))
+                }
+                val audio = AudioSource(
+                    displayName = rec.displayName,
+                    mimeType = rec.mimeType,
+                    sizeBytes = rec.sizeBytes,
+                    open = {
+                        applicationContext.contentResolver.openInputStream(Uri.parse(rec.mediaUri))
+                            ?: throw java.io.FileNotFoundException(rec.mediaUri)
+                    },
+                )
+                val options = TranscriptionOptions(
+                    durationMs = rec.durationMs,
+                    customVocabulary = VocabularyMerger.merge(
+                        rec.counterpart,
+                        if (s.glossaryMigrated) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.vocabulary(g.glossary.all()) else s.vocabulary,
+                    ),
+                )
+                client.transcribe(audio, options, listener)
+            }
+            onTranscribed(id, rec.displayName, transcript, s.bridgeConfigured)
+            Outcome.DONE
+        } catch (e: CancellationException) {
+            // Worker stopped: a running interaction (and its remote input) is kept for resume.
+            throw e
+        } catch (_: FolderDisabled) {
+            holdForFolder(rec, s)
+        } catch (e: GeminiException) {
+            handleGeminiError(rec, s, e)
+        } catch (e: java.io.FileNotFoundException) {
+            needsAction(rec, s, "원본 녹음 파일을 찾을 수 없습니다(삭제 또는 이동됨).")
+        } catch (e: SecurityException) {
+            needsAction(rec, s, "오디오 파일 접근 권한이 없습니다. 권한을 다시 허용해 주세요.")
+        }
+    }
+
+    private suspend fun onTranscribed(id: Long, name: String, t: Transcript, bridgeConfigured: Boolean) {
+        g.recordings.transition(id, RecordingState.TRANSCRIBED, null) {
+            it.copy(
+                transcriptText = t.text,
+                transcriptJson = Json.encodeToString(Transcript.serializer(), t),
+                diarized = t.diarized,
+                interactionId = null,
+                attempts = 0,
+            )
+        }
+        // §6.9: automatic extra summaries are decided here only (never on retry / re-summary paths), so a rule never
+        // reaches recordings transcribed before it was saved.
+        // Without a bridge the recording may end up with no primary; an extra must never be promoted, so skip.
+        if (bridgeConfigured) runCatching { createAutoExtras(id) }
+        if (bridgeConfigured) {
+            g.recordings.transition(id, RecordingState.SUMMARY_PENDING, "요약 대기 중")
+            WorkScheduler.enqueueSummarize(applicationContext, id)
+        } else {
+            val reason = "전사 완료 · PC 브리지를 연결하면 요약됩니다"
+            g.recordings.transition(id, RecordingState.SUMMARY_PENDING, reason)
+            Notifications.transcribedWaitingSummary(applicationContext, id, name, reason)
+        }
+    }
+
+    private suspend fun createAutoExtras(id: Long) {
+        val rec = g.recordings.get(id) ?: return
+        // Re-transcription of a recording that already has summaries is not a "new" recording: no back-fill.
+        if (g.db.summaries().listFor(id).isNotEmpty()) return
+        val s = g.settings.current()
+        val source = rec.sourceId?.let { g.db.watchSources().get(it) }
+        val templates = g.db.summaryTemplates().active().associateBy { it.id }
+        val rule = io.github.stopthinkingman.kirok.data.summaries.AutoRules.ruleFor(source, io.github.stopthinkingman.kirok.data.summaries.AutoRules.decode(s.globalAutoRule))
+        val primary = io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner.resolve(rec, source, s) { templates[it] }
+        io.github.stopthinkingman.kirok.data.summaries.AutoRules.extras(rule, primary.key, System.currentTimeMillis(), s.bridgeCapabilities) { templates[it] }
+            .forEach { g.summaries.requestExtra(id, it) }
+    }
+
+    private suspend fun handleUnexpected(rec: RecordingEntity, s: AppSettings, e: Exception): Outcome {
+        val current = g.recordings.get(rec.id) ?: return Outcome.DONE
+        if (TranscribeQueue.submissionUnknown(current)) return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
+        val attempts = current.attempts
+        return if (attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
+            g.recordings.transition(rec.id, RecordingState.RETRYING, "일시적 오류: ${e.javaClass.simpleName}") {
+                it.copy(attempts = it.attempts + 1)
+            }
+            Outcome.RETRY
+        } else {
+            needsAction(rec, s, "처리 중 오류가 반복되었습니다 (${e.javaClass.simpleName}). 다시 시도해 주세요.")
+        }
+    }
+
+    private suspend fun handleGeminiError(rec: RecordingEntity, s: AppSettings, e: GeminiException): Outcome {
+        val current = g.recordings.get(rec.id) ?: return Outcome.DONE
+        val rejected = e is GeminiException.Auth || (e is GeminiException.Http && e.code in 400..499 && e.code != 408)
+        if (!rejected && TranscribeQueue.submissionUnknown(current)) {
+            return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
+        }
+        val attempts = current.attempts
+        if (TranscribeQueue.shouldRetry(e, attempts)) {
+            g.recordings.transition(rec.id, RecordingState.RETRYING, e.messageKo) { it.copy(attempts = it.attempts + 1) }
+            return Outcome.RETRY
+        }
+        // A failed interaction must not be resumed again; keep the transcript-less record for a manual retry.
+        if (e is GeminiException.InteractionFailed) g.recordings.update(rec.id) { it.copy(interactionId = null) }
+        return needsAction(rec, s, e.messageKo)
+    }
+
+    /**
+     * Terminal for this recording: NEEDS_ACTION, give back an unused budget reservation, and delete any
+     * remote upload (exhausted retries / timeouts / failures must not leave audio on Gemini).
+     */
+    private suspend fun uploadAllowed(rec: RecordingEntity, s: AppSettings): Boolean =
+        DetectionFilter.mayUpload(rec, g.db.watchSources().all(), s.sourcesMigrated, s.installTimestampMs)
+
+    /**
+     * Upload gate refused an auto row (folder paused/removed, cut-off moved): not an error the user must fix, so the
+     * row goes back to "미처리" (SKIPPED, manual only) and the budget reservation is returned (§3.3).
+     */
+    private suspend fun holdForFolder(rec: RecordingEntity, s: AppSettings): Outcome {
+        withContext(NonCancellable) {
+            g.recordings.transition(rec.id, RecordingState.SKIPPED, DetectionFilter.HOLD_REASON) { it.copy(autoEligible = false) }
+            val cur = g.recordings.get(rec.id)
+            if (cur?.interactionId == null) g.recordings.releaseBudget(rec.id)
+            if (s.geminiConfigured) cur?.remoteFileName?.let { deleteRemote(rec.id, it, s) }
+        }
+        return Outcome.DONE
+    }
+
+    private suspend fun needsAction(rec: RecordingEntity, s: AppSettings, reason: String): Outcome {
+        val moved = withContext(NonCancellable) {
+            val moved = g.recordings.transition(rec.id, RecordingState.NEEDS_ACTION, reason)
+            val cur = g.recordings.get(rec.id)
+            if (cur?.interactionId == null) g.recordings.releaseBudget(rec.id)
+            // Without a key the DELETE cannot succeed: leave the name for the sweep once a key exists.
+            if (s.geminiConfigured) cur?.remoteFileName?.let { deleteRemote(rec.id, it, s) }
+            moved
+        }
+        // null: deleted meanwhile (tombstone) – nothing to tell the user.
+        if (moved != null) Notifications.needsAction(applicationContext, rec.id, "조치 필요 · ${rec.displayName}", reason)
+        return Outcome.DONE
+    }
+
+    /**
+     * Keep the name on failure, including when credentials need to be restored.
+     */
+    private suspend fun deleteRemote(id: Long, remoteFileName: String, s: AppSettings): Boolean = withContext(NonCancellable) {
+        val failure = runCatching { g.gemini(s).deleteFile(remoteFileName) }.exceptionOrNull()
+        val keep = failure != null && TranscribeQueue.keepRemoteNameAfterDeleteFailure(failure)
+        if (!keep) g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
+        !keep
+    }
+
+    /** Uploads left behind by earlier terminal failures whose DELETE failed (e.g. no network then). */
+    private suspend fun sweepOrphanedRemoteFiles(s: AppSettings) {
+        if (!s.geminiConfigured) return
+        TranscribeQueue.orphanedRemoteFiles(g.recordings.withRemoteFile())
+            .forEach { r -> r.remoteFileName?.let { deleteRemote(r.id, it, s) } }
+    }
+
+    private fun foregroundInfo(name: String) = ForegroundInfo(
+        Notifications.PROGRESS_ID,
+        Notifications.progress(applicationContext, "녹음 전사 중", name),
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+    )
+
+    companion object {
+        /** Second line of defence: never two transcription runs at once in this process. */
+        private val RUN_LOCK = Mutex()
+    }
+}

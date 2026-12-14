@@ -1,0 +1,105 @@
+package io.github.stopthinkingman.kirok
+
+import android.content.Context
+import io.github.stopthinkingman.kirok.data.db.AppDatabase
+import io.github.stopthinkingman.kirok.data.folders.FolderScanner
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.data.prefs.KeystoreSecretCipher
+import io.github.stopthinkingman.kirok.data.prefs.SettingsRepository
+import io.github.stopthinkingman.kirok.data.repo.DeleteCoordinator
+import io.github.stopthinkingman.kirok.data.repo.RecordingRepository
+import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
+import io.github.stopthinkingman.kirok.network.gemini.GeminiTranscribeClient
+import io.github.stopthinkingman.kirok.worker.RecordingDetector
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/** Minimal manual dependency graph (no DI framework for the MVP). */
+class AppGraph(context: Context) {
+    val appContext: Context = context.applicationContext
+    val db: AppDatabase by lazy { AppDatabase.build(appContext) }
+    val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher()) }
+    val recordings: RecordingRepository by lazy { RecordingRepository(db) }
+    val imports: io.github.stopthinkingman.kirok.data.imports.ImportStager by lazy { io.github.stopthinkingman.kirok.data.imports.ImportStager(appContext, db) }
+    val indexer: io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer by lazy { io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer(appContext, db) }
+    val detector: RecordingDetector by lazy { RecordingDetector(appContext, recordings, settings, db) }
+    val sources: io.github.stopthinkingman.kirok.data.sources.WatchSourceRepository by lazy {
+        io.github.stopthinkingman.kirok.data.sources.WatchSourceRepository(
+            db.watchSources(),
+            hasLiveRecordings = { id, tree -> db.recordings().countLiveForSource(id, tree?.trimEnd('/')?.plus("/document/%")) > 0 },
+            releaseTree = { tree ->
+                runCatching {
+                    appContext.contentResolver.releasePersistableUriPermission(
+                        android.net.Uri.parse(tree), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            },
+        )
+    }
+    val summaries: io.github.stopthinkingman.kirok.data.summaries.SummaryStore by lazy { io.github.stopthinkingman.kirok.data.summaries.SummaryStore(db) }
+    val photos by lazy { io.github.stopthinkingman.kirok.data.moments.PhotoStore(appContext) }
+    val moments by lazy {
+        io.github.stopthinkingman.kirok.data.moments.MomentStore(db, photos, io.github.stopthinkingman.kirok.data.moments.PhotoTextReader(appContext))
+    }
+    val glossary by lazy { io.github.stopthinkingman.kirok.data.glossary.GlossaryStore(db) }
+    val crossAsk by lazy { io.github.stopthinkingman.kirok.data.ask.CrossAskStore(db) }
+    val organize by lazy { io.github.stopthinkingman.kirok.data.organize.OrganizeStore(db) }
+    val folderScanner: FolderScanner by lazy { FolderScanner(appContext) }
+    val deletes: DeleteCoordinator by lazy {
+        DeleteCoordinator(appContext, recordings, (appContext as KirokApp).appScope)
+    }
+
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    fun gemini(s: AppSettings): GeminiTranscribeClient =
+        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey })
+
+    suspend fun saveBridge(url: String, token: String) {
+        settings.setBridge(url, token)
+        val saved = settings.current()
+        if (saved.bridgeConfigured) {
+            (appContext as KirokApp).appScope.launch {
+                val health = runCatching { bridgeProbe(saved.bridgeUrl, saved.bridgeToken).health() }.getOrNull()
+                if (health != null) settings.setBridgeCapabilities(saved, health.capabilities)
+            }
+        }
+    }
+
+    fun bridge(s: AppSettings): BridgeClient =
+        BridgeClient(http = http, baseUrl = s.bridgeUrl, token = s.bridgeToken, sendAllowed = ::bridgeSendAllowed)
+
+    /** v3.1 W2 (red-team P1): re-read the latest Wi-Fi-only setting and network right before a content POST. */
+    suspend fun bridgeSendAllowed(): Boolean = io.github.stopthinkingman.kirok.data.budget.UploadPolicy.bridgeAllowed(
+        io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(appContext), settings.current().wifiOnly,
+    )
+
+    /**
+     * Ask AI is synchronous: the bridge caps a whole answer at 75 s, so reads wait 90 s (not the shared 120 s
+     * client, and not the summary polling path).
+     */
+    private val askHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    fun bridgeAsk(s: AppSettings): BridgeClient =
+        BridgeClient(http = askHttp, baseUrl = s.bridgeUrl, token = s.bridgeToken, sendAllowed = ::bridgeSendAllowed)
+
+    /** Short-timeout client for health checks so the UI indicator never hangs. */
+    fun bridgeProbe(url: String, token: String): BridgeClient = BridgeClient(
+        http = http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build(),
+        baseUrl = url, token = token,
+    )
+}

@@ -1,0 +1,52 @@
+package io.github.stopthinkingman.kirok
+
+import androidx.room.Room
+import androidx.room.testing.MigrationTestHelper
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.stopthinkingman.kirok.data.db.AppDatabase
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Device-side Room validation of MIGRATION_1_2 and MIGRATION_2_3 (V3_PLAUD_PLAN.md §7.5).
+ * Run with `./gradlew connectedDebugAndroidTest` on a device/emulator.
+ */
+@RunWith(AndroidJUnit4::class)
+class MigrationTest {
+    private val dbName = "migration-test.db"
+
+    @get:Rule
+    val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), AppDatabase::class.java)
+
+    private val insertSummarized =
+        "INSERT INTO recordings (id, mediaUri, displayName, relativePath, mimeType, source, sizeBytes, durationMs, dateAddedSec, " +
+            "audioSha256, state, autoEligible, type, summaryTemplate, summaryJson, summaryText, summaryFirstLine, todoCount, " +
+            "transcriptText, diarized, attempts, costMicros, createdAtMs, updatedAtMs) VALUES " +
+            "(1, 'content://media/external/audio/media/11', 'Voice 001.m4a', 'Recordings/Voice Recorder/', 'audio/mp4', 'VOICE', 10, 60000, 1700000000, " +
+            "'sha1', 'DONE', 1, 'MEETING', 'AUTO', '{\"title\":\"t\",\"type\":\"MEETING\",\"summary\":\"s\"}', 's', 's', 0, 'x', 0, 0, 0, 1, 1)"
+
+    @Test
+    fun migrate2To3() {
+        helper.createDatabase(dbName, 2).apply { execSQL(insertSummarized); close() }
+        val db = helper.runMigrationsAndValidate(dbName, 3, true, AppDatabase.MIGRATION_2_3)
+        db.query("SELECT templateKey, isPrimary FROM summaries WHERE recordingId = 1").use { c ->
+            c.moveToFirst()
+            assertEquals("builtin:meeting", c.getString(0))
+            assertEquals(1, c.getInt(1))
+        }
+    }
+
+    @Test
+    fun migrate1To2To3() {
+        helper.createDatabase(dbName, 1).apply { execSQL(insertSummarized); close() }
+        helper.runMigrationsAndValidate(dbName, 3, true, AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        // Room opens the migrated file with its own validation as well.
+        val room = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext, AppDatabase::class.java, dbName)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3).build()
+        room.openHelper.writableDatabase.query("SELECT COUNT(*) FROM summaries").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
+        room.close()
+    }
+}

@@ -1,0 +1,125 @@
+# Kirok (키록)
+
+**휴대폰 녹음을 알아서 글로 바꾸고 정리해 주는 오픈소스 Android 앱.**
+녹음이나 통화가 끝나면 Kirok이 새 파일을 찾아 **내 Gemini API 키**로 전사하고, 원하면 **내 PC의 구독 AI**로 요약·마인드맵까지 만듭니다. 개발자 서버는 없습니다.
+
+> Kirok is an open-source Android app that auto-transcribes your phone's voice and call recordings with **your own Gemini API key** and, optionally, summarizes them with the AI subscriptions already signed in on **your own PC** (via `kirok-bridge`). There is no developer server. Korean UI only for now.
+
+## 기능
+
+- **자동 감지** — 기기 기본 음성·통화 녹음 폴더에 새 녹음이 생기면 자동으로 전사합니다(설치 이후 녹음만, 10초 미만 제외). 다른 폴더도 직접 등록할 수 있어요.
+- **전사** — Google Gemini로 화자 분리·단어 타임스탬프가 있는 전사문을 만듭니다. 문장을 누르면 그 위치부터 재생됩니다.
+- **요약·마인드맵·AI 질문** (PC 브리지 연결 시) — 통화·회의·강의·메모 템플릿, 내 템플릿, 여러 녹음에 한꺼번에 질문.
+- **앱 안 녹음 · 공유로 가져오기 · 기기 녹음 찾아보기** — 권한을 주지 않아도 직접 녹음하거나 다른 앱에서 공유한 파일은 전사됩니다.
+- **비용 관리** — 월 예산 상한, 셀룰러 한도, Wi‑Fi에서만 전사·요약 옵션.
+- **내보내기** — Markdown, PDF, SRT 자막.
+- **개인정보** — 녹음·전사문·요약은 휴대폰에만 영구 저장, API 키는 Android Keystore로 암호화(PC 브리지 실행 중 일부 CLI 임시 파일은 종료 즉시 삭제). 자세한 내용은 [개인정보처리방침](PRIVACY_POLICY.md).
+
+## 동작 구조
+
+```
+ 휴대폰 (Kirok)                                    개발자 서버: 없음
+ ├─ 녹음 오디오 ──HTTPS──▶ Google Gemini API      (내 API 키, 전사 후 업로드 파일 삭제)
+ └─ 전사 텍스트 ──HTTPS──▶ 내 PC의 kirok-bridge    (선택, Tailscale 개인 네트워크)
+                               └─▶ PC에 로그인된 내 구독 AI CLI로 요약
+```
+
+## 요구 사항
+
+- **Android 13 이상** 휴대폰, 본인 **Gemini API 키**(Google AI Studio에서 발급)
+- 요약을 쓰려면(선택): PC 1대 + [Tailscale](https://tailscale.com) + 구독 로그인된 AI CLI 1개 이상(`claude`, `codex`, `agy` 중)
+
+## 비용
+
+Kirok 자체는 무료입니다. **전사 비용은 본인 Gemini API 요금**으로 청구되고(앱에서 월 예산 상한 설정 가능), **요약은 PC에 로그인된 본인 구독**을 쓰므로 추가 API 요금이 없습니다.
+
+## 구성
+
+| 경로 | 내용 |
+|---|---|
+| [`android/`](android/) | Kotlin + Jetpack Compose 앱 (minSdk 33, targetSdk 36) |
+| [`bridge/`](bridge/) | `kirok-bridge` — PC에서 전사문을 받아 로그인된 AI CLI(`claude`, `codex`, `agy`)로 요약하는 Go 단일 바이너리 |
+
+## 설치
+
+1. [Releases](https://github.com/Stopthinkingman/kirok/releases)에서 APK를 받아 설치합니다(Google Play 출시 예정).
+2. 요약까지 쓰려면 같은 Releases에서 PC용 `kirok-bridge`를 받습니다(Linux·macOS·Windows, amd64·arm64).
+
+직접 빌드하려면 [`android/README.md`](android/README.md)와 [`bridge/README.md`](bridge/README.md)를 참고하세요.
+
+> GitHub Releases의 APK와 Google Play 버전은 서명 키가 달라 서로 덮어 설치되지 않습니다. 바꾸려면 기존 앱을 지운 뒤 설치하세요(앱 데이터는 기기 백업에서 제외되어 옮겨지지 않습니다).
+
+## 빌드
+
+```sh
+cd android && ./gradlew testDebugUnitTest assembleDebug     # JDK 17+, Android SDK platform 36
+cd bridge  && go test ./... && go build -o bin/kirok-bridge ./cmd/bridge
+```
+
+## 처음 시작하기
+
+앱을 처음 열면 4단계 안내가 나옵니다. **동의와 API 키만 필수**이고 나머지는 건너뛰어도 홈의 **시작 체크리스트**에서 이어서 할 수 있습니다.
+
+1. **데이터 전송 동의** — 녹음 오디오는 전사를 위해 본인 Gemini API로, 전사 텍스트는 정리를 위해 본인 PC 브리지(연결 시)로만 전송됩니다.
+2. **오디오·알림 권한** — `나중에 허용`을 눌러도 앱을 쓸 수 있습니다.
+3. **Gemini API 키** — 아래 튜토리얼 참고.
+4. **PC 연결 (선택)** — `나중에 연결하기`를 누르면 전사만 먼저 써 볼 수 있습니다.
+
+### 튜토리얼 1 · Gemini API 키 발급 (2분)
+
+1. 앱의 `Google AI Studio 열기` 버튼을 누르거나 브라우저에서 <https://aistudio.google.com/apikey> 를 엽니다. Google 계정으로 로그인합니다.
+2. **API 키 만들기(Create API key)** 를 누릅니다.
+3. 만들어진 키 옆 **복사** 를 누르고 Kirok으로 돌아와 `붙여넣기` → `저장하고 계속`.
+
+권장 설정:
+- **유료 등급(결제 사용) 키**를 쓰세요. 무료 등급은 입력 데이터가 Google 제품 개선에 쓰일 수 있습니다.
+- Google Cloud 콘솔에서 키를 **Generative Language API 전용**으로 제한하고, Kirok의 **설정 > 전사 > 월간 전사 예산**을 정해 두세요.
+
+### 튜토리얼 2 · PC 브리지 실행 (`kirok-bridge`)
+
+브리지는 휴대폰이 보낸 전사 텍스트를 PC에 로그인된 구독 AI CLI로 요약합니다. API 키 과금 없이 구독으로만 실행되도록 자식 프로세스에서 API 키 환경변수를 지웁니다.
+
+```sh
+# 1) 사용할 AI CLI 하나 이상에 구독 계정으로 로그인 (예: claude → /login, codex login)
+kirok-bridge health          # 설치·로그인 상태 확인
+
+# 2) 서버 시작 (기본 127.0.0.1:8787에만 바인드)
+kirok-bridge serve
+```
+
+설치·자동 시작·설정 파일은 [`bridge/README.md`](bridge/README.md)를 보세요.
+
+### 튜토리얼 3 · Tailscale로 휴대폰과 PC 연결
+
+[Tailscale](https://tailscale.com)은 내 휴대폰과 내 PC만 잇는 개인 네트워크입니다. PC를 인터넷에 공개하지 않습니다.
+
+1. PC와 휴대폰에 Tailscale을 설치하고 **같은 계정**으로 로그인합니다.
+2. Tailscale 관리 콘솔에서 **MagicDNS** 와 **HTTPS 인증서** 를 켭니다.
+3. PC에서 브리지를 tailnet 안에만 HTTPS로 노출합니다(Funnel은 쓰지 마세요):
+   ```sh
+   tailscale serve --bg 8787
+   ```
+4. PC에서 페어링 QR을 띄웁니다:
+   ```sh
+   kirok-bridge pair            # https://<내-pc>.<tailnet>.ts.net 주소를 자동 감지
+   ```
+5. Kirok의 **설정 > PC 브리지 > QR 스캔** (또는 온보딩의 `지금 연결하기`)으로 스캔하고 `연결 테스트`를 누릅니다.
+
+휴대폰의 Tailscale 앱도 배터리 사용을 **제한 없음**으로 두면 요약이 끊기지 않습니다.
+
+## 자주 묻는 질문
+
+- **녹음이 자동으로 안 잡혀요.** 오디오 권한을 허용했는지, 녹음 앱이 다른 폴더에 저장하지 않는지 확인하고 **설정 > 감지 폴더**에서 폴더를 직접 선택하세요. 일부 기기는 절전 정책 때문에 배터리 **제한 없음** 설정이 필요합니다(시작 체크리스트 참고).
+- **PC가 꺼져 있으면?** 전사는 계속되고, 요약은 PC가 다시 연결되면 자동으로 이어집니다.
+
+## 통화 녹음 관련 주의
+
+Kirok은 통화를 직접 녹음하지 않고, 기기 기본 전화 앱이 만든 녹음 파일만 읽습니다. 통화·회의 녹음에는 다른 사람의 음성이 들어 있으므로 녹음과 그 처리(외부 API 전송 포함)가 거주 지역 법령에 맞는지, 상대방의 동의가 필요한지 직접 확인하세요.
+
+## 비제휴 고지
+
+Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronics 및 그 계열사와 제휴하거나 후원·승인을 받지 않았습니다.** 삼성 음성 녹음·통화 녹음 파일 형식을 인식하는 것은 호환성 기능일 뿐입니다. Google, Gemini, Google AI Studio, Samsung, Galaxy, Tailscale, Claude, Codex는 각 소유자의 상표입니다. 각 AI 서비스는 해당 약관 범위 안에서 본인 계정으로만 사용하세요. 앱에 포함된 Google Play 서비스 구성요소(QR 코드 스캐너, ML Kit 글자 인식)에는 Google의 약관이 따로 적용됩니다.
+
+## 라이선스
+
+[MIT](LICENSE) © 2026 Kirok Contributors

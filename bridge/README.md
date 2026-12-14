@@ -1,0 +1,279 @@
+# Kirok bridge
+
+안드로이드 앱이 보낸 **전사문 텍스트**를 이 PC에 로그인된 **구독 AI CLI**(`agy`, `claude`, `codex`)로 요약해 JSON으로 돌려주는 Go 단일 바이너리입니다. 전사·저장은 폰이 하고, 브리지는 요약과 AI 질문만 담당합니다.
+
+- 순차 폴백: 기본 `agy → claude → codex` (요청·설정으로 변경)
+- 과금 방지: 모든 CLI 자식 프로세스에서 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`(및 `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`, Vertex/Bedrock 스위치 등)를 제거 → 구독 로그인으로만 실행
+- 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP) 없이 실행
+- 격리: 실행마다 빈 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs)를 작업 디렉터리로 쓰고 종료 후 삭제, 기본 제한 시간 180초. Linux와 macOS는 프로세스 그룹 전체를 종료합니다. Windows는 직접 실행한 프로세스만 종료하므로 하위 프로세스가 남을 수 있습니다.
+- 영구 보관 없음: 전사문·요약은 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
+- 프롬프트 인젝션 방어: 전사문·메타를 `<transcript>`/`<meta>` 데이터 블록에 넣고 `<`,`>`를 전각 문자로 치환해 태그 탈출을 막으며, 블록 안의 지시를 따르지 말라고 앞뒤로 명시
+
+## 설치
+
+릴리스에서 운영체제와 CPU에 맞는 파일과 `SHA256SUMS`를 같은 폴더에 받습니다. Intel·AMD 64비트는 `amd64`, Apple Silicon과 Windows on Arm 등은 `arm64`입니다. 아래 예시에서 파일명 끝의 아키텍처는 PC에 맞게 바꾸세요. 해시가 일치할 때만 설치합니다.
+
+### Linux
+
+```sh
+sha256sum kirok-bridge-linux-amd64  # SHA256SUMS의 해당 행과 비교
+install -Dm755 kirok-bridge-linux-amd64 ~/.local/bin/kirok-bridge
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### macOS
+
+```sh
+shasum -a 256 kirok-bridge-darwin-arm64  # SHA256SUMS와 비교
+mkdir -p ~/.local/bin
+install -m755 kirok-bridge-darwin-arm64 ~/.local/bin/kirok-bridge
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+미서명 파일을 Gatekeeper가 차단하면 출처와 해시를 확인한 후 시스템 설정의 개인정보 보호 및 보안에서 해당 파일만 실행을 허용하세요.
+
+### Windows PowerShell
+
+```powershell
+Get-FileHash .\kirok-bridge-windows-amd64.exe -Algorithm SHA256  # SHA256SUMS와 비교
+$bin = "$HOME\.local\bin"
+New-Item -ItemType Directory -Force $bin
+Copy-Item .\kirok-bridge-windows-amd64.exe "$bin\kirok-bridge.exe"
+$env:Path = "$bin;$env:Path"
+```
+
+아래 명령은 같은 터미널에서 실행하세요. 새 창에서는 PATH를 다시 설정하거나 실행 파일의 전체 경로를 사용하세요. Windows 설정 파일은 기본적으로 `$HOME\.config\kirok-bridge\config.yaml`입니다. 폴더의 보안 탭에서 다른 사용자가 토큰을 읽을 수 없는지 확인하세요. 공급자 CLI는 네이티브 실행 파일을 권장하며 `.cmd` 래퍼는 검증하지 않았습니다.
+
+## 소스 빌드 (Go 1.27, Bash)
+
+`bridge/`에서 `./scripts/build-release.sh 0.3.0`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
+
+```sh
+cd bridge
+go test -race ./...
+go build -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.3.0 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.3.0" -o bin/kirok-bridge ./cmd/bridge
+install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
+```
+
+## 1. CLI 로그인 확인
+
+각 서비스 약관 범위 안에서 본인 계정으로만 사용하세요. 사용할 CLI를 하나 이상 **구독 계정**으로 로그인해 둡니다(`agy login`, `claude` → `/login`, `codex login`). 그다음:
+
+```sh
+kirok-bridge health
+```
+
+설치 여부·경로·버전을 보여줍니다. `~/.local/bin`이 PATH에 없어도 찾습니다.
+
+## 2. Tailscale 연결과 페어링
+
+PC와 휴대폰에 Tailscale을 설치하고 같은 tailnet에 로그인합니다. PC에서 `tailscale status`로 두 기기를 확인하고 MagicDNS와 HTTPS를 활성화합니다. 아래 첫 명령으로 QR을 만들고 나머지 명령은 필요한 경우에만 사용하세요. 앱 연결 확인은 3단계에서 서버를 시작한 뒤 진행합니다.
+
+```sh
+kirok-bridge pair            # Tailscale MagicDNS 주소 자동 감지 (https://<pc>.<tailnet>.ts.net)
+kirok-bridge pair --url https://my-host.example   # 주소 직접 지정 (Tailscale 외 환경/배포 일반화)
+kirok-bridge pair --rotate   # 토큰 재발급 (기존 폰 연결 무효화, serve 재시작 필요)
+kirok-bridge pair --json     # QR 없이 JSON 페이로드만
+kirok-bridge pair --url http://192.168.0.2:8787 --allow-insecure-http   # 개발/테스트 전용 평문 HTTP
+```
+
+- `--url`은 기본적으로 `https://`만 허용합니다(앱이 HTTPS만 사용). 평문 `http://`는 `--allow-insecure-http`를 명시할 때만 허용됩니다.
+
+- 256비트 랜덤 Bearer 토큰을 만들어 `~/.config/kirok-bridge/config.yaml`(Unix 권한 0600, 디렉터리 0700)에 저장합니다. 이미 토큰이 있으면 재사용합니다.
+- 터미널에 QR 코드와 페이로드를 출력합니다.
+
+```json
+{"v":1,"type":"kirok-bridge","url":"https://pc.tailnet.ts.net","token":"…"}
+```
+
+페이로드에는 비밀 토큰이 들어 있으니 공유하지 마세요.
+
+## 3. 실행 (`kirok-bridge serve`)과 `tailscale serve`
+
+브리지는 기본으로 `127.0.0.1:8787`에만 바인드합니다. tailnet에는 `tailscale serve`로 HTTPS를 붙여 노출합니다(`ts.net` 인증서라 안드로이드 평문 HTTP 예외가 필요 없습니다). **Funnel(공개 인터넷 노출)은 쓰지 않습니다.**
+
+```sh
+kirok-bridge serve
+```
+
+위 명령을 실행한 창을 열어 두고 다른 터미널에서 다음을 실행합니다. HTTPS 설정 승인이 필요하면 표시된 링크를 열어 승인합니다.
+
+```sh
+tailscale serve --bg 8787
+tailscale serve status
+```
+
+표시된 HTTPS 주소가 페어링 주소와 일치하는지 확인하고 Kirok 앱의 설정 → PC 브리지 연결에서 QR을 스캔하세요. 주소가 다르면 `kirok-bridge pair --url https://PC이름.tailnet이름.ts.net`에 실제 주소를 넣어 다시 출력하세요.
+
+### 자동 시작 (선택)
+
+먼저 수동 실행 창에서 Ctrl+C로 종료하세요. Windows 작업 스케줄러에서는 로그인할 때 실행할 프로그램에 설치한 `kirok-bridge.exe`의 전체 경로를, 인수에 `serve`를 넣고 CLI에 로그인한 사용자로 실행합니다. macOS에서는 로그인 시 실행할 LaunchAgent의 `ProgramArguments` 배열에 실행 파일의 절대 경로와 `serve`를 순서대로 넣고 `RunAtLoad`를 true로 설정합니다.
+
+Linux에서는 저장소의 `bridge/`에서 다음을 실행하세요.
+
+```sh
+install -Dm644 deploy/kirok-bridge.service ~/.config/systemd/user/kirok-bridge.service
+systemctl --user daemon-reload
+systemctl --user enable --now kirok-bridge
+loginctl enable-linger "$USER"     # 로그아웃 상태에서도 유지
+```
+
+수동 실행: `kirok-bridge serve [--listen 127.0.0.1:8787] [--config path]`.
+`serve`는 토큰이 없으면 시작하지 않습니다. 토큰을 바꾼 뒤에는 재시작하세요: `systemctl --user restart kirok-bridge`.
+
+## 설정 파일
+
+```yaml
+listen: 127.0.0.1:8787
+token: <kirok-bridge pair가 생성>
+public_url: https://pc.tailnet.ts.net
+fallback_order: [agy, claude, codex]
+timeout_sec: 180
+ask_timeout_sec: 45     # /v1/ask 제공자당 제한(폴백 최대 1회)
+ask_overall_sec: 75    # 본문 읽기부터 폴백까지 전체 제한
+queue_size: 32
+providers:
+  agy:    {binary: agy, model: gemini-4-hydrogen-medium}
+  claude: {binary: claude}            # model: sonnet 등 지정 가능
+  codex:  {binary: codex}
+  # disabled: true 로 특정 제공자 제외
+```
+
+## HTTP API
+
+`/v1/*`는 모두 `Authorization: Bearer <token>`이 필요합니다(상수 시간 비교). 인증 없이 열린 것은 내용이 없는 `GET /healthz` (`{"ok":true}`)뿐입니다.
+
+### `GET /v1/health`
+
+```json
+{"ok":true,"fallback_order":["agy","claude","codex"],
+ "providers":{"agy":{"name":"agy","installed":true,"enabled":true,"binary_path":"/home/u/.local/bin/agy","version":"1.5.30","model":"gemini-4-hydrogen-medium"}, "claude":{…}, "codex":{…}},
+ "version":"0.2.0",
+ "capabilities":{"ask":true,"mindmap":true,
+                 "templates":["auto","call","meeting","lecture","memo","interview","brief"]}}
+```
+
+제공자 상태는 60초 캐시합니다. `version`·`capabilities`는 v0.2에서 추가됐습니다(v0.1 브리지에는 없음 → 앱은 Ask AI·마인드맵·신규 템플릿을 끕니다). 기존 필드는 그대로입니다.
+
+### `POST /v1/summaries` (본문 최대 2MB)
+
+```json
+{"idempotency_key":"<오디오 SHA-256>:<프롬프트 버전>:<제공자>",
+ "provider":"agy",                         // 선택: 맨 앞에 시도
+ "fallback_order":["agy","claude","codex"],// 선택: 없으면 설정값
+ "template":"auto",                         // auto | call | meeting | lecture | memo | interview | brief
+ "transcript":"화자 1: …",
+ "meta":{"title_hint":"…","folder_type":"Call","duration_sec":95,"recorded_at":"2026-12-13T14:05:00+09:00","speakers":["박지영","나"]},
+ "include_mindmap":true}                    // 선택(v0.2): 결과에 mindmap 포함
+```
+
+- `202 Accepted` `{"job_id":"job_…","status":"queued"}`
+- 멱등 캐시 키는 `idempotency_key` + `template` + `include_mindmap`입니다(마인드맵 없이 요약된 키로 `include_mindmap:true`를 보내면 새 작업). 진행 중이면 같은 `job_id`로 `202`, 이미 완료됐으면 `200 OK` + 전체 결과(아래 형식). 실패한 키는 새 작업으로 다시 큐에 넣습니다(로그인 복구 후 재시도용). 같은 키라도 `template`이 다르면("다시 요약"에서 유형 변경) 새 작업입니다.
+- 알 수 없는 필드는 무시합니다(앱 버전 호환).
+- `include_mindmap`이 없거나 `false`이면 스키마·프롬프트·결과가 v0.1과 바이트 단위로 같습니다(`internal/summary/testdata/v1` 골든 테스트로 고정).
+- `400 bad_request`(잘못된 JSON/템플릿/제공자/빈 전사문), `401 unauthorized`, `413 body_too_large`, `503 queue_full`(`Retry-After: 60`)
+- 오류 응답 형식: `{"error_code":"…","error_message":"…"}`
+
+### `GET /v1/summaries/{id}`
+
+```json
+{"job_id":"job_…","status":"done","provider_used":"claude",
+ "result":{"title":"…","type":"call","summary":"…","keywords":["…"],
+           "call_details":{"counterparty":"…","purpose":"…","commitments":[],"my_todos":[],"their_todos":[]}},
+ "attempts":[{"provider":"agy","error_code":"rate_limited","error_message":"…"},{"provider":"claude"}]}
+```
+
+7개 필드(`job_id, status, provider_used, error_code, error_message, result, attempts`)는 항상 들어 있습니다. 해당 없으면 `""`, `null`, `[]`입니다.
+`status`: `queued` | `running` | `done` | `failed`. 실패 시 `error_code`는 **첫 번째(선호) 제공자**의 오류이며 `error_message`와 `attempts`에 모든 시도가 나옵니다.
+`error_message`/`attempts[].error_message`는 고정된 짧은 문구(`provider authentication expired`, `provider rate limited`, `provider unavailable`, `invalid summary output`, `provider execution timed out`, `provider execution failed` 등)만 담으며, CLI의 stderr/stdout 원문이나 전사문 일부는 응답에 절대 포함되지 않습니다. 완료된 작업 캐시는 24시간 TTL과 함께 최대 500건으로 제한되며 초과 시 오래된 항목부터 축출됩니다.
+
+오류 코드: `auth_expired`(CLI 로그인 만료), `rate_limited`(구독 한도), `provider_unavailable`(미설치·비정상 종료), `invalid_output`(스키마 불일치·빈 응답), `timeout`.
+작업은 한 번에 하나씩 실행됩니다. 완료 후 24시간이 지나면 결과가 사라지며(`404`), 브리지를 재시작해도 사라집니다.
+
+### 요약 결과 스키마 (`MOBILE_APP_PLAN.md` 3.5)
+
+공통: `title`, `type`(`call`|`meeting`|`lecture`|`memo`|`interview`|`brief`), `summary`, `keywords[]` + 유형별 섹션 하나:
+
+| type | 섹션 |
+|---|---|
+| call | `call_details{counterparty, purpose, commitments[], my_todos[], their_todos[]}` |
+| meeting | `meeting_details{agenda_items[{topic, points[]}], decisions[], action_items[{task, owner, due}], open_issues[]}` |
+| lecture | `lecture_details{outline[], key_concepts[{term, explanation}], examples[], review_questions[]}` |
+| memo | `memo_details{cleaned_body, ideas[], next_actions[]}` |
+| interview | `interview_details{interviewee, qa[{question, answer}], key_quotes[], insights[], follow_ups[]}` |
+| brief | `brief_details{one_liner, key_points[], action_items[]}` |
+
+`auto`이면 모델이 유형을 고릅니다. 단 `auto`는 v0.1의 4유형(`call`, `meeting`, `lecture`, `memo`) 중에서만 고릅니다. 구 앱이 모르는 유형을 받지 않도록 하기 위해서입니다. `interview`·`brief`는 명시적으로 요청해야 합니다. 결과는 브리지가 검증·정규화하며 다른 유형의 섹션은 빠집니다.
+
+**`mindmap`** (`include_mindmap:true`일 때만 스키마에 "필수·null 허용"으로 들어감)
+
+```json
+"mindmap":{"label":"주간 회의","children":[
+  {"label":"일정","t":"02:10","children":[
+    {"label":"출시일 1월 15일 확정","t":"","children":["QA 2주","베타 1주"]}]}]}
+```
+
+재귀 `$ref` 대신 고정 3단계(루트 → 가지 최대 6 → 하위 최대 5 → 리프 문자열 최대 4)입니다. `t`는 `mm:ss`/`h:mm:ss`, 모르면 `""`입니다. 브리지(`SanitizeMindmap`)가 개수 초과분을 자르고, 라벨을 60자로 자르며, 빈 라벨 노드를 버리고, 형식이 틀린 `t`는 `""`로 바꿉니다. 마인드맵이 `null`이거나 구조가 깨졌으면 `mindmap`만 빼고 요약은 성공 처리합니다.
+
+이 PC에서 확인함(2026-12-14): agy(gemini-4-hydrogen-medium)와 claude가 3단계 nullable `mindmap` 스키마를 받아들였습니다. 짧은 회의 전사문 기준으로 요약은 agy 18초·claude 22초, `/v1/ask`는 agy 13~15초·claude 8초였습니다. 요약과 Ask를 같은 agy 계정으로 동시에 실행해도 둘 다 성공했습니다. codex는 확인하지 않았습니다.
+
+### `POST /v1/ask` (v0.2, 동기 응답, 본문 최대 2MB)
+
+녹음 하나에 대해 질문하고 바로 답을 받습니다. 요약 큐와 별개의 전용 실행기로 돕니다.
+
+```json
+{"question":"내가 해야 할 일만 정리해줘",          // 1~1000자
+ "transcript":"[00:12] 김팀장: …",                  // 비어 있지 않은 UTF-8
+ "summary":"요약 본문(선택)",
+ "history":[{"role":"user","text":"…"},{"role":"assistant","text":"…"}], // 선택, 최근 6개·각 2000자까지만 사용
+ "meta":{"title_hint":"…","duration_sec":751,"recorded_at":"…","speakers":["나","김팀장"]},
+ "provider":"", "fallback_order":["agy","claude","codex"]}
+```
+
+`200 OK`:
+
+```json
+{"answer":"금요일까지 견적서를 보내야 합니다.",
+ "citations":[{"t":"03:12","quote":"금요일까지 보내드릴게요"}],
+ "follow_ups":["상대가 하기로 한 일은?","언급된 금액은?"],
+ "provider_used":"agy","elapsed_ms":18240}
+```
+
+- 동시 실행은 1개입니다. 다른 질문이 진행 중이면 최대 5초 기다린 뒤 `429 busy`(`Retry-After: 5`)를 돌려줍니다.
+- 제공자당 `ask_timeout_sec`(기본 45초), 폴백은 최대 1회(순서의 앞 2개만 시도), 본문 읽기와 대기 시간을 포함한 전체 상한은 `ask_overall_sec`(기본 75초)입니다. 응답 쓰기 기한은 전체 상한에 15초를 더한 값입니다.
+- 오류: `400 bad_request`(질문·전사문 누락, 길이 초과, history의 role이 `user`/`assistant`가 아님), `401 unauthorized`, `413 body_too_large`, `429 busy`, `502`(모든 제공자 실패. `error_code`는 첫 번째 시도의 코드: `auth_expired`·`rate_limited`·`provider_unavailable`·`invalid_output`·`timeout`), `504 timeout`(전체 상한 초과). 오류 형식과 고정 문구 규칙은 요약과 같습니다.
+- `history`가 6개를 넘으면 오래된 것부터 버리고, 각 `text`는 2000자로 자릅니다.
+- 답변 검증: `answer`가 비어 있으면 `invalid_output`(폴백 대상)입니다. `citations`는 최대 4개, `quote`는 200자, `follow_ups`는 최대 3개로 자릅니다. `citations[].t`는 앱이 다시 검증해야 합니다.
+- 프롬프트 인젝션 방어: 지시문이 먼저 나오고, 질문을 포함한 신뢰할 수 없는 내용은 모두 `<meta>`, `<summary>`, `<history>`, `<transcript>`, `<question>` 데이터 블록 안에 넣으며 `<`,`>`를 전각 문자로 바꿉니다. 도구 사용은 금지하고 JSON만 출력하게 합니다.
+- Ask는 답변 파일을 만드는 codex를 후보에서 제외합니다. 남은 후보가 없으면 `502 provider_unavailable`을 반환합니다. 브리지는 질문·답변·전사문을 파일이나 로그에 기록하지 않습니다. claude는 `--no-session-persistence`로 실행합니다. agy 자체는 대화를 저장하므로 성공·오류·취소 시 수신한 대화 ID를 비동기로 삭제합니다(시도당 10초, 실패 시 1회 재시도). ID를 받지 못하거나 삭제가 실패하면 대화가 남을 수 있습니다. 클라이언트가 연결을 끊으면 CLI를 중단합니다.
+
+### v0.3 추가 (`V3_PLAUD_PLAN.md` §8 — 필드 추가만, 새 필드가 없으면 v0.2와 바이트 동일)
+
+- `GET /v1/health` `capabilities`: `custom_template`, `notes`, `glossary`, `evidence`, `summary_language`, `ask_multi`, `polish` (모두 `true`), `templates`에 `custom` 추가, `limits {notes:50, glossary:200, sources:40, custom_instructions:2000, polish_utterances:60}`.
+- `POST /v1/summaries` 선택 필드:
+  - `template:"custom"` + `custom_template {name 1~40자, instructions 1~2000자, sections 0~8개·각 1~30자}` → 결과 `custom_details {sections:[{heading, items[]}], action_items[]}` (섹션 12·항목 20·500자로 정리, 요청 섹션 수 초과분은 자름). `auto`는 여전히 4종에서만 고른다.
+  - `notes [{t:"mm:ss"|"h:mm:ss"|"", kind:"note"|"photo"|"mark", text≤500자}]` 최대 50개·합계 8000자.
+  - `glossary [{term≤60자, misheard≤5개, note≤60자}]` 최대 200개. `language`: `""` 또는 `ko,en,ja,zh,es,fr,de`.
+  - `include_evidence:true` → 전사문에 `[u<n> mm:ss]` 표기가 있을 때만 결과에 `evidence [{section, index, sub, u[≤3]}]` (최대 120건, 전사문에 없는 번호 제거, 구조가 깨지면 evidence만 빼고 성공).
+  - 위반은 고정 문구의 `400 bad_request`. 캐시 키는 새 입력 전부의 해시를 포함(새 입력이 없으면 v0.2 키 그대로).
+  - 새 입력은 모두 `<glossary>`, `<notes>`, `<template>` 데이터 블록 안에만 들어가며 꺾쇠가 치환된다. 로그에는 개수만 남는다.
+- `POST /v1/ask` 선택 필드 `sources [{ref:"r<n>", title, recorded_at, summary≤1000자, excerpt≤4000자}]`(최대 40개, 있으면 `transcript` 생략 가능), `glossary`. 인용은 `{ref, u, t, quote}`(보낸 ref 밖 인용은 버림, 최대 6개). `sources`가 없으면 v0.2와 동일.
+- `POST /v1/polish` `{idempotency_key, utterances:[{u, text}] (1~60개·합계 12000자), glossary, provider, fallback_order}` → 202 `{job_id}`; `GET /v1/polish/{id}` → 요약과 같은 작업 형식, 결과 `{"utterances":[{u, text}]}`. 돌려준 번호 집합이 요청과 같고 발화별 길이가 원문의 30%~120%가 아니면 `invalid_output`(폴백). 요약과 같은 직렬 큐·메모리 캐시를 쓴다.
+
+## CLI 실행 방식 (이 PC 버전에서 `--help`로 확인)
+
+| 제공자 | 명령 | 입력 |
+|---|---|---|
+| agy 1.5.x | `agy --input-format stream-json --output-format stream-json --json-schema <schema> --disable-slash-commands --sandbox --settings '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)",…]}}' --model gemini-4-hydrogen-medium -p ""` | stdin: `{"event":"user","message":{"content":<prompt>}}` |
+| claude 2.1.x | `claude -p --output-format json --json-schema <schema> --no-session-persistence --tools "" --disable-slash-commands --strict-mcp-config --setting-sources ""` | stdin: prompt |
+| codex 0.177.x | `codex exec --ignore-user-config --sandbox read-only --skip-git-repo-check --ephemeral --color never --output-schema schema.json --output-last-message last-message.json -` | stdin: prompt |
+
+참고:
+- `agy`의 `-p`는 바로 다음 인자를 프롬프트로 먹고 일반 stdin은 읽지 않습니다. 그래서 프롬프트를 stream-json 메시지로 stdin에 넣습니다(인자 길이 제한 없음, `ps`에 노출 안 됨).
+- `agy`에는 대화 저장을 끄는 옵션이 없습니다. 그래서 대화가 실행 중에 `~/.gemini`에 잠시 기록되고, 실행 직후(타임아웃 포함) `agy conversations clean -y <id>`로 지웁니다. 정리에 실패하면 로그에 `WARNING: agy conversation cleanup failed`가 남습니다.
+- agy 헤드리스 모드에서는 작업 디렉터리 밖 파일 읽기, 명령 실행, MCP 호출이 자동 거부되고 URL 읽기 도구는 없습니다(확인함). 여기에 deny 규칙을 더해 작업 디렉터리 안의 읽기까지 막습니다. stdin 한 줄로 약 2MB까지 받는 것도 확인했습니다.
+- `codex`의 스키마·결과 파일은 실행마다 만드는 임시 디렉터리(tmpfs)에 있고 실행 직후 삭제됩니다. 스키마는 OpenAI strict 규칙(`additionalProperties:false`, 모든 속성 required, 선택 섹션은 `anyOf [obj, null]`)을 따릅니다.
+- `codex`는 `--ignore-user-config`로 사용자 `config.toml`(훅·MCP·모델 설정)을 읽지 않습니다. 인증은 `CODEX_HOME`에서 그대로 읽습니다. 모델은 브리지 설정의 `providers.codex.model`로 지정합니다.
+- systemd 유닛의 PATH에 `%h/.local/bin`이 들어 있습니다(`codex`는 `#!/usr/bin/env node`). 브리지도 CLI 실행 파일의 디렉터리를 자식 PATH에 덧붙입니다.

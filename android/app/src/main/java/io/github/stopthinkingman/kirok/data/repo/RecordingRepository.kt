@@ -1,0 +1,176 @@
+package io.github.stopthinkingman.kirok.data.repo
+
+import androidx.room.withTransaction
+import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
+import io.github.stopthinkingman.kirok.data.budget.BudgetLedger
+import io.github.stopthinkingman.kirok.data.budget.LedgerStore
+import io.github.stopthinkingman.kirok.data.db.AppDatabase
+import io.github.stopthinkingman.kirok.data.db.AskMessageEntity
+import io.github.stopthinkingman.kirok.data.db.CostLedgerEntity
+import io.github.stopthinkingman.kirok.data.db.FtsQuery
+import io.github.stopthinkingman.kirok.data.db.HighlightEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
+import io.github.stopthinkingman.kirok.data.db.Tags
+import io.github.stopthinkingman.kirok.data.db.TombstoneTables
+import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.data.model.RecordingStateMachine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+
+class RecordingRepository(private val db: AppDatabase) {
+    private val dao = db.recordings()
+
+    fun observeAll(): Flow<List<RecordingEntity>> = dao.observeAll()
+    fun observe(id: Long): Flow<RecordingEntity?> = dao.observe(id)
+    fun search(text: String): Flow<List<RecordingEntity>> = FtsQuery.build(text)?.let { dao.search(it) } ?: flowOf(emptyList())
+    suspend fun get(id: Long) = dao.get(id)
+    suspend fun findByUri(uri: String) = dao.findByUri(uri)
+    suspend fun findBySha(sha: String) = dao.findBySha(sha)
+    suspend fun insert(e: RecordingEntity): Long = dao.insert(e)
+    suspend fun inStates(vararg states: RecordingState) = dao.inStates(states.toList())
+    suspend fun withRemoteFile() = dao.withRemoteFile()
+    fun observeTombstoneCount(): Flow<Int> = dao.observeTombstoneCount()
+    fun observeAllTags(): Flow<List<String>> = dao.observeAllTags().map { rows ->
+        rows.flatMap { Tags.parse(it) }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+    }
+
+    /** Updates fields without changing state. */
+    suspend fun update(id: Long, mutate: (RecordingEntity) -> RecordingEntity): RecordingEntity? = db.withTransaction {
+        val cur = dao.get(id) ?: return@withTransaction null
+        mutate(cur).copy(updatedAtMs = System.currentTimeMillis()).also { dao.update(it) }
+    }
+
+    /**
+     * Validated state transition. Returns null if the recording is missing or the transition is illegal
+     * (e.g. a concurrent worker already moved it), so callers can stop gracefully.
+     */
+    suspend fun transition(
+        id: Long,
+        to: RecordingState,
+        reason: String? = null,
+        mutate: (RecordingEntity) -> RecordingEntity = { it },
+    ): RecordingEntity? = db.withTransaction {
+        val cur = dao.get(id) ?: return@withTransaction null
+        // Deleted (tombstone): workers stop at their next step instead of resurrecting it.
+        if (cur.deletedAtMs != null) return@withTransaction null
+        if (cur.state != to && !RecordingStateMachine.canTransition(cur.state, to)) return@withTransaction null
+        mutate(cur).copy(state = to, stateReason = reason, updatedAtMs = System.currentTimeMillis())
+            .also { dao.update(it) }
+    }
+
+    // ---- Delete (tombstone), see RecordingDeleter
+    private val recordingStore = object : TombstoneStore {
+        override suspend fun <T> tx(block: suspend () -> T): T = db.withTransaction { block() }
+        override suspend fun hasActiveUri(uri: String) = dao.hasActiveUri(uri)
+        override suspend fun getRaw(id: Long) = dao.get(id)
+        override suspend fun put(e: RecordingEntity) = dao.update(e)
+        override suspend fun tombstones() = dao.tombstones()
+        override suspend fun deleteChildren(recordingId: Long) {
+            // Every child table holding this recording's content (§7.4; list checked by TombstoneTablesTest).
+            val w = db.openHelper.writableDatabase
+            TombstoneTables.PURGED.forEach { t -> w.execSQL("DELETE FROM `$t` WHERE `recordingId` = ?", arrayOf<Any>(recordingId)) }
+            // Cross-recording Ask: drop every answer whose excerpts included this recording, with its question.
+            val threads = db.askThreads()
+            val answers = threads.messagesUsing(recordingId)
+            if (answers.isNotEmpty()) {
+                val questions = answers.mapNotNull { a -> threads.message(a)?.let { threads.questionBefore(it.threadId, a) } }
+                threads.deleteMessages(answers + questions)
+                threads.deleteEmptyThreads()
+            }
+        }
+        override suspend fun releaseBudget(recordingId: Long) = ledger.release(recordingId)
+    }
+    val deleter = RecordingDeleter(recordingStore)
+
+    // ---- Star / note / title / tags
+    suspend fun setStarred(ids: Collection<Long>, starred: Boolean, nowMs: Long = System.currentTimeMillis()) = db.withTransaction {
+        ids.forEach { id -> update(id) { if (it.deletedAtMs != null) it else it.copy(starred = starred, starredAtMs = if (starred) nowMs else null) } }
+    }
+    suspend fun setNote(id: Long, note: String) = update(id) { it.copy(userNote = note.trimEnd().ifBlank { null }) }
+    suspend fun setTitle(id: Long, title: String) = update(id) {
+        val t = title.trim()
+        if (t.isEmpty()) it.copy(title = null, titleEdited = false) else it.copy(title = t, titleEdited = true)
+    }
+    suspend fun setTags(id: Long, tags: List<String>) = update(id) { it.copy(tags = Tags.encode(tags)) }
+
+    // ---- Ask AI history (device only)
+    fun observeAsk(id: Long) = db.askMessages().observe(id)
+    suspend fun askHistory(id: Long) = db.askMessages().list(id)
+    suspend fun addExchange(question: AskMessageEntity, answer: AskMessageEntity) = db.withTransaction {
+        require(question.recordingId == answer.recordingId)
+        val recording = dao.get(question.recordingId) ?: return@withTransaction
+        if (recording.deletedAtMs != null) return@withTransaction
+        db.askMessages().insert(question)
+        db.askMessages().insert(answer)
+    }
+    suspend fun clearAsk(id: Long) = db.askMessages().deleteFor(id)
+
+    // ---- Highlights
+    fun observeHighlights(id: Long) = db.highlights().observe(id)
+    suspend fun toggleHighlight(id: Long, startMs: Long, endMs: Long, text: String, existing: Boolean) {
+        if (existing) db.highlights().deleteAt(id, startMs)
+        else db.highlights().insert(HighlightEntity(recordingId = id, startMs = startMs, endMs = endMs, text = text))
+    }
+
+    // Speakers
+    fun observeAliases(id: Long) = db.speakerAliases().observe(id)
+    suspend fun aliases(id: Long): Map<String, String> = db.speakerAliases().list(id).associate { it.speaker to it.alias }
+    suspend fun setAlias(id: Long, speaker: String, alias: String) {
+        if (alias.isBlank()) db.speakerAliases().delete(id, speaker)
+        else db.speakerAliases().upsert(SpeakerAliasEntity(id, speaker, alias.trim()))
+    }
+    suspend fun swapAliases(id: Long, a: String, b: String, defaultA: String, defaultB: String) = db.withTransaction {
+        val m = aliases(id)
+        val aliasA = m[a] ?: defaultA
+        val aliasB = m[b] ?: defaultB
+        setAlias(id, a, aliasB)
+        setAlias(id, b, aliasA)
+    }
+
+    // Costs
+    suspend fun spentThisMonth(nowMs: Long = System.currentTimeMillis()): Long =
+        db.costLedger().totalForMonth(BudgetGuard.monthKey(nowMs))
+    fun observeSpentThisMonth(nowMs: Long = System.currentTimeMillis()): Flow<Long> =
+        db.costLedger().observeTotalForMonth(BudgetGuard.monthKey(nowMs))
+
+    private val ledger = BudgetLedger(object : LedgerStore {
+        private val d = db.costLedger()
+        override suspend fun totalForMonth(monthKey: String) = d.totalForMonth(monthKey)
+        override suspend fun openReservation(recordingId: Long) = d.openReservation(recordingId)
+        override suspend fun byInteraction(interactionId: String) = d.byInteraction(interactionId)
+        override suspend fun insert(entry: CostLedgerEntity) = d.insert(entry)
+        override suspend fun attachInteraction(entryId: Long, interactionId: String) = d.attachInteraction(entryId, interactionId)
+        override suspend fun delete(entryId: Long) = d.delete(entryId)
+    })
+
+    /** Atomic budget check + reservation (see [BudgetLedger.reserve]). */
+    suspend fun claimUpload(id: Long, monthlyBudgetMicros: Long) =
+        recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis())
+
+    /** Terminal failure before an interaction existed: give the reservation back. */
+    suspend fun releaseBudget(recordingId: Long) = db.withTransaction { ledger.release(recordingId) }
+
+    /**
+     * Persists the new interaction id (state TRANSCRIBING) and books its charge in the same transaction,
+     * so a crash can never leave an interaction without a ledger row (or vice versa).
+     */
+    suspend fun markInteractionCreated(
+        recordingId: Long,
+        interactionId: String,
+        audioMs: Long,
+        costMicros: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordingEntity? = db.withTransaction {
+        val moved = transition(recordingId, RecordingState.TRANSCRIBING, null) {
+            it.copy(interactionId = interactionId, costMicros = costMicros)
+        }
+        ledger.confirm(recordingId, interactionId, audioMs, costMicros, nowMs)
+        moved
+    }
+
+    /** Idempotent backfill on resume (no-op when the interaction is already booked). */
+    suspend fun confirmCharge(recordingId: Long, interactionId: String, audioMs: Long, costMicros: Long, nowMs: Long = System.currentTimeMillis()) =
+        db.withTransaction { ledger.confirm(recordingId, interactionId, audioMs, costMicros, nowMs) }
+}

@@ -1,0 +1,154 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+package io.github.stopthinkingman.kirok.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
+import io.github.stopthinkingman.kirok.ui.theme.Gt
+import io.github.stopthinkingman.kirok.ui.theme.GtIcons
+import io.github.stopthinkingman.kirok.ui.theme.GtShapes
+import io.github.stopthinkingman.kirok.ui.theme.GtSpace
+import io.github.stopthinkingman.kirok.ui.theme.tnum
+
+val PLAYBACK_SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+
+/** 1.0x · 1.25x · 1.5x · 2.0x · 0.75x */
+fun speedLabel(s: Float): String = "${Math.round(s * 100) / 100.0}x"
+
+/**
+ * Bottom-pinned player: draggable seek bar + current/total time + 15 s back · play/pause · 15 s forward · speed.
+ * Pure UI; the screen owns the ExoPlayer.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GtPlayerBar(
+    positionMs: Long,
+    durationMs: Long,
+    playing: Boolean,
+    speed: Float,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSkip: (Long) -> Unit,
+    onSpeed: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** v3 (§6.3): bookmark positions drawn as dots above the seek bar; tap a dot to jump. */
+    marks: List<Long> = emptyList(),
+    onMark: (() -> Unit)? = null,
+    onMarkLong: (() -> Unit)? = null,
+) {
+    val c = Gt.colors
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val total = durationMs.coerceAtLeast(1)
+    val fraction = dragging ?: (positionMs.toFloat() / total).coerceIn(0f, 1f)
+    Column(
+        modifier.fillMaxWidth().shadow(8.dp).background(c.bgSurface).navigationBarsPadding()
+            .padding(horizontal = GtSpace.lg).padding(top = 2.dp, bottom = GtSpace.sm),
+    ) {
+        if (marks.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().height(10.dp)) {
+            val w = maxWidth
+            marks.forEach { m ->
+                val x = w * (m.toFloat() / total).coerceIn(0f, 1f)
+                Box(
+                    Modifier.offset(x = x - 4.dp).size(8.dp).clip(GtShapes.full).background(c.warning)
+                        .clickable { onSeek(m) }.semantics { contentDescription = "표시 ${TranscriptFormatter.timestamp(m)}" },
+                )
+            }
+        }
+        Slider(
+            value = fraction,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { dragging?.let { onSeek((it * total).toLong()) }; dragging = null },
+            modifier = Modifier.fillMaxWidth().height(28.dp).semantics { contentDescription = "재생 위치" },
+            colors = SliderDefaults.colors(
+                thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.bgMuted,
+            ),
+            thumb = { Box(Modifier.size(14.dp).clip(GtShapes.full).background(c.accent)) },
+            track = { st ->
+                SliderDefaults.Track(
+                    sliderState = st, modifier = Modifier.height(4.dp),
+                    colors = SliderDefaults.colors(activeTrackColor = c.accent, inactiveTrackColor = c.borderEmphasized),
+                    thumbTrackGapSize = 0.dp, drawStopIndicator = null,
+                )
+            },
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 368.dp
+            val shown = dragging?.let { (it * total).toLong() } ?: positionMs
+            val time = "${TranscriptFormatter.timestamp(shown)} / ${TranscriptFormatter.timestamp(durationMs)}"
+            Column {
+                if (compact) Text(time, style = Gt.type.caption.tnum(), color = c.textSecondary)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (!compact) Text(
+                        time,
+                        style = Gt.type.caption.tnum(), color = c.textSecondary, modifier = Modifier.width(96.dp),
+                    )
+                    if (!compact) Spacer(Modifier.weight(1f))
+                    SkipButton(back = true) { onSkip(-15_000) }
+                    Box(
+                        Modifier.padding(horizontal = GtSpace.sm).size(52.dp).clip(GtShapes.full).background(c.accent)
+                            .clickable(role = Role.Button, onClick = onTogglePlay)
+                            .semantics { contentDescription = if (playing) "일시정지" else "재생" },
+                        contentAlignment = Alignment.Center,
+                    ) { GtIcon(if (playing) GtIcons.pause else GtIcons.play, null, tint = c.onAccent, size = 30.dp) }
+                    SkipButton(back = false) { onSkip(15_000) }
+                    if (onMark != null) Box(
+                        Modifier.size(GtSpace.touch).clip(GtShapes.full)
+                            .combinedClickable(onClick = onMark, onLongClick = onMarkLong)
+                            .semantics { contentDescription = "현재 위치 표시 (길게: 메모·사진)" },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("⚑", color = c.textPrimary) }
+                    if (!compact) Spacer(Modifier.weight(1f))
+                    Box(if (compact) Modifier.weight(1f) else Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
+                        GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkipButton(back: Boolean, onClick: () -> Unit) {
+    val c = Gt.colors
+    Box(
+        Modifier.size(GtSpace.touch).clip(GtShapes.full).clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = if (back) "15초 뒤로" else "15초 앞으로" },
+        contentAlignment = Alignment.Center,
+    ) {
+        GtIcon(GtIcons.replay, null, tint = c.textPrimary, size = 30.dp, modifier = if (back) Modifier else Modifier.scale(scaleX = -1f, scaleY = 1f))
+        Text("15", style = Gt.type.caption.copy(fontSize = 9.sp).tnum(), color = c.textPrimary, modifier = Modifier.offset(y = 1.dp))
+    }
+}

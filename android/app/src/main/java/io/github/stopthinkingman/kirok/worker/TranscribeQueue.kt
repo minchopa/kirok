@@ -1,0 +1,76 @@
+package io.github.stopthinkingman.kirok.worker
+
+import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.network.gemini.GeminiException
+
+/**
+ * Pure rules of the single, serial transcription queue (`kirok_queue`).
+ * One [TranscribeWorker] drains every runnable recording one at a time, so the budget
+ * check/reservation of one recording can never race with another's.
+ */
+object TranscribeQueue {
+    const val UNIQUE_NAME = "kirok_queue"
+    const val RETRY_KICK_NAME = "kirok_retry_kick"
+    const val WIFI_KICK_NAME = "kirok_wifi_kick"
+    const val MAX_ATTEMPTS = 6
+    const val BASE_BACKOFF_MS = 60_000L
+    const val MAX_BACKOFF_MS = 30 * 60_000L
+
+    val RUNNABLE: Set<RecordingState> = setOf(
+        RecordingState.QUEUED, RecordingState.UPLOADING, RecordingState.TRANSCRIBING, RecordingState.RETRYING,
+    )
+
+    /** DETECTED/SKIPPED are never picked; RETRYING with a transcript is a summary retry, not ours. */
+    fun isRunnable(r: RecordingEntity): Boolean = r.state in RUNNABLE && r.transcriptText == null
+
+    /**
+     * Next recording to process in this pass. Each id is attempted at most once per pass (no hot loop on
+     * an item that just went to RETRYING or waits for Wi‑Fi). Already-billed interactions (resume) first,
+     * then oldest first.
+     */
+    fun next(candidates: List<RecordingEntity>, attempted: Set<Long>, nowMs: Long): RecordingEntity? =
+        candidates.filter { isRunnable(it) && it.id !in attempted && isDue(it, nowMs) }
+            .minWithOrNull(compareBy<RecordingEntity>({ if (it.interactionId != null) 0 else 1 }, { it.id }))
+
+    /**
+     * RETRYING rows wait out their backoff, so chained/appended queue passes cannot burn through the
+     * attempts of a transient 503/429 in seconds.
+     */
+    fun isDue(r: RecordingEntity, nowMs: Long): Boolean =
+        r.state != RecordingState.RETRYING || dueAtMs(r) <= nowMs
+
+    fun dueAtMs(r: RecordingEntity): Long = r.updatedAtMs + backoffMs(r.attempts)
+
+    /** Delay until the earliest RETRYING row becomes due, or null when none is waiting. */
+    fun nextRetryDelayMs(candidates: List<RecordingEntity>, nowMs: Long): Long? =
+        candidates.filter { isRunnable(it) && it.state == RecordingState.RETRYING }
+            .minOfOrNull { dueAtMs(it) }
+            ?.let { maxOf(it - nowMs, 0L) }
+
+    /** Whether a retryable error may be retried automatically, given the attempts already used. */
+    fun shouldRetry(e: GeminiException, attemptsSoFar: Int): Boolean = e.retryable && attemptsSoFar + 1 < MAX_ATTEMPTS
+
+    /** Exponential backoff for the delayed queue kick: 1, 2, 4, … minutes, capped at 30. */
+    fun backoffMs(attempts: Int): Long {
+        val shift = (attempts - 1).coerceIn(0, 20)
+        return minOf(BASE_BACKOFF_MS shl shift, MAX_BACKOFF_MS)
+    }
+
+    /**
+     * Remote Gemini uploads that no longer belong to a resumable run and must be deleted: anything outside
+     * the runnable states (NEEDS_ACTION after exhausted retries / timeouts, finished, skipped…). Runnable rows
+     * are handled by their own processing (stale cleanup before re-upload, or delete after resume).
+     */
+    fun orphanedRemoteFiles(rows: List<RecordingEntity>): List<RecordingEntity> =
+        rows.filter { it.remoteFileName != null && !isRunnable(it) }
+
+    const val LOST_RESPONSE = "전사 요청 전송 중 연결이 끊어졌습니다. 중복 과금 방지를 위해 확인 후 다시 시도해 주세요"
+
+    fun submissionUnknown(r: RecordingEntity) =
+        r.state == RecordingState.TRANSCRIBING && r.interactionId == null
+
+    /** Only a confirmed deletion or an already absent file permits forgetting the name. */
+    fun keepRemoteNameAfterDeleteFailure(failure: Throwable): Boolean =
+        failure !is GeminiException.Http || failure.code != 404
+}

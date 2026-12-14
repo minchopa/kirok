@@ -1,0 +1,391 @@
+// Package server exposes the bridge HTTP API. Every /v1/* route requires
+// the paired Bearer token (constant-time compare).
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Stopthinkingman/kirok/bridge/internal/ask"
+	"github.com/Stopthinkingman/kirok/bridge/internal/config"
+	"github.com/Stopthinkingman/kirok/bridge/internal/jobs"
+	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
+	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
+	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
+)
+
+// MaxBodyBytes caps POST bodies.
+const MaxBodyBytes = 2 << 20
+
+// MaxKeyLen caps idempotency keys.
+const MaxKeyLen = 256
+
+// Version is the bridge version reported by /v1/health. Override at build
+// time with -ldflags "-X main.Version=0.3.1".
+var Version = "0.3.0"
+
+// HealthFunc reports provider status (injected for tests).
+type HealthFunc func(ctx context.Context) []provider.Status
+
+// Server is the HTTP handler.
+type Server struct {
+	cfg    *config.Config
+	jobs   *jobs.Manager
+	ask    *ask.Executor
+	health HealthFunc
+
+	hmu       sync.Mutex
+	hcache    []provider.Status
+	hcachedAt time.Time
+}
+
+// New builds a Server. health may be nil to use provider.Check. a may be
+// nil, which disables /v1/ask (and advertises ask=false).
+func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc) *Server {
+	if health == nil {
+		health = func(ctx context.Context) []provider.Status { return provider.Check(ctx, cfg) }
+	}
+	return &Server{cfg: cfg, jobs: m, ask: a, health: health}
+}
+
+// Handler returns the routed, authenticated handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", s.handleHealth)
+	mux.HandleFunc("POST /v1/summaries", s.handleSubmit)
+	mux.HandleFunc("GET /v1/summaries/{id}", s.handleGet)
+	mux.HandleFunc("POST /v1/polish", s.handlePolish)
+	mux.HandleFunc("GET /v1/polish/{id}", s.handleGetPolish)
+	if s.ask != nil {
+		mux.HandleFunc("POST /v1/ask", s.handleAsk)
+	}
+	// Unauthenticated liveness probe; reveals nothing.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	return s.secure(mux)
+}
+
+func (s *Server) secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path != "/healthz" && !s.authorized(r) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="kirok-bridge"`)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if s.cfg.Token == "" {
+		return false // unpaired bridge rejects everything
+	}
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if len(h) < len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return false
+	}
+	got := []byte(strings.TrimSpace(h[len(prefix):]))
+	return subtle.ConstantTimeCompare(got, []byte(s.cfg.Token)) == 1
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	s.hmu.Lock()
+	if s.hcache == nil || time.Since(s.hcachedAt) > 60*time.Second {
+		s.hcache = s.health(r.Context())
+		s.hcachedAt = time.Now()
+	}
+	st := s.hcache
+	s.hmu.Unlock()
+	providers := map[string]provider.Status{}
+	for _, p := range st {
+		providers[p.Name] = p
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"providers":      providers,
+		"fallback_order": s.cfg.FallbackOrder,
+		"version":        Version,
+		"capabilities": map[string]any{
+			"ask":              s.ask != nil,
+			"mindmap":          true,
+			"templates":        summary.Templates(),
+			"custom_template":  true,
+			"notes":            true,
+			"glossary":         true,
+			"evidence":         true,
+			"summary_language": true,
+			"ask_multi":        s.ask != nil,
+			"polish":           true,
+			"limits": map[string]int{
+				"notes": summary.MaxNotes, "glossary": summary.MaxGlossary,
+				"sources": ask.MaxSources, "custom_instructions": summary.MaxCustomInstructions,
+				"polish_utterances": polish.MaxUtterances,
+			},
+		},
+	})
+}
+
+type submitRequest struct {
+	IdempotencyKey string       `json:"idempotency_key"`
+	Provider       string       `json:"provider"`
+	FallbackOrder  []string     `json:"fallback_order"`
+	Template       string       `json:"template"`
+	Transcript     string       `json:"transcript"`
+	Meta           summary.Meta `json:"meta"`
+	IncludeMindmap bool         `json:"include_mindmap"`
+
+	// v0.3 (optional).
+	CustomTemplate  *summary.CustomTemplate `json:"custom_template"`
+	Notes           []summary.Note          `json:"notes"`
+	Glossary        []summary.GlossaryTerm  `json:"glossary"`
+	Language        string                  `json:"language"`
+	IncludeEvidence bool                    `json:"include_evidence"`
+}
+
+func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
+	var req submitRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > MaxKeyLen || !utf8.ValidString(req.IdempotencyKey) {
+		writeError(w, http.StatusBadRequest, "bad_request", "idempotency_key is required (max 256 bytes)")
+		return
+	}
+	if req.Template == "" {
+		req.Template = summary.TemplateAuto
+	}
+	if !summary.ValidTemplate(req.Template) {
+		writeError(w, http.StatusBadRequest, "bad_request", "template must be auto, call, meeting, lecture, memo, interview, brief or custom")
+		return
+	}
+	opts := summary.Options{Custom: req.CustomTemplate, Notes: req.Notes, Glossary: req.Glossary, Language: req.Language, IncludeEvidence: req.IncludeEvidence}
+	if err := summary.CheckOptions(req.Template, &opts); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Transcript) == "" || !utf8.ValidString(req.Transcript) {
+		writeError(w, http.StatusBadRequest, "bad_request", "transcript must be non-empty UTF-8 text")
+		return
+	}
+	order, err := jobs.ResolveOrder(s.cfg, req.Provider, req.FallbackOrder)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	v, existing, err := s.jobs.Submit(jobs.Submission{
+		IdempotencyKey: req.IdempotencyKey,
+		Template:       req.Template,
+		Transcript:     req.Transcript,
+		Meta:           req.Meta,
+		IncludeMindmap: req.IncludeMindmap,
+		Order:          order,
+
+		Custom:          opts.Custom,
+		Notes:           opts.Notes,
+		Glossary:        opts.Glossary,
+		Language:        opts.Language,
+		IncludeEvidence: opts.IncludeEvidence,
+	})
+	switch {
+	case errors.Is(err, jobs.ErrQueueFull):
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, "queue_full", err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if existing {
+		log.Printf("summaries: idempotent hit job=%s status=%s", v.JobID, v.Status)
+	} else {
+		// Counts and sizes only: never template names, notes or glossary text.
+		log.Printf("summaries: queued job=%s template=%s mindmap=%t evidence=%t notes=%d glossary=%d lang=%q order=%v bytes=%d",
+			v.JobID, req.Template, req.IncludeMindmap, req.IncludeEvidence, len(opts.Notes), len(opts.Glossary), opts.Language, order, len(req.Transcript))
+	}
+	if existing && v.Status == jobs.StatusDone {
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": v.JobID, "status": v.Status})
+}
+
+type askRequest struct {
+	Question      string       `json:"question"`
+	Transcript    string       `json:"transcript"`
+	Summary       string       `json:"summary"`
+	History       []ask.Turn   `json:"history"`
+	Meta          summary.Meta `json:"meta"`
+	Provider      string       `json:"provider"`
+	FallbackOrder []string     `json:"fallback_order"`
+
+	// v0.3 (optional).
+	Sources  []ask.Source           `json:"sources"`
+	Glossary []summary.GlossaryTerm `json:"glossary"`
+}
+
+type polishRequest struct {
+	IdempotencyKey string                 `json:"idempotency_key"`
+	Utterances     []polish.Utterance     `json:"utterances"`
+	Glossary       []summary.GlossaryTerm `json:"glossary"`
+	Provider       string                 `json:"provider"`
+	FallbackOrder  []string               `json:"fallback_order"`
+}
+
+func (s *Server) handlePolish(w http.ResponseWriter, r *http.Request) {
+	var req polishRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > MaxKeyLen || !utf8.ValidString(req.IdempotencyKey) {
+		writeError(w, http.StatusBadRequest, "bad_request", "idempotency_key is required (max 256 bytes)")
+		return
+	}
+	pr := polish.Request{Utterances: req.Utterances, Glossary: req.Glossary}
+	if err := polish.Check(&pr); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	order, err := jobs.ResolveOrder(s.cfg, req.Provider, req.FallbackOrder)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	v, existing, err := s.jobs.SubmitPolish(jobs.PolishSubmission{IdempotencyKey: req.IdempotencyKey, Request: pr, Order: order})
+	switch {
+	case errors.Is(err, jobs.ErrQueueFull):
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, "queue_full", err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid polish request")
+		return
+	}
+	if !existing {
+		log.Printf("polish: queued job=%s utterances=%d glossary=%d order=%v", v.JobID, len(pr.Utterances), len(pr.Glossary), order)
+	}
+	if existing && v.Status == jobs.StatusDone {
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": v.JobID, "status": v.Status})
+}
+
+func (s *Server) handleGetPolish(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.jobs.GetKind(r.PathValue("id"), jobs.KindPolish)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "unknown or expired job id")
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// decodeJSON reads one JSON object (body capped at MaxBodyBytes) and
+// writes the 400/413 response itself on failure.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+	// Unknown fields are ignored so newer app versions can add fields.
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(v)
+	trailing := err == nil
+	if trailing {
+		err = dec.Decode(&struct{}{})
+	}
+	// A socket read deadline may fire before the context timer.
+	if d, ok := r.Context().Deadline(); ok && !time.Now().Before(d) {
+		writeError(w, http.StatusGatewayTimeout, provider.CodeTimeout, provider.MsgTimeout)
+		return false
+	}
+	if trailing && err == io.EOF {
+		return true
+	}
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.As(err, &mbe):
+		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 2MB")
+	case trailing:
+		writeError(w, http.StatusBadRequest, "bad_request", "trailing data after JSON object")
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error())
+	}
+	return false
+}
+
+func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
+	reqStart := time.Now()
+	overallDeadline := reqStart.Add(s.ask.Overall)
+	ctx, cancel := context.WithDeadline(r.Context(), overallDeadline)
+	defer cancel()
+	r = r.WithContext(ctx)
+	rc := http.NewResponseController(w)
+	// A context alone cannot interrupt a blocked socket read. Reserve
+	// another 15s for the timeout response (90s total by default).
+	if err := rc.SetWriteDeadline(overallDeadline.Add(15 * time.Second)); err != nil {
+		log.Printf("ask: cannot extend write deadline: %v", err)
+	}
+	if err := rc.SetReadDeadline(overallDeadline); err != nil {
+		log.Printf("ask: cannot set read deadline: %v", err)
+	}
+	var in askRequest
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	req := ask.Request{Question: in.Question, Transcript: in.Transcript, Summary: in.Summary, History: in.History, Meta: in.Meta, Sources: in.Sources, Glossary: in.Glossary}
+	if err := ask.Normalize(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	order, err := jobs.ResolveOrder(s.cfg, in.Provider, in.FallbackOrder)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	resp, err := s.ask.Ask(r.Context(), req, order)
+	var f *ask.Failure
+	switch {
+	case !time.Now().Before(overallDeadline):
+		writeError(w, http.StatusGatewayTimeout, provider.CodeTimeout, provider.MsgTimeout)
+	case err == nil:
+		writeJSON(w, http.StatusOK, resp)
+	case errors.Is(err, ask.ErrBusy):
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "busy", "another question is being answered")
+	case errors.As(err, &f):
+		writeError(w, f.Status, f.Code, f.Message)
+	case r.Context().Err() != nil:
+		// Client went away; nothing useful to write.
+	default:
+		writeError(w, http.StatusBadGateway, provider.CodeProviderUnavailable, provider.MsgExecFailed)
+	}
+}
+
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.jobs.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "unknown or expired job id")
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, errCode, msg string) {
+	writeJSON(w, code, map[string]string{"error_code": errCode, "error_message": msg})
+}

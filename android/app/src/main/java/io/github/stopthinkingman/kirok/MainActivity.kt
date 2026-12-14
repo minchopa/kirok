@@ -1,0 +1,154 @@
+package io.github.stopthinkingman.kirok
+
+import android.content.Intent
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import io.github.stopthinkingman.kirok.data.repo.DeleteCoordinator
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import io.github.stopthinkingman.kirok.ui.folders.FoldersScreen
+import io.github.stopthinkingman.kirok.ui.components.GtEmptyState
+import io.github.stopthinkingman.kirok.ui.theme.GtIcons
+import io.github.stopthinkingman.kirok.data.prefs.ThemeMode
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.ui.detail.DetailScreen
+import io.github.stopthinkingman.kirok.ui.home.HomeScreen
+import io.github.stopthinkingman.kirok.ui.onboarding.OnboardingScreen
+import io.github.stopthinkingman.kirok.ui.settings.SettingsScreen
+import io.github.stopthinkingman.kirok.ui.theme.KirokTheme
+import io.github.stopthinkingman.kirok.worker.Notifications
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/** Sentinel for the recorder notification's tap target. */
+internal const val OPEN_RECORDER = -100L
+
+class MainActivity : ComponentActivity() {
+    private val openRecording = MutableStateFlow<Long?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIntent(intent)
+        setContent {
+            val settings by graph.settings.settings.collectAsState(initial = null)
+            KirokTheme(settings?.themeMode ?: ThemeMode.SYSTEM) {
+                val pending by openRecording.collectAsState()
+                when (val s = settings) {
+                    null -> Unit
+                    else -> if (!s.onboardingDone || !s.consentGiven) OnboardingScreen(s) else AppNav(s, pending) { openRecording.value = null }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val id = intent?.getLongExtra(Notifications.EXTRA_RECORDING_ID, -1L) ?: -1L
+        if (id > 0) openRecording.value = id
+        if (intent?.getBooleanExtra(io.github.stopthinkingman.kirok.recorder.RecorderService.EXTRA_OPEN_RECORDER, false) == true) openRecording.value = OPEN_RECORDER
+    }
+}
+
+@Composable
+private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () -> Unit) {
+    val nav = rememberNavController()
+    LaunchedEffect(pendingRecording) {
+        if (pendingRecording == OPEN_RECORDER) {
+            nav.navigate("recorder") { launchSingleTop = true }
+            consumed()
+        } else if (pendingRecording != null) {
+            nav.navigate("detail/$pendingRecording") { launchSingleTop = true }
+            consumed()
+        }
+    }
+    fun select(id: Long) {
+        nav.navigate("detail/$id") { popUpTo("home") }
+    }
+    val openSettings: () -> Unit = { nav.navigate("settings") }
+    val back: () -> Unit = { nav.popBackStack() }
+    val deletes = LocalContext.current.graph.deletes
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(deletes) {
+        deletes.events.collectLatest { batch ->
+            val excluded = if (batch.blockedInProgress > 0) " · 처리 중 ${batch.blockedInProgress}개 제외" else ""
+            val result = withTimeoutOrNull(DeleteCoordinator.UNDO_WINDOW_MS) {
+                snackbar.showSnackbar("${batch.ids.size}개 삭제됨 · 원본 파일은 그대로 있어요$excluded",
+                    actionLabel = "실행 취소", duration = SnackbarDuration.Indefinite)
+            }
+            if (result == SnackbarResult.ActionPerformed) deletes.undo(batch)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        NavHost(nav, startDestination = "home") {
+            composable("home") {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val wide = maxWidth >= 600.dp
+                    Row {
+                        HomeScreen(
+                            settings, ::select, openSettings, if (wide) Modifier.width(320.dp) else Modifier.fillMaxSize(), narrow = wide,
+                            openRecorder = { nav.navigate("recorder") { launchSingleTop = true } },
+                            openFolders = { nav.navigate("folders") },
+                            openAsk = { ids -> nav.navigate("ask?ids=" + ids.joinToString(",")) },
+                            openIndex = { nav.navigate("index") { launchSingleTop = true } },
+                        )
+                        if (wide) GtEmptyState(GtIcons.mic, "녹음을 선택하세요", modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+            composable(
+                "detail/{id}?t={t}",
+                arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("t") { type = NavType.LongType; defaultValue = -1L }),
+            ) { entry ->
+                val id = entry.arguments?.getLong("id") ?: return@composable
+                val jumpMs = entry.arguments?.getLong("t")?.takeIf { it >= 0 }
+                var map by rememberSaveable(id) { mutableStateOf(false) }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Row {
+                        if (this@BoxWithConstraints.maxWidth >= 600.dp && !map) {
+                            HomeScreen(settings, ::select, openSettings, Modifier.width(320.dp), selectedId = id, narrow = true)
+                        }
+                        Box(Modifier.weight(1f)) { DetailScreen(id, settings, back, openSettings, initialJumpMs = jumpMs) { map = it } }
+                    }
+                }
+            }
+            composable("settings") { SettingsScreen(settings, back, templates = { nav.navigate("templates") }, open = { nav.navigate(it) }) { nav.navigate("folders") } }
+            composable("ask?ids={ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                val ids = entry.arguments?.getString("ids").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+                io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
+            }
+            composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
+            composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
+            composable("templates") { io.github.stopthinkingman.kirok.ui.templates.TemplatesScreen(settings, back) }
+            composable("folders") { FoldersScreen(settings, back, openIndex = { nav.navigate("index") { launchSingleTop = true } }) }
+            // v3.1 §2: device audio index (live MediaStore listing, nothing stored).
+            composable("index") { io.github.stopthinkingman.kirok.ui.index.IndexScreen(back, openRecording = { id -> nav.navigate("detail/$id") }) }
+            composable("recorder") {
+                io.github.stopthinkingman.kirok.ui.recorder.RecorderScreen(back, openDetail = { id -> nav.navigate("detail/$id") { popUpTo("home") } })
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
+    }
+}

@@ -1,0 +1,418 @@
+package io.github.stopthinkingman.kirok.ui.detail
+
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.budget.WifiWait
+import io.github.stopthinkingman.kirok.util.NetworkGate
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.stopthinkingman.kirok.data.db.AskMessageEntity
+import io.github.stopthinkingman.kirok.data.db.MomentEntity
+import io.github.stopthinkingman.kirok.data.db.SummaryEntity
+import io.github.stopthinkingman.kirok.data.db.SummaryTemplateEntity
+import io.github.stopthinkingman.kirok.data.db.TranscriptEditEntity
+import io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner
+import io.github.stopthinkingman.kirok.data.summaries.TooManySummaries
+import io.github.stopthinkingman.kirok.data.templates.TemplateKey
+import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
+import io.github.stopthinkingman.kirok.data.transcript.TranscriptEditor
+import io.github.stopthinkingman.kirok.data.moments.TooManyPhotos
+import io.github.stopthinkingman.kirok.data.db.HighlightEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.data.model.RecordingStateMachine
+import io.github.stopthinkingman.kirok.data.model.RecordingType
+import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
+import io.github.stopthinkingman.kirok.data.model.SummaryResult
+import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
+import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.bridge.AskCitation
+import io.github.stopthinkingman.kirok.network.bridge.AskErrors
+import io.github.stopthinkingman.kirok.network.bridge.AskMeta
+import io.github.stopthinkingman.kirok.network.bridge.AskRequest
+import io.github.stopthinkingman.kirok.ui.common.Format
+import io.github.stopthinkingman.kirok.ui.detail.ask.AskLogic
+import io.github.stopthinkingman.kirok.worker.WorkScheduler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.time.Instant
+
+data class DetailData(val rec: RecordingEntity, val transcript: Transcript?, val summary: SummaryResult?)
+
+/** A summary chip (§6.1): its row, parsed result and staleness flags. */
+data class SummaryChip(
+    val row: SummaryEntity,
+    val result: SummaryResult?,
+    val transcriptStale: Boolean,
+    val notesStale: Boolean,
+)
+
+sealed interface AskState {
+    data object Idle : AskState
+    data class Waiting(val question: String, val startedAtMs: Long) : AskState
+    data class Failed(val question: String, val message: String) : AskState
+}
+
+sealed interface DetailEvent {
+    data class Message(val text: String) : DetailEvent
+    /** Seek the player and show the transcript at that time (citation / mind map / highlight). */
+    data class JumpTo(val ms: Long) : DetailEvent
+}
+
+class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
+    private val g = app.graph
+    private val json = Json { ignoreUnknownKeys = true }
+    private val _events = MutableSharedFlow<DetailEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<DetailEvent> = _events
+
+    val data: StateFlow<DetailData?> = g.recordings.observe(id).map { rec ->
+        rec?.let {
+            DetailData(
+                rec = it,
+                transcript = it.transcriptJson?.let { s -> runCatching { json.decodeFromString(Transcript.serializer(), s) }.getOrNull() }
+                    ?: it.transcriptText?.let { t -> Transcript(t) },
+                summary = it.summaryJson?.let { s -> runCatching { json.decodeFromString(SummaryResult.serializer(), s) }.getOrNull() },
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val aliases: StateFlow<Map<String, String>> = g.recordings.observeAliases(id)
+        .map { list -> list.associate { it.speaker to it.alias } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val highlights: StateFlow<List<HighlightEntity>> = g.recordings.observeHighlights(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val askMessages: StateFlow<List<AskMessageEntity>> = g.recordings.observeAsk(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val allTags: StateFlow<List<String>> = g.recordings.observeAllTags()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    // Eager: Ask's Wi-Fi pre-check reads it even when no composable collects it (v3.1 §1.6).
+    val settings: StateFlow<AppSettings?> = g.settings.settings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** v3.1 §1.6: Wi-Fi only on + mobile data now → computed "Wi‑Fi 대기 중" on the status strip and pending chips. */
+    val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, NetworkGate.observeMetered(app)) { s, m ->
+        WifiWait.showsWaiting(s.wifiOnly, m)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val askState = MutableStateFlow<AskState>(AskState.Idle)
+    private var askJob: Job? = null
+
+    // ---- v3: summaries (chips), moments, edits
+    val moments: StateFlow<List<MomentEntity>> = g.db.moments().observe(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val edits: StateFlow<List<TranscriptEditEntity>> = g.db.transcriptEdits().observe(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val templates: StateFlow<List<SummaryTemplateEntity>> = g.db.summaryTemplates().observeActive()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val chips: StateFlow<List<SummaryChip>> = combine(g.summaries.observe(id), data, moments) { rows, d, ms ->
+        val notesHash = SummaryPlanner.notesHash(
+            SummaryPlanner.notes(ms, d?.rec?.userNote),
+        )
+        rows.map { r ->
+            SummaryChip(
+                r, g.summaries.result(r),
+                transcriptStale = r.resultJson != null && SummaryPlanner.transcriptStale(r.inputRev, d?.rec?.transcriptRev ?: 0),
+                notesStale = r.resultJson != null && r.inputNotesHash != null && SummaryPlanner.notesStale(r.inputNotesHash, notesHash),
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Selected chip (null → primary). */
+    val selectedSummary = MutableStateFlow<Long?>(null)
+
+    val selectedChip: StateFlow<SummaryChip?> = combine(chips, selectedSummary) { list, sel ->
+        list.firstOrNull { it.row.id == sel } ?: list.firstOrNull { it.row.isPrimary } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val checkedTodos: StateFlow<Set<String>> = selectedChip.map { g.summaries.checks(it?.row) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** Detail chip "요약 추가" / "다시 만들기": never changes the recording state once it is DONE (§6.1). */
+    fun requestSummary(key: String, provider: String?, includeMap: Boolean) = viewModelScope.launch {
+        val rec = g.recordings.get(id) ?: return@launch
+        val s = g.settings.current()
+        val templates = g.db.summaryTemplates().active().associateBy { it.id }
+        val choice = SummaryPlanner.forKey(key, s.bridgeCapabilities) { templates[it] }
+        if (choice == null) { _events.tryEmit(DetailEvent.Message("PC 브리지를 업데이트하면 사용할 수 있어요")); return@launch }
+        if (rec.state != RecordingState.DONE) {
+            val t = TemplateKey.parse(key)
+            if (t is TemplateKey.Builtin) resummarize(t.type, provider, includeMap)
+            else _events.tryEmit(DetailEvent.Message("첫 요약이 끝난 뒤 추가할 수 있어요"))
+            return@launch
+        }
+        try {
+            val row = g.summaries.request(id, choice, provider, includeMap)
+            selectedSummary.value = row.id
+            WorkScheduler.enqueueSummarize(getApplication(), id)
+            _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${choice.name} 요약을 만듭니다 · 기존 요약은 그대로 유지됩니다"))
+        } catch (e: TooManySummaries) {
+            _events.tryEmit(DetailEvent.Message(e.message ?: "요약이 너무 많습니다"))
+        }
+    }
+
+    val glossary: StateFlow<List<io.github.stopthinkingman.kirok.data.db.GlossaryTermEntity>> = g.glossary.observe()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Transcript long-press "용어집에 추가" (§6.6). */
+    fun addToGlossary(term: String, misheard: String?) = viewModelScope.launch {
+        val e = io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.clean(term, listOfNotNull(misheard), null, false) ?: return@launch
+        try {
+            g.glossary.save(e)
+            _events.tryEmit(DetailEvent.Message("용어집에 추가했습니다 · 새 전사·요약부터 적용됩니다"))
+        } catch (x: io.github.stopthinkingman.kirok.data.glossary.GlossaryFull) {
+            _events.tryEmit(DetailEvent.Message(x.message.orEmpty()))
+        }
+    }
+
+    // ---- 정리본 (§6.4 Auto Polish): read-only layer, bridge batches or on-device quick polish
+    val polished: StateFlow<List<io.github.stopthinkingman.kirok.data.db.PolishedUtteranceEntity>> = g.db.polished().observe(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val polishProgress = MutableStateFlow<io.github.stopthinkingman.kirok.data.polish.PolishProgress?>(null)
+    private var polishJob: Job? = null
+
+    fun startPolish(list: List<io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance>) {
+        if (polishJob?.isActive == true) return
+        polishJob = viewModelScope.launch {
+            val rec = g.recordings.get(id) ?: return@launch
+            val s = g.settings.current()
+            val client = g.bridge(s)
+            val runner = io.github.stopthinkingman.kirok.data.polish.PolishRunner(g.db, { client.polish(it) }, mayBridge = { bridgeAllowedNow() })
+            try {
+                val r = runner.run(id, rec.audioSha256 ?: io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(rec.transcriptText.orEmpty()), list, s.providerPriority) {
+                    polishProgress.value = it
+                }
+                _events.tryEmit(DetailEvent.Message(
+                    if (r.rejected > 0) "정리본을 만들었습니다 · ${r.rejected}개 묶음은 검증에 실패해 원문으로 둡니다" else "정리본을 만들었습니다",
+                ))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: io.github.stopthinkingman.kirok.data.polish.PolishRunner.PausedForWifi) {
+                _events.tryEmit(DetailEvent.Message(WifiWait.POLISH_PAUSED))
+            } catch (e: io.github.stopthinkingman.kirok.network.bridge.BridgeException.WifiOnlyHold) {
+                // Last-moment gate in the client: this batch was not sent; finished batches stay saved.
+                _events.tryEmit(DetailEvent.Message(WifiWait.POLISH_PAUSED))
+            } catch (e: Exception) {
+                _events.tryEmit(DetailEvent.Message("정리를 멈췄습니다 · 다시 누르면 이어서 합니다 (${AskErrors.messageKo(e)})"))
+            } finally {
+                polishProgress.value = null
+            }
+        }
+    }
+
+    /** v3.1 W2: latest settings + current network, checked right before anything goes to the bridge. */
+    private suspend fun bridgeAllowedNow(): Boolean =
+        UploadPolicy.bridgeAllowed(
+            NetworkGate.isMetered(getApplication()), g.settings.current().wifiOnly,
+        )
+
+    /** Shown after a manual transcribe/summary request that the workers will hold until Wi-Fi (§1.6). */
+    private suspend fun wifiNotice(): String? = if (bridgeAllowedNow()) null else WifiWait.QUEUED_SNACK
+
+    fun cancelPolish() { polishJob?.cancel(); polishJob = null; polishProgress.value = null }
+
+    // ---- transcript corrections (§6.4): overlay only, never a re-transcription
+    private val editor = TranscriptEditor(g.db)
+    fun editText(wordStart: Int, text: String?) = viewModelScope.launch { editor.setText(id, wordStart, text) }
+    fun setUtteranceSpeaker(wordStarts: List<Int>, speaker: String?) = viewModelScope.launch { editor.setSpeaker(id, wordStarts, speaker) }
+    fun revertEdit(wordStart: Int) = viewModelScope.launch { editor.revert(id, wordStart) }
+    fun replaceAll(find: String, replace: String) = viewModelScope.launch {
+        val n = editor.replaceAll(id, find, replace)
+        _events.tryEmit(DetailEvent.Message("발화 ${n}개를 고쳤습니다"))
+    }
+    suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
+    fun saveAliases(names: Map<String, String>) = viewModelScope.launch { names.forEach { (sp, n) -> g.recordings.setAlias(id, sp, n) } }
+
+    // ---- moments (§6.3)
+    fun addMoment(tMs: Long, text: String?) = viewModelScope.launch {
+        g.moments.mark(id, null, tMs, text, MomentEntity.ORIGIN_PLAYBACK)
+    }
+    fun setMomentText(mid: Long, text: String?) = viewModelScope.launch { g.moments.setText(mid, text) }
+    fun deleteMoment(mid: Long) = viewModelScope.launch { g.moments.delete(mid) }
+    fun attachPhoto(tMs: Long, uri: android.net.Uri, deleteSource: Boolean) = viewModelScope.launch {
+        try {
+            val r = g.moments.attachPhoto(id, null, tMs, uri, deleteSource, MomentEntity.ORIGIN_PLAYBACK)
+            _events.tryEmit(DetailEvent.Message(if (r == null) "사진을 읽지 못했습니다" else "사진을 첨부했습니다 (위치 정보 제거)"))
+        } catch (e: TooManyPhotos) {
+            _events.tryEmit(DetailEvent.Message(e.message ?: "사진이 너무 많습니다"))
+        }
+    }
+    fun photoFile(rel: String) = g.photos.file(rel)
+
+    fun regenerate(chip: SummaryChip) = requestSummary(chip.row.templateKey, chip.row.requestedProvider, chip.row.includeMindmap != false)
+    fun setPrimary(chip: SummaryChip) = viewModelScope.launch { g.summaries.setPrimary(chip.row.id) }
+    fun deleteSummary(chip: SummaryChip) = viewModelScope.launch {
+        g.summaries.delete(chip.row.id)
+        if (selectedSummary.value == chip.row.id) selectedSummary.value = null
+    }
+
+    // ---- speakers
+    fun rename(speaker: String, alias: String) = viewModelScope.launch { g.recordings.setAlias(id, speaker, alias) }
+    fun swap(a: String, b: String, defA: String, defB: String) = viewModelScope.launch { g.recordings.swapAliases(id, a, b, defA, defB) }
+
+    // ---- processing
+    fun resummarize(template: RecordingType, provider: String?, includeMap: Boolean) = viewModelScope.launch {
+        val moved = g.recordings.transition(id, RecordingState.SUMMARY_PENDING, "다시 요약 대기 중") {
+            it.copy(summaryTemplate = template, summaryProvider = provider, includeMindmap = includeMap)
+        }
+        if (moved != null) {
+            WorkScheduler.enqueueSummarize(getApplication(), id)
+            _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${template.labelKo} 템플릿으로 다시 요약합니다"))
+        } else _events.tryEmit(DetailEvent.Message("지금은 다시 요약할 수 없어요 (처리 중)"))
+    }
+
+    fun retry() = viewModelScope.launch {
+        val rec = g.recordings.get(id) ?: return@launch
+        val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
+        g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
+        if (target == RecordingState.SUMMARY_PENDING) WorkScheduler.enqueueSummarize(getApplication(), id)
+        else WorkScheduler.enqueueTranscribe(getApplication())
+        wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
+    }
+
+    /** Transcribe a skipped / held one (the UI shows the estimated cost first). */
+    fun process() = viewModelScope.launch {
+        g.recordings.transition(id, RecordingState.QUEUED, "처리 대기 중") { it.copy(interactionId = null, autoEligible = false) }
+            ?.let {
+                WorkScheduler.enqueueTranscribe(getApplication())
+                wifiNotice()?.let { m -> _events.tryEmit(DetailEvent.Message(m)) }
+            }
+    }
+
+    // ---- organize
+    fun toggleStar() = viewModelScope.launch {
+        val cur = data.value?.rec ?: return@launch
+        g.recordings.setStarred(listOf(id), !cur.starred)
+    }
+    val collections: StateFlow<List<io.github.stopthinkingman.kirok.data.db.CollectionEntity>> = g.organize.collections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    fun moveToCollection(collectionId: Long?) = viewModelScope.launch { g.organize.move(listOf(id), collectionId) }
+
+    /** §6.7: never send this recording in a multi-recording question. */
+    fun setAskExcluded(excluded: Boolean) = viewModelScope.launch {
+        g.db.recordings().setAskExcluded(id, excluded, System.currentTimeMillis())
+        _events.tryEmit(DetailEvent.Message(if (excluded) "전체 질문에서 제외했습니다" else "전체 질문에 다시 포함합니다"))
+    }
+    fun setTitle(t: String) = viewModelScope.launch { g.recordings.setTitle(id, t) }
+    fun setNote(n: String) = viewModelScope.launch { g.recordings.setNote(id, n) }
+    fun setTags(tags: List<String>) = viewModelScope.launch { g.recordings.setTags(id, tags) }
+    fun toggleHighlight(startMs: Long, endMs: Long, text: String) = viewModelScope.launch {
+        val exists = highlights.value.any { it.startMs == startMs }
+        g.recordings.toggleHighlight(id, startMs, endMs, text, exists)
+    }
+    fun toggleTodo(key: String) = viewModelScope.launch {
+        val row = selectedChip.value?.row ?: return@launch
+        g.summaries.toggleTodo(row.id, key)
+    }
+    fun jumpTo(ms: Long) { _events.tryEmit(DetailEvent.JumpTo(ms)) }
+
+    val canDelete: Boolean get() = data.value?.rec?.let(RecordingDeleter::canDelete) ?: false
+
+    fun delete() = viewModelScope.launch {
+        val title = data.value?.rec?.let { it.title ?: it.displayName } ?: "녹음"
+        val batch = g.deletes.delete(listOf(id), "'$title'")
+        if (batch == null || batch.ids.isEmpty()) _events.tryEmit(DetailEvent.Message("처리가 끝나면 삭제할 수 있어요"))
+    }
+
+    // ---- Ask AI
+    /**
+     * Returns false when nothing was sent and the caller must keep the input (Wi-Fi only on mobile data, §1.6).
+     * The check is repeated right before sending with the latest settings (W2).
+     */
+    fun ask(question: String): Boolean {
+        val q = question.trim().take(AskRequest.MAX_QUESTION)
+        if (q.isEmpty() || askState.value is AskState.Waiting) return false // one at a time (subscription quota)
+        val d = data.value ?: return false
+        if (!UploadPolicy.bridgeAllowed(
+                NetworkGate.isMetered(getApplication()), settings.value?.wifiOnly == true)) {
+            askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED) // visible inside the sheet
+            return false
+        }
+        askJob = viewModelScope.launch {
+            askState.value = AskState.Waiting(q, System.currentTimeMillis())
+            try {
+                val s = g.settings.current()
+                if (!bridgeAllowedNow()) { askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED); return@launch }
+                val aliases = aliases.value
+                val transcript = d.transcript?.let { EffectiveTranscript.format(EffectiveTranscript.build(it, edits.value), aliases) }
+                    ?: d.rec.transcriptText.orEmpty()
+                val history = AskLogic.history(g.recordings.askHistory(id))
+                val req = AskRequest(
+                    question = q,
+                    transcript = transcript,
+                    summary = (selectedChip.value?.result ?: d.summary)?.toPlainText(),
+                    history = history,
+                    meta = AskMeta(
+                        titleHint = d.rec.title ?: d.rec.displayName,
+                        durationSec = d.rec.durationMs / 1000.0,
+                        recordedAt = d.rec.recordedAtMs?.let { Instant.ofEpochMilli(it).toString() },
+                        speakers = d.transcript?.speakers?.map { SpeakerLabels.display(it, aliases) }.orEmpty(),
+                    ),
+                    fallbackOrder = s.providerPriority,
+                    glossary = if (s.bridgeCapabilities.glossary) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.forBridge(g.glossary.all(), transcript).takeIf { it.isNotEmpty() } else null,
+                )
+                val r = g.bridgeAsk(s).ask(req)
+                val utterances = d.transcript?.utterances().orEmpty()
+                val citations = r.citations.take(4).map { c ->
+                    val checked = AskLogic.check(c, utterances, d.rec.durationMs)
+                    AskCitation(checked.label, checked.quote)
+                }
+                g.recordings.addExchange(
+                    AskMessageEntity(recordingId = id, role = AskMessageEntity.ROLE_USER, text = q),
+                    AskMessageEntity(
+                        recordingId = id, role = AskMessageEntity.ROLE_ASSISTANT, text = r.answer,
+                        citationsJson = json.encodeToString(CitationsJson.serializer(), CitationsJson(citations, r.followUps.take(3))),
+                        provider = r.providerUsed,
+                    ),
+                )
+                askState.value = AskState.Idle
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                askState.value = AskState.Failed(q, AskErrors.messageKo(e))
+            }
+        }
+        return true
+    }
+
+    /** Closing the sheet cancels the HTTP call (the bridge stops the CLI via request context). */
+    fun cancelAsk() { askJob?.cancel(); askJob = null; askState.value = AskState.Idle }
+    fun clearAsk() = viewModelScope.launch { g.recordings.clearAsk(id) }
+
+    fun parseCitations(m: AskMessageEntity): CitationsJson =
+        m.citationsJson?.let { runCatching { json.decodeFromString(CitationsJson.serializer(), it) }.getOrNull() } ?: CitationsJson()
+
+    fun effectiveType(): RecordingType? = data.value?.rec?.let { Format.effectiveType(it) }
+
+    companion object {
+        fun factory(app: Application, id: Long): ViewModelProvider.Factory = viewModelFactory {
+            initializer { DetailViewModel(app, id) }
+        }
+    }
+}
+
+/** Stored per assistant message: citations + follow-up chips. */
+@kotlinx.serialization.Serializable
+data class CitationsJson(val citations: List<AskCitation> = emptyList(), val followUps: List<String> = emptyList())

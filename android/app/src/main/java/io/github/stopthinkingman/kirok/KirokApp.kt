@@ -1,0 +1,93 @@
+package io.github.stopthinkingman.kirok
+
+import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import io.github.stopthinkingman.kirok.data.export.ExportFiles
+import io.github.stopthinkingman.kirok.worker.Notifications
+import io.github.stopthinkingman.kirok.worker.WorkScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class KirokApp : Application() {
+    lateinit var graph: AppGraph
+        private set
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onCreate() {
+        super.onCreate()
+        graph = AppGraph(this)
+        Notifications.createChannels(this)
+        appScope.launch {
+            val firstInstall = runCatching { packageManager.getPackageInfo(packageName, 0).firstInstallTime }
+                .getOrDefault(System.currentTimeMillis())
+            graph.settings.ensureInstallTimestamp(firstInstall)
+            // v3: DataStore folders → watch_sources. Detection/auto upload stay closed until this succeeds (§3.5).
+            runCatching { io.github.stopthinkingman.kirok.data.sources.SourceMigrator(graph.db, graph.settings).runIfNeeded() }
+            // v3: to-do checks SharedPreferences → summaries.todoStateJson (retried next start on failure).
+            runCatching {
+                if (!graph.settings.current().todosMigrated) {
+                    val prefs = getSharedPreferences("todo_checks", MODE_PRIVATE)
+                    val byRec = HashMap<Long, Set<String>>()
+                    for ((k, v) in prefs.all) {
+                        val id = k.removePrefix("rec-").toLongOrNull() ?: continue
+                        byRec[id] = (v as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
+                    }
+                    graph.summaries.importTodoChecks(byRec)
+                    graph.settings.setTodosMigrated(true)
+                }
+            }
+            // v3: DataStore vocabulary → glossary_terms (§7.3 ③; retried next start on failure).
+            runCatching { graph.glossary.migrateIfNeeded(graph.settings) }
+            runCatching { graph.db.scanLedger().deleteOlderThan(System.currentTimeMillis() - io.github.stopthinkingman.kirok.data.db.ScanLedgerEntity.KEEP_MS) }
+            // Deletions whose undo window was cut short by the process dying are finished now.
+            runCatching { graph.deletes.purgePending() }
+            // Shares cancelled by a crash / process death leave copies nobody references (§9.2).
+            runCatching { graph.imports.cleanupOrphans() }
+            // §5.3: a recording whose process died is wrapped into M4A and listed as "복구된 녹음".
+            runCatching { io.github.stopthinkingman.kirok.recorder.RecorderRecovery.run(this@KirokApp) }
+            ExportFiles.cleanup(this@KirokApp)
+            val s = graph.settings.current()
+            // Background detection only runs once the user has agreed to data transfer.
+            if (s.consentGiven && s.onboardingDone) WorkScheduler.scheduleBackground(this@KirokApp)
+        }
+        registerNetworkRecovery()
+    }
+
+    /** While the process is alive, retry pending summaries as soon as a network (e.g. Tailscale) comes up. */
+    private fun registerNetworkRecovery() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                appScope.launch {
+                    val s = graph.settings.current()
+                    if (s.consentGiven && s.bridgeConfigured) WorkScheduler.enqueueSummarizePending(this@KirokApp)
+                }
+            }
+        })
+        // v3.1 §5-1: with a VPN (Tailscale) as the default network, joining Wi-Fi may not change the default network,
+        // and WorkManager's UNMETERED kicks may never fire. While the process lives, an unmetered Wi-Fi coming up wakes
+        // both queues; the workers decide per item again ([io.github.stopthinkingman.kirok.util.NetworkGate]).
+        runCatching {
+            val wifi = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .build()
+            cm.registerNetworkCallback(wifi, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    appScope.launch {
+                        val s = graph.settings.current()
+                        if (s.consentGiven && s.wifiOnly) WorkScheduler.onNetworkPolicyChanged(this@KirokApp)
+                    }
+                }
+            })
+        }
+    }
+}
+
+val android.content.Context.graph: AppGraph
+    get() = (applicationContext as KirokApp).graph

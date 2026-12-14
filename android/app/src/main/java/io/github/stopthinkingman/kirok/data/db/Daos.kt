@@ -1,0 +1,183 @@
+package io.github.stopthinkingman.kirok.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
+import io.github.stopthinkingman.kirok.data.model.RecordingState
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface RecordingDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(entity: RecordingEntity): Long
+
+    @Update
+    suspend fun update(entity: RecordingEntity)
+
+    /** Unfiltered (includes tombstones): used by update/transition/delete bookkeeping. */
+    @Query("SELECT * FROM recordings WHERE id = :id")
+    suspend fun get(id: Long): RecordingEntity?
+
+    @Query("SELECT * FROM recordings WHERE id = :id AND deletedAtMs IS NULL")
+    fun observe(id: Long): Flow<RecordingEntity?>
+
+    /** Includes tombstones on purpose: a deleted recording must never be detected (and billed) again. */
+    @Query("SELECT * FROM recordings WHERE mediaUri = :uri LIMIT 1")
+    suspend fun findByUri(uri: String): RecordingEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM recordings WHERE mediaUri = :uri AND deletedAtMs IS NULL)")
+    suspend fun hasActiveUri(uri: String): Boolean
+
+    /** Includes tombstones (copy/rename of a deleted recording stays deleted). */
+    /** Pre-hash location match (§3.3): the same file seen through MediaStore and SAF. v2 rows have no volume (= primary). */
+    @Query(
+        "SELECT * FROM recordings WHERE relativePath = :relativePath AND displayName = :displayName AND sizeBytes = :sizeBytes " +
+            "AND (volume = :volume OR (volume IS NULL AND :volume = 'external_primary')) LIMIT 1",
+    )
+    suspend fun findByLocation(volume: String, relativePath: String, displayName: String, sizeBytes: Long): RecordingEntity?
+
+    @Query("SELECT COUNT(*) FROM recordings WHERE deletedAtMs IS NULL AND (sourceId = :sourceId OR (:treePattern IS NOT NULL AND mediaUri LIKE :treePattern))")
+    suspend fun countLiveForSource(sourceId: Long, treePattern: String?): Int
+
+    /** Rows held by the I5 bulk cap (home banner). */
+    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL AND state = 'DETECTED' AND stateReason = :reason ORDER BY id")
+    fun observeWithReason(reason: String): kotlinx.coroutines.flow.Flow<List<RecordingEntity>>
+
+    /** Every row including tombstones (source migration back-fill). */
+    @Query("SELECT * FROM recordings ORDER BY id")
+    suspend fun allRows(): List<RecordingEntity>
+
+    @Query("SELECT * FROM recordings WHERE audioSha256 = :sha LIMIT 1")
+    suspend fun findBySha(sha: String): RecordingEntity?
+
+    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL ORDER BY dateAddedSec DESC, id DESC")
+    fun observeAll(): Flow<List<RecordingEntity>>
+
+    @Query(
+        "SELECT recordings.* FROM recordings JOIN recordings_fts ON recordings.id = recordings_fts.rowid " +
+            "WHERE recordings_fts MATCH :query AND recordings.deletedAtMs IS NULL ORDER BY recordings.dateAddedSec DESC",
+    )
+    fun search(query: String): Flow<List<RecordingEntity>>
+
+    @Query("SELECT * FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL ORDER BY id")
+    suspend fun inStates(states: List<RecordingState>): List<RecordingEntity>
+
+    /** Includes tombstones: their Gemini uploads must still be cleaned up by the orphan sweep. */
+    @Query("SELECT * FROM recordings WHERE remoteFileName IS NOT NULL ORDER BY id")
+    suspend fun withRemoteFile(): List<RecordingEntity>
+
+    @Query("SELECT COUNT(*) FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL")
+    fun observeCount(states: List<RecordingState>): Flow<Int>
+
+    /** Hidden (soft-deleted, not yet purged) or purged tombstones. */
+    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NOT NULL ORDER BY id")
+    suspend fun tombstones(): List<RecordingEntity>
+
+    @Query("SELECT COUNT(*) FROM recordings WHERE deletedAtMs IS NOT NULL")
+    fun observeTombstoneCount(): Flow<Int>
+
+    /** §6.7 candidates: FTS OR-prefix hits that are alive and not excluded (re-checked by the pure retriever). */
+    @Query(
+        "SELECT recordings.id FROM recordings JOIN recordings_fts ON recordings.id = recordings_fts.rowid " +
+            "WHERE recordings_fts MATCH :query AND recordings.deletedAtMs IS NULL AND recordings.askExcluded = 0 LIMIT 200",
+    )
+    suspend fun searchIds(query: String): List<Long>
+
+    /** Everything a multi-recording question may draw from (§6.7 step 1). */
+    @Query(Phase2Sql.ASKABLE)
+    suspend fun askable(): List<RecordingEntity>
+
+    @Query("UPDATE recordings SET askExcluded = :excluded, updatedAtMs = :now WHERE id = :id AND deletedAtMs IS NULL")
+    suspend fun setAskExcluded(id: Long, excluded: Boolean, now: Long)
+
+    @Query("SELECT * FROM recordings WHERE tags IS NOT NULL AND deletedAtMs IS NULL")
+    suspend fun withTags(): List<RecordingEntity>
+
+    @Query("SELECT tags FROM recordings WHERE tags IS NOT NULL AND deletedAtMs IS NULL")
+    fun observeAllTags(): Flow<List<String>>
+}
+
+@Dao
+interface AskMessageDao {
+    @Insert
+    suspend fun insert(m: AskMessageEntity): Long
+
+    @Query("SELECT * FROM ask_messages WHERE recordingId = :recordingId ORDER BY createdAtMs, id")
+    fun observe(recordingId: Long): Flow<List<AskMessageEntity>>
+
+    @Query("SELECT * FROM ask_messages WHERE recordingId = :recordingId ORDER BY createdAtMs, id")
+    suspend fun list(recordingId: Long): List<AskMessageEntity>
+
+    @Query("DELETE FROM ask_messages WHERE recordingId = :recordingId")
+    suspend fun deleteFor(recordingId: Long)
+}
+
+@Dao
+interface HighlightDao {
+    @Insert
+    suspend fun insert(h: HighlightEntity): Long
+
+    @Query("SELECT * FROM highlights WHERE recordingId = :recordingId ORDER BY startMs")
+    fun observe(recordingId: Long): Flow<List<HighlightEntity>>
+
+    @Query("DELETE FROM highlights WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM highlights WHERE recordingId = :recordingId AND startMs = :startMs")
+    suspend fun deleteAt(recordingId: Long, startMs: Long)
+
+    @Query("DELETE FROM highlights WHERE recordingId = :recordingId")
+    suspend fun deleteFor(recordingId: Long)
+}
+
+@Dao
+interface SpeakerAliasDao {
+    @Upsert
+    suspend fun upsert(alias: SpeakerAliasEntity)
+
+    @Query("DELETE FROM speaker_aliases WHERE recordingId = :recordingId AND speaker = :speaker")
+    suspend fun delete(recordingId: Long, speaker: String)
+
+    @Query("SELECT * FROM speaker_aliases WHERE recordingId = :recordingId")
+    fun observe(recordingId: Long): Flow<List<SpeakerAliasEntity>>
+
+    @Query("SELECT * FROM speaker_aliases WHERE recordingId = :recordingId")
+    suspend fun list(recordingId: Long): List<SpeakerAliasEntity>
+
+    @Query("DELETE FROM speaker_aliases WHERE recordingId = :recordingId")
+    suspend fun deleteFor(recordingId: Long)
+
+    /** Name presets for the speaker sheet: most used aliases across recordings (§6.4, no extra storage). */
+    @Query("SELECT alias FROM speaker_aliases GROUP BY alias ORDER BY COUNT(*) DESC, alias LIMIT :limit")
+    suspend fun topAliases(limit: Int = 12): List<String>
+}
+
+@Dao
+interface CostLedgerDao {
+    @Insert
+    suspend fun insert(entry: CostLedgerEntity): Long
+
+    @Query("SELECT COALESCE(SUM(costMicros), 0) FROM cost_ledger WHERE monthKey = :monthKey")
+    suspend fun totalForMonth(monthKey: String): Long
+
+    @Query("SELECT COALESCE(SUM(costMicros), 0) FROM cost_ledger WHERE monthKey = :monthKey")
+    fun observeTotalForMonth(monthKey: String): Flow<Long>
+
+    @Query("SELECT COUNT(*) FROM cost_ledger WHERE interactionId = :interactionId")
+    suspend fun countForInteraction(interactionId: String): Int
+
+    @Query("SELECT * FROM cost_ledger WHERE recordingId = :recordingId AND interactionId IS NULL ORDER BY id LIMIT 1")
+    suspend fun openReservation(recordingId: Long): CostLedgerEntity?
+
+    @Query("SELECT * FROM cost_ledger WHERE interactionId = :interactionId LIMIT 1")
+    suspend fun byInteraction(interactionId: String): CostLedgerEntity?
+
+    @Query("UPDATE cost_ledger SET interactionId = :interactionId WHERE id = :id")
+    suspend fun attachInteraction(id: Long, interactionId: String)
+
+    @Query("DELETE FROM cost_ledger WHERE id = :id")
+    suspend fun delete(id: Long)
+}
