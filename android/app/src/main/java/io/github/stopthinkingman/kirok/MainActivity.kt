@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         handleIntent(intent)
         setContent {
+            if (BuildConfig.ENABLE_SELF_UPDATE) io.github.stopthinkingman.kirok.ui.StartUpdates()
             val settings by graph.settings.settings.collectAsState(initial = null)
             KirokTheme(settings?.themeMode ?: ThemeMode.SYSTEM) {
                 val pending by openRecording.collectAsState()

@@ -5,7 +5,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 자동 감지�
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 2` / `versionName 0.2.0`
+- 현재 버전: `versionCode 3` / `versionName 0.2.1`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -36,10 +36,10 @@ cd android
 export JAVA_HOME=/path/to/jdk-21
 export ANDROID_HOME=/path/to/android-sdk     # 또는 local.properties 의 sdk.dir
 
-./gradlew testDebugUnitTest      # JVM 단위 테스트
-./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
-./gradlew assembleRelease        # R8 축소·난독화. 서명 정보가 없으면 app-release-unsigned.apk
-./gradlew bundleRelease          # Play 업로드용 AAB: app/build/outputs/bundle/release/app-release.aab
+./gradlew testGithubDebugUnitTest testPlayDebugUnitTest      # JVM 단위 테스트
+./gradlew assembleGithubDebug          # app/build/outputs/apk/github/debug/app-github-debug.apk
+./gradlew assembleGithubRelease  # app/build/outputs/apk/github/release/app-github-release.apk
+./gradlew bundlePlayRelease      # app/build/outputs/bundle/playRelease/app-play-release.aab
 ```
 
 AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.properties`의 `android.suppressUnsupportedCompileSdk=36`로 경고를 끈다.
@@ -47,7 +47,7 @@ AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.
 ## 사이드로드 설치 (테스트)
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
 ```
 
 ## 릴리스 서명
@@ -57,26 +57,24 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    keytool -genkeypair -v -keystore ~/keys/kirok-upload.jks \
      -alias upload -keyalg RSA -keysize 4096 -validity 10000
    ```
-2. `android/keystore.properties` 작성(`.gitignore` 대상):
-   ```properties
-   storeFile=/absolute/path/to/kirok-upload.jks
-   storePassword=…
-   keyAlias=upload
-   keyPassword=…
-   ```
-   CI에서는 환경 변수 `GT_KEYSTORE_FILE`, `GT_KEYSTORE_PASSWORD`, `GT_KEY_ALIAS`, `GT_KEY_PASSWORD`를 써도 된다.
-3. 서명 정보가 있으면 `assembleRelease`/`bundleRelease` 결과물이 자동으로 업로드 키로 서명된다.
-4. 서명 없이 만든 APK를 수동으로 서명하려면:
+2. 저장소 밖의 서명 환경 파일에 `KIROK_STORE_FILE`(절대 경로), `KIROK_STORE_PASSWORD`, `KIROK_KEY_ALIAS`, `KIROK_KEY_PASSWORD`를 설정한다. 하나라도 없으면 미서명 빌드가 생성된다.
+3. 다음 명령으로 빌드와 서명 검증을 진행한다.
    ```bash
-   $ANDROID_HOME/build-tools/36.0.0/zipalign -p 4 app-release-unsigned.apk aligned.apk
-   $ANDROID_HOME/build-tools/36.0.0/apksigner sign --ks ~/keys/kirok-upload.jks --out app-release.apk aligned.apk
-   $ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs app-release.apk
+   set -a
+   source ~/.local/share/kirok-keystore/signing.env
+   set +a
+   ./gradlew assembleGithubRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2g"
+   ./gradlew bundlePlayRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2g"
+   "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/github/release/app-github-release.apk
+   "$JAVA_HOME/bin/jarsigner" -verify app/build/outputs/bundle/playRelease/app-play-release.aab
    ```
+
+GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v0.2.1` 형식으로 지정하고, 서명된 APK를 `kirok-0.2.1-github-release.apk`로 복사한 뒤 같은 디렉터리에서 `sha256sum kirok-0.2.1-github-release.apk > SHA256SUMS`를 실행해 두 파일을 함께 게시한다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
 
 ## Google Play 업로드
 
 1. **applicationId는 첫 업로드 후 바꿀 수 없다.** `io.github.stopthinkingman.kirok`이 최종인지 확인한 뒤 올린다.
-2. Play Console에서 앱 생성 → **Play 앱 서명** 사용 → 업로드 키로 서명한 `app-release.aab` 업로드(내부 테스트 트랙부터).
+2. Play Console에서 앱 생성 → **Play 앱 서명** 사용 → 업로드 키로 서명한 `app-play-release.aab` 업로드(내부 테스트 트랙부터).
 3. 매 업로드마다 `app/build.gradle.kts`의 `versionCode`를 올린다.
 4. 스토어 등록정보
    - 앱 이름 `Kirok` / 한국어 `키록`. 이름·아이콘·스크린숏에 Google·Samsung·Gemini 상표를 쓰지 않는다.

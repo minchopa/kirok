@@ -220,6 +220,9 @@ fun HomeScreen(
                 Modifier.fillMaxSize().gtContentWidth(),
                 contentPadding = PaddingValues(start = gutter(narrow), end = gutter(narrow), bottom = 96.dp),
             ) {
+                if (io.github.stopthinkingman.kirok.BuildConfig.ENABLE_SELF_UPDATE) item(key = "updates") {
+                    io.github.stopthinkingman.kirok.ui.UpdateBanner()
+                }
                 item(key = "status") {
                     StatusLine(spent, settings.monthlyBudgetMicros, bridge) { statusSheet = true }
                 }

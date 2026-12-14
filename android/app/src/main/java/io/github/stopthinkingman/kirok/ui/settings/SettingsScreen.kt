@@ -174,6 +174,10 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
                         io.github.stopthinkingman.kirok.ui.onboarding.openUrl(context, io.github.stopthinkingman.kirok.ui.onboarding.KeyRules.AI_STUDIO_URL)
                     })
             }
+            GtListGroup(title = "정보") {
+                GtListRow("현재 버전", subtitle = io.github.stopthinkingman.kirok.BuildConfig.VERSION_NAME)
+                if (io.github.stopthinkingman.kirok.BuildConfig.ENABLE_SELF_UPDATE) io.github.stopthinkingman.kirok.ui.UpdateSettings()
+            }
             GtListGroup(title = "개인정보") {
                 GtListRow("삭제한 녹음 다시 표시", onClick = { revive = true })
                 GtListRow("데이터 전송 동의 철회", subtitle = "자동 감지와 전송을 중단합니다. 기록은 기기에 남습니다.", onClick = {

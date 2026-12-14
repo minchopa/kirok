@@ -1,5 +1,3 @@
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -7,15 +5,6 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
-
-// Release signing is optional: provide keystore.properties (gitignored) or env vars.
-// Without them, assembleRelease produces an unsigned APK (sign later per README).
-val signingProps = Properties().apply {
-    val f = rootProject.file("keystore.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
-}
-fun signingValue(key: String, env: String): String? =
-    signingProps.getProperty(key) ?: System.getenv(env)
 
 android {
     namespace = "io.github.stopthinkingman.kirok"
@@ -26,20 +15,33 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    val storeFilePath = signingValue("storeFile", "GT_KEYSTORE_FILE")
-    signingConfigs {
-        if (storeFilePath != null) {
-            create("release") {
-                storeFile = file(storeFilePath)
-                storePassword = signingValue("storePassword", "GT_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("keyAlias", "GT_KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "GT_KEY_PASSWORD")
-            }
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
+            buildConfigField("String", "GITHUB_REPO", "\"Stopthinkingman/kirok\"")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
+            buildConfigField("String", "GITHUB_REPO", "\"\"")
+        }
+    }
+
+    val signingKeys = listOf("KIROK_STORE_FILE", "KIROK_STORE_PASSWORD", "KIROK_KEY_ALIAS", "KIROK_KEY_PASSWORD")
+    val canSign = signingKeys.all { !System.getenv(it).isNullOrBlank() }
+    signingConfigs.create("release") {
+        if (canSign) {
+            storeFile = rootProject.file(System.getenv("KIROK_STORE_FILE"))
+            storePassword = System.getenv("KIROK_STORE_PASSWORD")
+            keyAlias = System.getenv("KIROK_KEY_ALIAS")
+            keyPassword = System.getenv("KIROK_KEY_PASSWORD")
         }
     }
 
@@ -56,7 +58,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            if (storeFilePath != null) {
+            if (canSign) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
