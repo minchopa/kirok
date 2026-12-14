@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.ui.detail
 
+import io.github.stopthinkingman.kirok.ui.ask.AskProvider
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.budget.WifiWait
 import io.github.stopthinkingman.kirok.util.NetworkGate
@@ -341,7 +342,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
      * Returns false when nothing was sent and the caller must keep the input (Wi-Fi only on mobile data, §1.6).
      * The check is repeated right before sending with the latest settings (W2).
      */
-    fun ask(question: String): Boolean {
+    fun ask(question: String, provider: AskProvider): Boolean {
         val q = question.trim().take(AskRequest.MAX_QUESTION)
         if (q.isEmpty() || askState.value is AskState.Waiting) return false // one at a time (subscription quota)
         val d = data.value ?: return false
@@ -360,6 +361,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                     ?: d.rec.transcriptText.orEmpty()
                 val history = AskLogic.history(g.recordings.askHistory(id))
                 val req = AskRequest(
+                    provider = provider.wire,
                     question = q,
                     transcript = transcript,
                     summary = (selectedChip.value?.result ?: d.summary)?.toPlainText(),

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,5 +290,55 @@ func TestFailedJobResponseHasNoRawProviderOutput(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"error_message":"claude: provider rate limited"`) || !strings.Contains(string(raw), `"error_message":"provider rate limited"`) {
 		t.Errorf("want fixed messages in response: %s", raw)
+	}
+}
+
+func TestSinkDeliveryIsolation(t *testing.T) {
+	var calls atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(400)
+	}))
+	defer sink.Close()
+	cfg := config.Default()
+	cfg.Token = token
+	cfg.Sinks.Hindsight.URL = sink.URL
+	cfg.Sinks.Hindsight.Enabled = true
+	cfg.Sinks.Hindsight.IncludeCall = true
+	m := jobs.New(func(name string) provider.Provider {
+		return fakeProvider{name: name, fn: func(provider.Request) (json.RawMessage, error) { return json.RawMessage(callJSON), nil }}
+	}, 8, time.Second, time.Hour)
+	go m.Run(t.Context())
+	api := New(cfg, m, nil, func(context.Context) []provider.Status { return nil })
+	ts := httptest.NewServer(api.Handler())
+	defer ts.Close()
+	auth := "Bearer " + token
+	_, health := do(t, "GET", ts.URL+"/v1/health", auth, nil)
+	if names := health["capabilities"].(map[string]any)["sinks"].([]any); len(names) != 1 || names[0] != "hindsight" {
+		t.Fatal(names)
+	}
+	for _, key := range []string{"skip", "save", "save"} {
+		_, view := do(t, "POST", ts.URL+"/v1/summaries", auth, body(key, map[string]any{"no_sink": key == "skip"}))
+		id := view["job_id"].(string)
+		for i := 0; i < 200; i++ {
+			v, _ := m.Get(id)
+			if v.Status == "done" {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if v, _ := m.Get(id); v.Status != "done" || len(v.Result) == 0 {
+			t.Fatal("summary affected")
+		}
+	}
+	for _, skip := range []bool{true, false} {
+		resp, v := do(t, "POST", ts.URL+"/v1/sinks/deliver", auth, body("manual", map[string]any{"result": json.RawMessage(callJSON), "no_sink": skip}))
+		if resp.StatusCode != 202 || v["queued"] != map[bool]float64{true: 0, false: 1}[skip] {
+			t.Fatal(v)
+		}
+	}
+	api.Close()
+	if calls.Load() != 2 {
+		t.Fatalf("deliveries %d", calls.Load())
 	}
 }

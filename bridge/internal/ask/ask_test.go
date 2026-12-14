@@ -215,16 +215,18 @@ func TestAskSuccessAndFallbackOnce(t *testing.T) {
 		t.Errorf("unsafe or unexpected message: %q", f.Message)
 	}
 
-	_, err = e.Ask(context.Background(), req(), []string{"codex"})
-	if !errors.As(err, &f) || f.Code != provider.CodeProviderUnavailable || codex.calls.Load() != 0 {
-		t.Fatalf("codex allowed: %v", err)
+	for _, order := range [][]string{{"codex"}, {"agy", "codex"}} {
+		resp, err := e.Ask(context.Background(), req(), order)
+		if err != nil || resp.ProviderUsed != "codex" {
+			t.Fatalf("order %v: got %+v, %v", order, resp, err)
+		}
 	}
 	var gotSchema string
 	claude.fn = func(_ context.Context, r provider.Request) (json.RawMessage, error) {
 		gotSchema = string(r.Schema)
 		return json.RawMessage(goodAnswer), nil
 	}
-	resp, err := e.Ask(context.Background(), req(), []string{"codex", "agy", "claude"})
+	resp, err := e.Ask(context.Background(), req(), []string{"agy", "claude"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +392,7 @@ echo '{"event":"result","result":{"status":"SUCCESS","structured_output":{"answe
 			}, time.Second)
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
-			_, err := e.Ask(ctx, req(), []string{"codex", "agy"})
+			_, err := e.Ask(ctx, req(), []string{"agy"})
 			if (err == nil) != (mode == "success") {
 				t.Errorf("unexpected result %v", err)
 			}

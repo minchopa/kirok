@@ -20,6 +20,7 @@ Wants=network-online.target
 Type=simple
 # user services do not inherit the login shell PATH; the CLIs live in ~/.local/bin
 Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/kirok-bridge/env
 ExecStart=%h/.local/bin/kirok-bridge serve
 Restart=on-failure
 RestartSec=5

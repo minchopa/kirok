@@ -64,6 +64,8 @@ data class BridgeCapabilities(
     val summaryLanguage: Boolean = false,
     val askMulti: Boolean = false,
     val polish: Boolean = false,
+    val transcribe: Boolean = false,
+    val transcribeEngine: String? = null,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 

@@ -17,6 +17,7 @@ import (
 // process so the CLIs can only use the subscription login, never a
 // metered API key (or an alternate billed backend).
 var StrippedEnv = []string{
+	"KIROK_NOTION_TOKEN",
 	"GEMINI_API_KEY",
 	"GOOGLE_API_KEY",
 	"ANTHROPIC_API_KEY",

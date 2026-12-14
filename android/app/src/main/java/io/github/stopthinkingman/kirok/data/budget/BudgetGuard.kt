@@ -26,7 +26,7 @@ sealed interface BudgetDecision {
  * Pre-flight cost guard for Gemini transcription.
  * Price default: about $0.0032 per audio minute (= 3,200 micro-USD/min).
  */
-class BudgetGuard(private val microsPerMinute: Long = DEFAULT_MICROS_PER_MINUTE) {
+class BudgetGuard(val microsPerMinute: Long = DEFAULT_MICROS_PER_MINUTE) {
 
     fun estimateMicros(durationMs: Long): Long {
         if (durationMs <= 0) return 0
@@ -37,7 +37,7 @@ class BudgetGuard(private val microsPerMinute: Long = DEFAULT_MICROS_PER_MINUTE)
 
     fun check(durationMs: Long, spentThisMonthMicros: Long, monthlyBudgetMicros: Long): BudgetDecision {
         val estimate = estimateMicros(durationMs)
-        return if (spentThisMonthMicros + estimate > monthlyBudgetMicros) {
+        return if (microsPerMinute > 0 && spentThisMonthMicros + estimate > monthlyBudgetMicros) {
             BudgetDecision.Exceeded(estimate, spentThisMonthMicros, monthlyBudgetMicros)
         } else {
             BudgetDecision.Allowed(estimate, monthlyBudgetMicros - spentThisMonthMicros - estimate)

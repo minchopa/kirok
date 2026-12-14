@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package io.github.stopthinkingman.kirok.ui.detail.ask
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import io.github.stopthinkingman.kirok.ui.ask.AskProviderChips
+import io.github.stopthinkingman.kirok.ui.ask.AskProvider
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -25,6 +28,7 @@ fun AskSheet(vm: DetailViewModel, s: AppSettings, seed: String, close: () -> Uni
     val graph = LocalContext.current.graph
     val messages by vm.askMessages.collectAsState()
     val state by vm.askState.collectAsState()
+    var provider by rememberSaveable { mutableStateOf(AskProvider.AUTO) }
     var input by remember { mutableStateOf(seed.take(AskRequest.MAX_QUESTION)) }
     var status by remember { mutableStateOf("PC 연결 확인 중…") }
     var probe by remember { mutableIntStateOf(0) }
@@ -65,9 +69,10 @@ fun AskSheet(vm: DetailViewModel, s: AppSettings, seed: String, close: () -> Uni
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(input, { input = it.take(AskRequest.MAX_QUESTION) }, Modifier.weight(1f), enabled = ready, maxLines = 3, placeholder = { Text("녹음에 대해 물어보세요") })
-                GtIconButton(GtIcons.send, "보내기", { if (vm.ask(input)) input = "" }, enabled = ready && input.isNotBlank())
+                GtIconButton(GtIcons.send, "보내기", { if (vm.ask(input, provider)) input = "" }, enabled = ready && input.isNotBlank())
             }
         }) {
+        AskProviderChips(provider) { provider = it }
         LazyColumn(Modifier.fillMaxHeight(.9f), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(messages, key = { it.id }) { m ->
                 val user = m.role == "user"
@@ -83,7 +88,7 @@ fun AskSheet(vm: DetailViewModel, s: AppSettings, seed: String, close: () -> Uni
                                     scope.launch { if (sheet.hasPartiallyExpandedState) sheet.partialExpand() else close() }
                                 }, { Text("${c.t}  ${c.quote}") }, enabled = ms != null)
                             }
-                            extras.followUps.forEach { q -> AssistChip({ vm.ask(q) }, { Text(q) }, enabled = ready) }
+                            extras.followUps.forEach { q -> AssistChip({ vm.ask(q, provider) }, { Text(q) }, enabled = ready) }
                         }
                     }
                 }

@@ -20,7 +20,9 @@ import (
 	"github.com/Stopthinkingman/kirok/bridge/internal/jobs"
 	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
 	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
+	"github.com/Stopthinkingman/kirok/bridge/internal/sinks"
 	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
+	"github.com/Stopthinkingman/kirok/bridge/internal/transcribe"
 )
 
 // MaxBodyBytes caps POST bodies.
@@ -31,17 +33,18 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.3.0"
+var Version = "0.4.1"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
 
 // Server is the HTTP handler.
 type Server struct {
-	cfg    *config.Config
-	jobs   *jobs.Manager
-	ask    *ask.Executor
-	health HealthFunc
+	dispatcher *sinks.Dispatcher
+	cfg        *config.Config
+	jobs       *jobs.Manager
+	ask        *ask.Executor
+	health     HealthFunc
 
 	hmu       sync.Mutex
 	hcache    []provider.Status
@@ -54,13 +57,15 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	if health == nil {
 		health = func(ctx context.Context) []provider.Status { return provider.Check(ctx, cfg) }
 	}
-	return &Server{cfg: cfg, jobs: m, ask: a, health: health}
+	return &Server{dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health}
 }
 
 // Handler returns the routed, authenticated handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.handleHealth)
+	mux.HandleFunc("POST /v1/transcribe", s.handleTranscribe)
+	mux.HandleFunc("POST /v1/sinks/deliver", s.handleDeliver)
 	mux.HandleFunc("POST /v1/summaries", s.handleSubmit)
 	mux.HandleFunc("GET /v1/summaries/{id}", s.handleGet)
 	mux.HandleFunc("POST /v1/polish", s.handlePolish)
@@ -119,6 +124,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"fallback_order": s.cfg.FallbackOrder,
 		"version":        Version,
 		"capabilities": map[string]any{
+			"transcribe":       s.cfg.Transcribe.Enabled && s.cfg.Transcribe.Validate() == nil,
+			"transcribe_model": s.cfg.Transcribe.Model,
+			"sinks":            s.dispatcher.Names(),
 			"ask":              s.ask != nil,
 			"mindmap":          true,
 			"templates":        summary.Templates(),
@@ -139,6 +147,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 type submitRequest struct {
+	RecordingID    string       `json:"recording_id"`
+	NoSink         bool         `json:"no_sink"`
 	IdempotencyKey string       `json:"idempotency_key"`
 	Provider       string       `json:"provider"`
 	FallbackOrder  []string     `json:"fallback_order"`
@@ -186,6 +196,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, existing, err := s.jobs.Submit(jobs.Submission{
+		OnDone:         s.onDone(req),
 		IdempotencyKey: req.IdempotencyKey,
 		Template:       req.Template,
 		Transcript:     req.Transcript,
@@ -388,4 +399,63 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, map[string]string{"error_code": errCode, "error_message": msg})
+}
+
+func (s *Server) Close() { s.dispatcher.Close() }
+func (s *Server) onDone(req submitRequest) func(string, json.RawMessage) {
+	record := s.payload(req)
+	if record == nil {
+		return nil
+	}
+	return func(provider string, result json.RawMessage) {
+		record.Provider = provider
+		record.Result = result
+		s.dispatcher.Dispatch(*record)
+	}
+}
+
+func (s *Server) payload(req submitRequest) *sinks.Record {
+	if req.NoSink || len(s.dispatcher.Names()) == 0 {
+		return nil
+	}
+	r := sinks.NewRecord(req.RecordingID, req.IdempotencyKey, req.Template, req.Transcript, req.Meta, req.CustomTemplate)
+	return &r
+}
+
+func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		submitRequest
+		Result json.RawMessage `json:"result"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Template == "" {
+		req.Template = summary.TemplateAuto
+	}
+	if !summary.ValidTemplate(req.Template) || (req.Template == "custom" && (req.CustomTemplate == nil || strings.TrimSpace(req.CustomTemplate.Name) == "")) || (req.RecordingID == "" && req.IdempotencyKey == "" && strings.TrimSpace(req.Transcript) == "") {
+		writeError(w, 400, "bad_request", "template and recording identity required")
+		return
+	}
+	result, err := summary.Validate(req.Template, summary.Options{IncludeMindmap: true, Custom: req.CustomTemplate}, req.Result)
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid summary result")
+		return
+	}
+	n := 0
+	if record := s.payload(req.submitRequest); record != nil {
+		record.Provider = req.Provider
+		record.Result = result
+		n = s.dispatcher.Dispatch(*record)
+	}
+	writeJSON(w, 202, map[string]int{"queued": n})
+}
+
+func (s *Server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
+	result, status, code := transcribe.Run(w, r, s.cfg.Transcribe)
+	if code != "" {
+		writeError(w, status, code, http.StatusText(status))
+		return
+	}
+	writeJSON(w, status, result)
 }

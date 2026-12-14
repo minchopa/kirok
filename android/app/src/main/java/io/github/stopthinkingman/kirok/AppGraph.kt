@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok
 
+import io.github.stopthinkingman.kirok.network.stt.*
+
 import android.content.Context
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.folders.FolderScanner
@@ -11,7 +13,7 @@ import io.github.stopthinkingman.kirok.data.repo.RecordingRepository
 import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
 import io.github.stopthinkingman.kirok.network.gemini.GeminiTranscribeClient
 import io.github.stopthinkingman.kirok.worker.RecordingDetector
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -19,7 +21,7 @@ import java.util.concurrent.TimeUnit
 class AppGraph(context: Context) {
     val appContext: Context = context.applicationContext
     val db: AppDatabase by lazy { AppDatabase.build(appContext) }
-    val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher()) }
+    val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher(), recordings::holdPendingTranscriptions) }
     val recordings: RecordingRepository by lazy { RecordingRepository(db) }
     val imports: io.github.stopthinkingman.kirok.data.imports.ImportStager by lazy { io.github.stopthinkingman.kirok.data.imports.ImportStager(appContext, db) }
     val indexer: io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer by lazy { io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer(appContext, db) }
@@ -59,18 +61,28 @@ class AppGraph(context: Context) {
             .build()
     }
 
+    fun engine(id: SttEngineId, s: AppSettings): TranscribeEngine = when (id) {
+        SttEngineId.GEMINI -> GeminiEngineAdapter(gemini(s))
+        SttEngineId.MAI_2_5 -> MaiTranscribeClient(http,
+            if (s.maiProvider == MaiProvider.AZURE) s.azureSpeechKey else s.openRouterKey,
+            s.maiProvider, s.azureEndpoint, AudioPreparer(appContext.cacheDir))
+        SttEngineId.LOCAL_COHERE -> BridgeLocalSttClient(http, s.bridgeUrl, s.bridgeToken) {
+            settings.setBridgeCapabilities(s, BridgeClient.parseCapabilities(it))
+        }
+    }
+
     fun gemini(s: AppSettings): GeminiTranscribeClient =
         GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey })
 
-    suspend fun saveBridge(url: String, token: String) {
+    // Keep the capability refresh running even when the pairing screen closes.
+    fun saveBridge(url: String, token: String, onSaved: () -> Unit) = (appContext as KirokApp).appScope.async {
         settings.setBridge(url, token)
         val saved = settings.current()
-        if (saved.bridgeConfigured) {
-            (appContext as KirokApp).appScope.launch {
-                val health = runCatching { bridgeProbe(saved.bridgeUrl, saved.bridgeToken).health() }.getOrNull()
-                if (health != null) settings.setBridgeCapabilities(saved, health.capabilities)
-            }
-        }
+        if (!saved.bridgeConfigured) return@async null
+        onSaved()
+        val health = bridgeProbe(saved.bridgeUrl, saved.bridgeToken).health()
+        settings.setBridgeCapabilities(saved, health.capabilities)
+        health
     }
 
     fun bridge(s: AppSettings): BridgeClient =

@@ -10,6 +10,7 @@ interface LedgerStore {
     suspend fun byInteraction(interactionId: String): CostLedgerEntity?
     suspend fun insert(entry: CostLedgerEntity): Long
     suspend fun attachInteraction(entryId: Long, interactionId: String)
+    suspend fun updateCost(entryId: Long, costMicros: Long)
     suspend fun delete(entryId: Long)
 }
 
@@ -30,15 +31,16 @@ interface LedgerStore {
  */
 class BudgetLedger(private val store: LedgerStore, private val guard: BudgetGuard = BudgetGuard()) {
 
-    suspend fun reserve(recordingId: Long, durationMs: Long, monthlyBudgetMicros: Long, nowMs: Long): BudgetDecision {
+    suspend fun reserve(recordingId: Long, durationMs: Long, monthlyBudgetMicros: Long, nowMs: Long, microsPerMinute: Long = guard.microsPerMinute): BudgetDecision {
+        val rate = BudgetGuard(microsPerMinute)
         val month = BudgetGuard.monthKey(nowMs)
         var open = store.openReservation(recordingId)
-        if (open != null && open.monthKey != month) {
+        if (open != null && (open.monthKey != month || open.costMicros != rate.estimateMicros(durationMs))) {
             store.delete(open.id) // stale reservation from a previous month: re-book in the current one
             open = null
         }
         val spentExcludingSelf = store.totalForMonth(month) - (open?.costMicros ?: 0)
-        val decision = guard.check(durationMs, spentExcludingSelf, monthlyBudgetMicros)
+        val decision = rate.check(durationMs, spentExcludingSelf, monthlyBudgetMicros)
         when (decision) {
             is BudgetDecision.Allowed -> if (open == null) {
                 store.insert(
@@ -67,6 +69,9 @@ class BudgetLedger(private val store: LedgerStore, private val guard: BudgetGuar
             )
         }
     }
+
+    suspend fun refund(ref: String) { store.byInteraction(ref)?.let { store.delete(it.id) } }
+    suspend fun adjust(ref: String, cost: Long) { store.byInteraction(ref)?.let { store.updateCost(it.id, cost) } }
 
     suspend fun release(recordingId: Long) {
         store.openReservation(recordingId)?.let { store.delete(it.id) }

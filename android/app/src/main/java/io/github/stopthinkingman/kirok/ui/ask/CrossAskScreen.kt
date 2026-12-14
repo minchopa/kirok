@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 package io.github.stopthinkingman.kirok.ui.ask
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.app.Application
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -103,7 +104,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /** False: nothing sent and the caller keeps the input (Wi-Fi only on mobile data, v3.1 §1.6). */
-    fun ask(question: String): Boolean {
+    fun ask(question: String, provider: AskProvider): Boolean {
         val q = question.trim().take(AskRequest.MAX_QUESTION)
         if (q.isEmpty() || waiting.value != null) return false
         if (!io.github.stopthinkingman.kirok.data.budget.UploadPolicy.bridgeAllowed(
@@ -128,6 +129,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
                 val history = hist?.turns.orEmpty()
                 val glossary = if (s.bridgeCapabilities.glossary) GlossaryRules.forBridge(g.glossary.all(), plan.wire.joinToString("\n") { it.excerpt + it.summary }) else emptyList()
                 val req = AskRequest(
+                    provider = provider.wire,
                     question = q, transcript = "", history = history, fallbackOrder = s.providerPriority,
                     sources = plan.wire, glossary = glossary.takeIf { it.isNotEmpty() },
                 )
@@ -178,6 +180,7 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
     val collections by vm.collections.collectAsState()
     val tags by vm.tags.collectAsState()
     val settings by vm.settings.collectAsState()
+    var provider by rememberSaveable { mutableStateOf(AskProvider.AUTO) }
     var input by remember { mutableStateOf("") }
     val restore by vm.restore.collectAsState()
     LaunchedEffect(restore) { restore?.let { if (input.isBlank()) input = it; vm.restore.value = null } }
@@ -196,11 +199,12 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(input, { input = it.take(AskRequest.MAX_QUESTION) }, Modifier.weight(1f), placeholder = { Text("예: 지난달 A사와 합의한 납기가 언제였지?") }, maxLines = 4)
-                TextButton({ if (vm.ask(input)) input = "" }, enabled = input.isNotBlank() && waiting == null && settings?.bridgeConfigured == true) { Text("질문") }
+                TextButton({ if (vm.ask(input, provider)) input = "" }, enabled = input.isNotBlank() && waiting == null && settings?.bridgeConfigured == true) { Text("질문") }
             }
         }
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).gtContentWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { AskProviderChips(provider) { provider = it } }
             item {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(scope.kind == CrossScope.ALL, { vm.scope.value = CrossScope() }, { Text("전체") })

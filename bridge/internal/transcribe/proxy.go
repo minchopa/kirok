@@ -1,0 +1,151 @@
+// Package transcribe forwards a bounded upload to a local OpenAI-compatible runner.
+package transcribe
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Stopthinkingman/kirok/bridge/internal/config"
+)
+
+type Word struct {
+	Word  string  `json:"word"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+type Result struct {
+	Text     string `json:"text"`
+	Words    []Word `json:"words"`
+	Language string `json:"language"`
+	Model    string `json:"model"`
+}
+
+var client = &http.Client{
+	Transport:     &http.Transport{Proxy: nil},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// Run returns only fixed public error codes. Never forward runner diagnostics.
+func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Result, int, string) {
+	if !c.Enabled || c.Validate() != nil {
+		return nil, 503, "transcribe_disabled"
+	}
+	timeout := time.Duration(c.TimeoutSec) * time.Second
+	limit := int64(c.MaxBodyMB) << 20
+	if r.ContentLength > limit {
+		return nil, 413, "body_too_large"
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	// Spill large files to temporary storage so fields can arrive in any order.
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var large *http.MaxBytesError
+		if errors.As(err, &large) || errors.Is(err, multipart.ErrMessageTooLarge) {
+			return nil, 413, "body_too_large"
+		}
+		return nil, 400, "bad_request"
+	}
+	form := r.MultipartForm
+	defer form.RemoveAll()
+	// Count trailing bytes even for chunked uploads.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		var large *http.MaxBytesError
+		if errors.As(err, &large) {
+			return nil, 413, "body_too_large"
+		}
+		return nil, 400, "bad_request"
+	}
+	files := form.File["file"]
+	if len(files) != 1 || files[0].Size == 0 {
+		return nil, 400, "bad_request"
+	}
+	file, err := files[0].Open()
+	if err != nil {
+		return nil, 500, "upload_failed"
+	}
+	defer file.Close()
+	language := r.PostForm.Get("language")
+	// mode is a client hint. The runner only receives supported STT fields.
+	if len(language) > 64 || len(r.PostForm.Get("mode")) > 64 {
+		return nil, 400, "bad_request"
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 30*time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	result, err := forward(ctx, c, file, files[0], language)
+	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
+		return nil, 504, "transcribe_timeout"
+	}
+	if err != nil {
+		return nil, 502, "transcribe_failed"
+	}
+	return result, 200, ""
+}
+
+func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *multipart.FileHeader, language string) (*Result, error) {
+	// Build only the envelope in memory and stream the file between its halves.
+	var buf bytes.Buffer
+	m := multipart.NewWriter(&buf)
+	m.WriteField("model", c.Model)
+	m.WriteField("response_format", "verbose_json")
+	m.WriteField("timestamp_granularities[]", "word")
+	if language != "" {
+		m.WriteField("language", language)
+	}
+	m.CreateFormFile("file", strings.NewReplacer("\r", "_", "\n", "_").Replace(h.Filename))
+	split := buf.Len()
+	m.Close()
+	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), file, bytes.NewReader(buf.Bytes()[split:]))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.URL, body)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = int64(buf.Len()) + h.Size
+	req.Header.Set("Content-Type", m.FormDataContentType())
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	invalid := errors.New("invalid runner response")
+	if resp.StatusCode == 504 {
+		return nil, context.DeadlineExceeded
+	}
+	if resp.StatusCode != 200 {
+		return nil, invalid
+	}
+	const maxResponse = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Text     *string         `json:"text"`
+		Words    []Word          `json:"words"`
+		Language string          `json:"language"`
+		Duration float64         `json:"duration"`
+		Error    json.RawMessage `json:"error"`
+	}
+	if len(data) > maxResponse || json.Unmarshal(data, &raw) != nil || raw.Text == nil || len(raw.Error) > 0 {
+		return nil, invalid
+	}
+	if raw.Language == "" {
+		raw.Language = language
+	}
+	if len(raw.Words) == 0 {
+		raw.Words = []Word{}
+		if *raw.Text != "" && raw.Duration > 0 {
+			raw.Words = append(raw.Words, Word{Word: *raw.Text, End: raw.Duration})
+		}
+	}
+	return &Result{Text: *raw.Text, Words: raw.Words, Language: raw.Language, Model: c.Model}, nil
+}

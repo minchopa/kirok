@@ -8,7 +8,7 @@ data class GlossarySuggestion(val misheard: String, val term: String, val count:
 
 /** Pure glossary rules (V3_PLAUD_PLAN.md §6.6). */
 object GlossaryRules {
-    const val MAX_TERMS = 500
+    const val MAX_TERMS = 1000
     const val MAX_BRIDGE = 200
     const val MAX_TERM = 60
     const val MAX_NOTE = 60

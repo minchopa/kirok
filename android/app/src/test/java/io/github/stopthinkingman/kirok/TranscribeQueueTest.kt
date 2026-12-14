@@ -1,6 +1,11 @@
 package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.prefs.*
+import io.github.stopthinkingman.kirok.network.stt.*
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockWebServer
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.network.gemini.GeminiException
@@ -12,6 +17,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscribeQueueTest {
+    @Test fun approvedLocalQueueCannotReachGemini() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("settings").toFile()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("test.preferences_pb") }
+            var rows = emptyList<RecordingEntity>()
+            val settings = SettingsRepository(store, KeystoreSecretCipher()) {
+                rows = rows.map { TranscribeQueue.holdForEngineChange(it, now) }
+            }
+            settings.selectEngine(SttEngineId.LOCAL_COHERE)
+            rows = listOf(rec(1, RecordingState.QUEUED), rec(2, RecordingState.RETRYING))
+            settings.selectEngine(SttEngineId.LOCAL_COHERE)
+            assertTrue(rows.all(TranscribeQueue::isRunnable))
+            settings.selectEngine(SttEngineId.GEMINI)
+            assertEquals(SttEngineId.GEMINI, settings.current().sttEngine)
+            MockWebServer().use { server ->
+                server.enqueue(okhttp3.mockwebserver.MockResponse())
+                if (TranscribeQueue.next(rows, emptySet(), now) != null) {
+                    val client = io.github.stopthinkingman.kirok.network.gemini.GeminiTranscribeClient(
+                        okhttp3.OkHttpClient(), { "test" }, server.url("/").toString()
+                    )
+                    runCatching { client.uploadFile(sampleAudio) }
+                }
+                assertEquals(0, server.requestCount)
+            }
+            assertTrue(rows.all { it.state == RecordingState.NEEDS_ACTION && !it.autoEligible })
+            val resume = rec(3, RecordingState.RETRYING, interaction = "br:1")
+            val summary = rec(4, RecordingState.RETRYING, transcript = "text")
+            rows = listOf(rec(1, RecordingState.QUEUED), resume, summary)
+            settings.setMaiProvider(MaiProvider.AZURE)
+            assertEquals(RecordingState.NEEDS_ACTION, rows.first().state)
+            assertEquals(listOf(resume, summary), rows.drop(1))
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            dir.deleteRecursively()
+        }
+    }
     private val now = 1_765_000_000_000L
 
     private fun rec(

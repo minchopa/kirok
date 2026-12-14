@@ -37,7 +37,7 @@ commands:
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version string
+var Version = "0.4.1"
 
 func main() {
 	if Version != "" {
@@ -107,12 +107,14 @@ func cmdServe(args []string) error {
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); m.Run(ctx) }()
 
+	api := server.New(cfg, m, asker, nil)
+	defer api.Close()
 	srv := &http.Server{
 		// Requests inherit the signal context so an in-flight /v1/ask is
 		// cancelled (and its CLI cleaned up) on shutdown.
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		Addr:              cfg.Listen,
-		Handler:           server.New(cfg, m, asker, nil).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,

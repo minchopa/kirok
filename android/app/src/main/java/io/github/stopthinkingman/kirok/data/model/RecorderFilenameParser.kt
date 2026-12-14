@@ -38,11 +38,11 @@ object RecorderFilenameParser {
                 recordedAt = parseStamp(date + time),
             )
         }
+        if (relativePath != null && isCallFolder(relativePath)) return ParsedRecordingName(RecordingSource.CALL)
         VOICE.matchEntire(name)?.let { m ->
             return ParsedRecordingName(source = RecordingSource.VOICE, index = m.groupValues[1].toIntOrNull())
         }
-        val isCallPath = relativePath?.let { isCallFolder(it) } == true
-        return ParsedRecordingName(source = if (isCallPath) RecordingSource.CALL else RecordingSource.VOICE)
+        return ParsedRecordingName(source = RecordingSource.VOICE)
     }
 
     fun isCallFolder(relativePath: String): Boolean {

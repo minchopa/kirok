@@ -229,7 +229,7 @@ fun HomeScreen(
                 if (openRecorder != null) item(key = "checklist") {
                     StartChecklistCard(
                         settings, hasTranscribedRecording = lists.all.any { it.state.hasTranscript },
-                        openSettings = openSettings, openRecorder = openRecorder,
+                        openRecorder = openRecorder,
                     )
                 }
                 if (searchOpen) item(key = "search") {
@@ -246,9 +246,9 @@ fun HomeScreen(
                 }
                 if (bulkHeld.isNotEmpty()) item(key = "bulk") {
                     val totalMs = bulkHeld.sumOf { it.durationMs }
-                    val cost = bulkHeld.sumOf { io.github.stopthinkingman.kirok.data.budget.BudgetGuard().estimateMicros(it.durationMs) }
+                    val cost = bulkHeld.sumOf { settings.sttBudget.estimateMicros(it.durationMs) }
                     GtBanner(
-                        "새 녹음 ${bulkHeld.size}개(총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)}, 예상 ${io.github.stopthinkingman.kirok.data.budget.Money.format(cost)})가 한꺼번에 감지됐어요",
+                        "새 녹음 ${bulkHeld.size}개(총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)}, 예상 ${settings.costLabel(cost)})가 한꺼번에 감지됐어요",
                         "확인 후 처리합니다. 처리하지 않으면 미처리 목록에 남습니다.",
                         tone = Tone.WARNING, actionText = "확인", onAction = { bulkSheet = true }, modifier = Modifier.padding(top = GtSpace.md),
                     )
@@ -338,8 +338,8 @@ fun HomeScreen(
     }
     if (bulkSheet) GtBottomSheet({ bulkSheet = false }, "한꺼번에 감지된 새 녹음 ${bulkHeld.size}개") {
         val totalMs = bulkHeld.sumOf { it.durationMs }
-        val cost = bulkHeld.sumOf { io.github.stopthinkingman.kirok.data.budget.BudgetGuard().estimateMicros(it.durationMs) }
-        Text("총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)} · 예상 전사 비용 ${io.github.stopthinkingman.kirok.data.budget.Money.format(cost)}")
+        val cost = bulkHeld.sumOf { settings.sttBudget.estimateMicros(it.durationMs) }
+        Text("총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)} · 예상 전사 비용 ${settings.costLabel(cost)}")
         bulkHeld.take(20).forEach { Text("· ${it.displayName}", style = MaterialTheme.typography.bodySmall) }
         if (bulkHeld.size > 20) Text("외 ${bulkHeld.size - 20}개", style = MaterialTheme.typography.bodySmall)
         GtButton("${bulkHeld.size}개 모두 처리", onClick = { vm.approveBulk(bulkHeld.map { it.id }); bulkSheet = false }, modifier = Modifier.fillMaxWidth())
@@ -349,16 +349,16 @@ fun HomeScreen(
     if (transcribeSheet) {
         val rows = vm.processable(selection)
         val totalMs = rows.sumOf { it.durationMs }
-        val cost = rows.sumOf { io.github.stopthinkingman.kirok.data.budget.BudgetGuard().estimateMicros(it.durationMs) }
+        val cost = rows.sumOf { settings.sttBudget.estimateMicros(it.durationMs) }
         val remaining = settings.monthlyBudgetMicros - spent
         val wifiWaiting by vm.wifiWaiting.collectAsState()
         GtBottomSheet({ transcribeSheet = false }, "선택한 ${rows.size}개 전사") {
-            Text("총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)} · 예상 전사 비용 ${io.github.stopthinkingman.kirok.data.budget.Money.format(cost)}")
+            Text("총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)} · 예상 전사 비용 ${settings.costLabel(cost)}")
             Text("이번 달 남은 예산 ${io.github.stopthinkingman.kirok.data.budget.Money.format(maxOf(remaining, 0))}", style = MaterialTheme.typography.bodySmall)
             if (wifiWaiting) Text("Wi‑Fi에 연결되면 전사를 시작합니다", style = MaterialTheme.typography.bodySmall)
             val reason = when {
-                !settings.geminiConfigured -> "설정에서 API 키를 입력해 주세요"
-                cost > remaining -> "예상 비용이 이번 달 남은 예산을 넘어요"
+                settings.transcribeNotReadyReason != null -> settings.transcribeNotReadyReason
+                cost > 0 && cost > remaining -> "예상 비용이 이번 달 남은 예산을 넘어요"
                 else -> null
             }
             reason?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -547,7 +547,7 @@ private fun FilterRow(
 private fun banner(s: AppSettings): Triple<String, String, String>? {
     val stalled = s.onboardingDone && PeriodicScanWorker.isStalled(s.lastPeriodicRunMs, s.consentAtMs, System.currentTimeMillis())
     return when {
-        !s.geminiConfigured -> Triple("Gemini API 키가 없어요", "키를 입력해야 새 녹음을 전사할 수 있어요.", "설정 열기")
+        s.transcribeNotReadyReason != null -> Triple("전사 설정이 필요해요", s.transcribeNotReadyReason.orEmpty(), "설정 열기")
         stalled -> Triple("백그라운드 감지가 멈춰 있어요", "배터리 '제한 없음'과 절전 예외 앱 설정을 확인해 주세요. 당겨서 새로고침하면 지금 확인합니다.", "설정 열기")
         else -> null
     }

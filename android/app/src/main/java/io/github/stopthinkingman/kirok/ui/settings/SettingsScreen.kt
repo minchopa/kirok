@@ -89,7 +89,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
                 })
         }
     }
-    GtScaffold("설정", navigationIcon = { GtBackButton(onBack) }) { padding ->
+    val messages = remember { androidx.compose.material3.SnackbarHostState() }
+    GtScaffold("설정", snackbarHostState = messages, navigationIcon = { GtBackButton(onBack) }) { padding ->
         Column(Modifier.padding(padding).gtContentWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             GtSegmented(ThemeMode.entries.map { it.labelKo }, settings.themeMode.ordinal, { save { repo.setThemeMode(ThemeMode.entries[it]) } })
             GtListGroup(title = "자동 처리", footer = "설치 이전 녹음은 자동 처리하지 않습니다. 통화 폴더는 통화 템플릿을 사용합니다.") {
@@ -116,11 +117,11 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
                 GtListRow("홈에 녹음 버튼 표시") { GtSwitch(settings.showRecordButton, { save { repo.setShowRecordButton(it) } }) }
                 GtListRow("녹음 후 자동 처리", subtitle = "끄면 목록에만 추가합니다") { GtSwitch(settings.recordAutoProcess, { save { repo.setRecordAutoProcess(it) } }) }
             }
-            GtListGroup(title = "전사 (Gemini)") {
+            GtListGroup(title = "전사 엔진") {
                 Column(Modifier.padding(12.dp)) {
-                    SecretField("Gemini API 키", settings.geminiApiKey) { save { repo.setGeminiApiKey(it) } }
+                    EnginePanel(settings, messages = messages)
                 }
-                NumericRow("월간 전사 예산 (USD)", (settings.monthlyBudgetMicros / Money.MICROS_PER_USD.toDouble()).toString(), 1e12, true) {
+                NumericRow("월간 전사 예산 (USD)", (settings.monthlyBudgetMicros / Money.MICROS_PER_USD.toDouble()).toString(), 1e12, true, subtitle = if (settings.sttEngine.microsPerMinute == 0L) "로컬 전사는 예산을 쓰지 않아요" else null) {
                     save { repo.setMonthlyBudgetMicros(Money.usdToMicros(it)) }
                 }
             }
@@ -141,8 +142,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
             }
             GtListGroup(title = "PC 브리지") {
                 Column(Modifier.padding(12.dp)) {
-                    BridgeConnectSection(settings.bridgeUrl, settings.bridgeToken) { u, t ->
-                        save { context.graph.saveBridge(u, t); WorkScheduler.enqueueSummarizePending(context) }
+                    BridgeConnectSection(settings.bridgeUrl, settings.bridgeToken) {
+                        WorkScheduler.enqueueSummarizePending(context)
                     }
                     ProviderOrder(settings.providerPriority) { save { repo.setProviderPriority(it) } }
                 }
@@ -208,7 +209,7 @@ private fun NumericRow(
 }
 
 @Composable
-private fun SecretField(label: String, value: String, onSave: (String) -> Unit) {
+internal fun SecretField(label: String, value: String, onSave: (String) -> Unit) {
     var text by remember(value) { mutableStateOf(value) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(

@@ -26,6 +26,8 @@ data class Transcript(
     val text: String,
     val words: List<TranscriptWord> = emptyList(),
     val diarized: Boolean = false,
+    val engine: String? = null,
+    val usageMicros: Long? = null,
 ) {
     val speakers: List<String> get() = words.mapNotNull { it.speaker }.distinct()
 

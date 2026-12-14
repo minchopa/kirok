@@ -23,6 +23,10 @@ class BudgetLedgerTest {
             val i = rows.indexOfFirst { it.id == entryId }
             rows[i] = rows[i].copy(interactionId = interactionId)
         }
+        override suspend fun updateCost(entryId: Long, costMicros: Long) {
+            val i = rows.indexOfFirst { it.id == entryId }
+            rows[i] = rows[i].copy(costMicros = costMicros)
+        }
         override suspend fun delete(entryId: Long) { rows.removeAll { it.id == entryId } }
     }
 

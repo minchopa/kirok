@@ -1,0 +1,115 @@
+package io.github.stopthinkingman.kirok.ui.settings
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.stt.*
+import io.github.stopthinkingman.kirok.ui.components.*
+import io.github.stopthinkingman.kirok.ui.onboarding.openUrl
+import io.github.stopthinkingman.kirok.ui.theme.*
+import kotlinx.coroutines.launch
+
+internal object EngineCards {
+    data class Card(val title: String, val badge: String, val cost: String, val speakers: String, val features: String,
+                    val description: String, val target: String) {
+        val facts get() = listOf(cost, speakers, features).joinToString(" · ")
+    }
+    val cards = mapOf(
+        SttEngineId.GEMINI to Card("Gemini Transcribe 1", "기본 · 긴 녹음 추천",
+            "약 $0.19/시간 · 최대 8시간", "15분 이하 화자 분리", "용어 1,000개",
+            "긴 회의·강의를 통째로 안정적으로 전사할 때 추천", "Google"),
+        SttEngineId.MAI_2_5 to Card("MAI-Transcribe 2.5", "가성비 · 회의 추천",
+            "약 $0.10/시간 · 초고속 배치", "다인원 화자 분리", "용어 사전 1,000개",
+            "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간",
+            "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
+        SttEngineId.LOCAL_COHERE to Card("로컬 Cohere Transcribe 2.0 Nano", "무료 · PC 브리지",
+            "$0 무료 · 완전 로컬", "화자 분리 미지원", "단어 타임스탬프",
+            "API 요금 없이 내 PC에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지")
+    )
+}
+
+@Composable
+internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: SnackbarHostState? = null) {
+    val context = LocalContext.current
+    val repo = context.graph.settings
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<SttEngineId?>(null) }
+    fun select(id: SttEngineId) {
+        scope.launch {
+            repo.selectEngine(id)
+            if (s.sttEngine != id) messages?.showSnackbar("새로 시작하는 전사부터 적용돼요. 진행 중인 녹음은 그대로 끝나요.")
+        }
+    }
+    pending?.let { id ->
+        GtConfirmDialog("녹음 전송에 동의하시나요?",
+            "전송 대상은 " + EngineCards.cards.getValue(id).target + "입니다. 오디오와 지원되는 용어를 보내며 데이터 보관은 제공자 정책을 따릅니다.",
+            "동의하고 선택", { select(id); pending = null }, { pending = null }, icon = GtIcons.graphicEq, destructive = false)
+    }
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+        EngineCards.cards.forEach { (id, card) ->
+            GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) {
+                if (id.key in s.consentedEngines) select(id) else pending = id
+            }
+        }
+    }
+    Spacer(Modifier.height(GtSpace.md))
+    when (s.sttEngine) {
+        SttEngineId.GEMINI -> if (!onboarding) {
+            SecretField("Gemini API 키", s.geminiApiKey) { scope.launch { repo.setGeminiApiKey(it) } }
+            TextButton({ openUrl(context, "https://aistudio.google.com/apikey") }) { Text("Gemini 키 발급 방법") }
+        }
+        SttEngineId.MAI_2_5 -> {
+            GtSegmented(listOf("OpenRouter", "Azure Foundry"), s.maiProvider.ordinal, {
+                scope.launch { repo.setMaiProvider(MaiProvider.entries[it]) }
+            })
+            key(s.maiProvider) {
+                val azure = s.maiProvider == MaiProvider.AZURE
+                val saved = if (azure) s.azureSpeechKey else s.openRouterKey
+                var value by remember(saved) { mutableStateOf(saved) }
+                var endpoint by remember(s.azureEndpoint) { mutableStateOf(s.azureEndpoint) }
+                if (azure) GtTextField(endpoint, { endpoint = it.trim() }, Modifier.fillMaxWidth(),
+                    label = "리소스 엔드포인트", placeholder = "https://이름.cognitiveservices.azure.com")
+                OutlinedTextField(value, { value = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text(if (azure) "Speech 리소스 키" else "OpenRouter API 키") },
+                    visualTransformation = PasswordVisualTransformation())
+                Text(if (azure) "Azure 구독으로 지원 리전에 Speech 리소스를 만들고 키와 엔드포인트를 복사하세요."
+                    else "OpenRouter에서 키를 만들고 크레딧을 충전하세요.", style = Gt.type.supporting)
+                val valid = value.isEmpty() || (value.length >= 8 && value.all { it.code in 33..126 } && (!azure || validAzureEndpoint(endpoint)))
+                if (!valid) Text("키 형식과 HTTPS 리소스 주소를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
+                Row {
+                    TextButton({ openUrl(context, if (azure) "https://portal.azure.com/" else "https://openrouter.ai/settings/keys") }) { Text("키 발급") }
+                    TextButton({ scope.launch { repo.setMaiKey(s.maiProvider, value, endpoint) } },
+                        enabled = valid && (value != saved || azure && endpoint != s.azureEndpoint)) { Text("저장") }
+                }
+            }
+        }
+        SttEngineId.LOCAL_COHERE -> {
+            val ready = s.bridgeConfigured && s.bridgeCapabilities.transcribe
+            GtBadge(when {
+                !s.bridgeConfigured -> "PC 브리지 미연결"
+                ready -> "준비됨 · " + (s.bridgeCapabilities.transcribeEngine ?: s.sttEngine.wire)
+                else -> "PC에서 로컬 전사가 꺼져 있어요"
+            }, if (ready) Tone.SUCCESS else Tone.WARNING)
+            Text("화자 구분과 용어집은 적용되지 않아요. PC 브리지에서 로컬 전사를 켜고 연결을 확인하세요.", style = Gt.type.supporting)
+            if (s.bridgeConfigured) TextButton({
+                scope.launch {
+                    try {
+                        val health = context.graph.bridgeProbe(s.bridgeUrl, s.bridgeToken).health()
+                        repo.setBridgeCapabilities(s, health.capabilities)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) {
+                        repo.setBridgeCapabilities(s, s.bridgeCapabilities.copy(transcribe = false))
+                    }
+                }
+            }) { Text("연결 다시 확인") }
+            if (!ready) TextButton({ openUrl(context, "https://github.com/Stopthinkingman/kirok/tree/main/bridge") }) { Text("PC 설정 방법") }
+            if (!onboarding && !s.bridgeConfigured) io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection(s.bridgeUrl, s.bridgeToken)
+        }
+    }
+}

@@ -1,0 +1,61 @@
+package io.github.stopthinkingman.kirok.network.stt
+
+import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.network.gemini.*
+
+const val MAI_MAX_MS = 7_200_000L
+const val MAI_TOO_LONG = "MAI 2.5는 2시간 이하 녹음에 적합합니다. 긴 녹음은 Gemini를 선택해 주세요"
+const val LOCAL_DISABLED = "PC의 로컬 전사가 꺼져 있어요. PC를 켜거나 설정에서 다른 엔진을 고르세요."
+
+data class EngineCaps(val diarizeMaxMs: Long?, val maxVocabulary: Int, val maxAudioMs: Long?, val resumable: Boolean)
+
+enum class SttEngineId(val key: String, val wire: String, val microsPerMinute: Long, val caps: EngineCaps) {
+    GEMINI("gemini", TRANSCRIBE_MODEL, 3200, EngineCaps(DIARIZATION_MAX_MS, 1000, null, true)),
+    MAI_2_5("mai", "mai-transcribe-2.5", 1667, EngineCaps(MAI_MAX_MS, 1000, MAI_MAX_MS, false)),
+    LOCAL_COHERE("local", "cohere-transcribe-2.0-nano", 0, EngineCaps(null, 0, null, true))
+}
+
+enum class MaiProvider { OPENROUTER, AZURE }
+
+fun validAzureEndpoint(value: String) =
+    Regex("https://[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\\.cognitiveservices\\.azure\\.com/?").matches(value)
+
+object EngineRef {
+    fun engineOf(ref: String) = when {
+        ref.startsWith("mai:") -> SttEngineId.MAI_2_5
+        ref.startsWith("br:") -> SttEngineId.LOCAL_COHERE
+        else -> SttEngineId.GEMINI
+    }
+}
+
+enum class Billing { NOT_BILLED, UNKNOWN }
+class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED) :
+    Exception(messageKo)
+
+interface TranscribeEngine {
+    val id: SttEngineId
+    val caps get() = id.caps
+    fun notReadyReason(s: AppSettings) = s.notReadyReason(id)
+    suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript
+    suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener): Transcript
+    suspend fun deleteRemote(remoteRef: String)
+}
+
+private val audioExtensions = setOf("m4a", "mp4", "mp3", "wav", "ogg", "opus", "flac", "aac", "amr", "3gp", "webm", "mka", "wma", "aiff")
+
+internal fun uploadName(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return if (ext in audioExtensions) "audio.$ext" else "audio"
+}
+
+internal fun AudioSource.anonymous() = AudioSource(uploadName(displayName), mimeType, sizeBytes, open)
+
+class GeminiEngineAdapter(private val client: GeminiTranscribeClient) : TranscribeEngine {
+    override val id = SttEngineId.GEMINI
+    override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
+        client.transcribe(audio.anonymous(), options, listener)
+    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener) =
+        client.resume(jobRef, remoteRef, listener)
+    override suspend fun deleteRemote(remoteRef: String) = client.deleteFile(remoteRef)
+}

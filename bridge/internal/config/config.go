@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/Stopthinkingman/kirok/bridge/internal/sinks"
 )
 
 // Known provider names, in the default fallback order.
@@ -46,11 +50,13 @@ type ProviderConfig struct {
 
 // Config is the on-disk bridge configuration.
 type Config struct {
-	Listen        string   `yaml:"listen"`
-	Token         string   `yaml:"token"`
-	PublicURL     string   `yaml:"public_url,omitempty"`
-	FallbackOrder []string `yaml:"fallback_order"`
-	TimeoutSec    int      `yaml:"timeout_sec"`
+	Transcribe    TranscribeConfig `yaml:"transcribe"`
+	Sinks         sinks.Config     `yaml:"sinks,omitempty"`
+	Listen        string           `yaml:"listen"`
+	Token         string           `yaml:"token"`
+	PublicURL     string           `yaml:"public_url,omitempty"`
+	FallbackOrder []string         `yaml:"fallback_order"`
+	TimeoutSec    int              `yaml:"timeout_sec"`
 	// AskOverallSec includes body reads and queue time (default 75).
 	AskOverallSec int `yaml:"ask_overall_sec"`
 	// AskTimeoutSec bounds each CLI run for /v1/ask (default 45).
@@ -62,6 +68,7 @@ type Config struct {
 // Default returns a configuration with every default filled in and no token.
 func Default() *Config {
 	return &Config{
+		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", MaxBodyMB: 50, TimeoutSec: 600},
 		Listen:        "127.0.0.1:8787",
 		FallbackOrder: append([]string(nil), DefaultFallbackOrder...),
 		TimeoutSec:    180,
@@ -120,6 +127,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	var onDisk Config
+	onDisk.Transcribe = cfg.Transcribe
 	if err := yaml.Unmarshal(data, &onDisk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -135,6 +143,8 @@ func merge(dst, src *Config) {
 		dst.Listen = src.Listen
 	}
 	dst.Token = src.Token
+	dst.Transcribe = src.Transcribe
+	dst.Sinks = src.Sinks
 	dst.PublicURL = src.PublicURL
 	if len(src.FallbackOrder) > 0 {
 		dst.FallbackOrder = src.FallbackOrder
@@ -166,6 +176,9 @@ func merge(dst, src *Config) {
 
 // Validate checks provider names in the fallback order.
 func (c *Config) Validate() error {
+	if err := c.Transcribe.Validate(); err != nil {
+		return err
+	}
 	for _, p := range c.FallbackOrder {
 		if !KnownProvider(p) {
 			return fmt.Errorf("unknown provider %q in fallback_order", p)
@@ -211,4 +224,30 @@ func Save(path string, cfg *Config) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+type TranscribeConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	URL        string `yaml:"url"`
+	Model      string `yaml:"model"`
+	APIKey     string `yaml:"api_key,omitempty"`
+	MaxBodyMB  int    `yaml:"max_body_mb"`
+	TimeoutSec int    `yaml:"timeout_sec"`
+}
+
+func (c TranscribeConfig) Validate() error {
+	if !c.Enabled && c == (TranscribeConfig{}) {
+		return nil
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || !net.ParseIP(u.Hostname()).IsLoopback() {
+		return errors.New("transcribe.url requires HTTP(S) with a literal loopback IP")
+	}
+	if c.MaxBodyMB < 1 || c.MaxBodyMB > 200 {
+		return errors.New("transcribe.max_body_mb must be 1–200")
+	}
+	if c.TimeoutSec < 1 || int64(c.TimeoutSec) > int64((1<<63-1)/time.Second)-30 || c.Model == "" {
+		return errors.New("invalid transcribe.timeout_sec or model")
+	}
+	return nil
 }

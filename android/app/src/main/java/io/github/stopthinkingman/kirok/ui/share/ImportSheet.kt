@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.ui.share
 
 import androidx.compose.foundation.layout.*
+import io.github.stopthinkingman.kirok.graph
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -33,9 +34,10 @@ fun ImportConfirmSheet(
     /** v3.1: Wi-Fi only + mobile data now. */
     wifiWaiting: Boolean = false,
 ) {
+    val settings by androidx.compose.ui.platform.LocalContext.current.graph.settings.settings.collectAsState(initial = io.github.stopthinkingman.kirok.data.prefs.AppSettings())
     var template by remember { mutableStateOf(RecordingType.AUTO) }
     val processed = batch.items.filter { it.existingId == null || it.existingDeleted }
-    val cost = BudgetGuard().let { g -> processed.sumOf { g.estimateMicros(it.durationMs) } }
+    val cost = settings.sttBudget.let { g -> processed.sumOf { g.estimateMicros(it.durationMs) } }
     val toProcess = processed.size
     GtBottomSheet(onCancel, if (batch.items.size == 1) "파일 가져오기" else "파일 ${batch.items.size}개 가져오기") {
         batch.items.forEach { item ->
@@ -64,7 +66,7 @@ fun ImportConfirmSheet(
                 }
             }
             Text(
-                "총 ${Format.totalDuration(batch.totalMs)} · 예상 전사 비용 ${Money.format(cost)}",
+                "총 ${Format.totalDuration(batch.totalMs)} · 예상 전사 비용 ${settings.costLabel(cost)}",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(16.dp),
             )
@@ -72,7 +74,7 @@ fun ImportConfirmSheet(
         }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (toProcess > 0) {
-                GtButton("전사 시작 · 예상 ${Money.format(cost)}", onClick = { onStart(template) }, modifier = Modifier.fillMaxWidth())
+                GtButton("전사 시작 · 예상 ${settings.costLabel(cost)}", onClick = { onStart(template) }, modifier = Modifier.fillMaxWidth())
                 GtButton("목록에만 추가", onClick = onListOnly, variant = ButtonVariant.Secondary, modifier = Modifier.fillMaxWidth())
             }
             GtButton(if (toProcess > 0) "취소" else "닫기", onClick = onCancel, variant = ButtonVariant.Ghost, modifier = Modifier.fillMaxWidth())
@@ -98,11 +100,12 @@ fun IndexImportConfirmSheet(
     onListOnly: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val settings by androidx.compose.ui.platform.LocalContext.current.graph.settings.settings.collectAsState(initial = io.github.stopthinkingman.kirok.data.prefs.AppSettings())
     var template by remember { mutableStateOf(RecordingType.AUTO) }
     GtBottomSheet(onCancel, "전사 확인") {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("새 녹음 ${confirm.newCount}개 · 총 ${Format.totalDuration(confirm.totalMs)}", style = MaterialTheme.typography.titleMedium)
-            Text("예상 전사 비용 ${Money.format(confirm.costMicros)} · 이번 달 남은 예산 ${Money.format(maxOf(confirm.remainingMicros, 0))}")
+            Text("예상 전사 비용 ${settings.costLabel(confirm.costMicros)} · 이번 달 남은 예산 ${Money.format(maxOf(confirm.remainingMicros, 0))}")
             if (confirm.liveDuplicates > 0) Text("이미 있는 녹음 ${confirm.liveDuplicates}개는 제외합니다", style = MaterialTheme.typography.bodySmall)
             if (wifiWaiting) Text("Wi‑Fi에 연결되면 전사를 시작합니다", style = MaterialTheme.typography.bodySmall)
         }

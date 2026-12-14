@@ -25,7 +25,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Stopthinkingman/kirok/bridge/internal/config"
 	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
 	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
 )
@@ -561,10 +560,6 @@ func (e *Executor) execute(ctx context.Context, start time.Time, req Request, or
 	for _, name := range order {
 		if len(attempts) >= MaxAttempts || ctx.Err() != nil {
 			break
-		}
-		// Codex uses --output-last-message. Filter before counting attempts.
-		if name != config.ProviderAgy && name != config.ProviderClaude {
-			continue
 		}
 		p := e.factory(name)
 		if p == nil {

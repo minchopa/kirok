@@ -191,7 +191,8 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                 GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it })
             }
             val wifiWaiting by vm.wifiWaiting.collectAsState()
-            StatusStrip(d, onRetry = vm::retry, onProcess = vm::process, wifiWaiting = wifiWaiting)
+            d.transcript?.let { Text("전사 엔진 · " + (it.engine ?: "gemini-transcribe-1"), style = MaterialTheme.typography.bodySmall) }
+            StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, wifiWaiting = wifiWaiting)
             if (d.transcript != null && !settings.bridgeConfigured)
                 TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
             when (tab) {
@@ -275,7 +276,7 @@ private fun TagSheet(vm: DetailViewModel, tags: List<String>, close: () -> Unit)
 }
 
 @Composable
-private fun StatusStrip(d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, wifiWaiting: Boolean = false) {
+private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, wifiWaiting: Boolean = false) {
     val r = d.rec
     if (r.state == RecordingState.DONE) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -288,7 +289,7 @@ private fun StatusStrip(d: DetailData, onRetry: () -> Unit, onProcess: () -> Uni
             RecordingState.NEEDS_ACTION, RecordingState.RETRYING, RecordingState.SUMMARY_PENDING ->
                 TextButton(onClick = onRetry) { Text(if (r.state == RecordingState.SUMMARY_PENDING) "지금 요약" else "다시 시도") }
             RecordingState.SKIPPED, RecordingState.DETECTED -> TextButton(onClick = onProcess) {
-                Text("처리하기 (예상 ${Money.format(BudgetGuard().estimateMicros(r.durationMs))})")
+                Text("처리하기 (예상 ${settings.costLabel(settings.sttBudget.estimateMicros(r.durationMs))})")
             }
             else -> Unit
         }

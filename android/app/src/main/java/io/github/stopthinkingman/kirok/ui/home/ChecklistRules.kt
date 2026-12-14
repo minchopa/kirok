@@ -23,8 +23,8 @@ data class ChecklistFacts(
 data class ChecklistRow(val item: ChecklistItem, val done: Boolean)
 
 object ChecklistRules {
-    /** Items that can only be confirmed by the user (no API tells us). */
-    val MANUAL = setOf(ChecklistItem.CALL_RECORDING, ChecklistItem.BATTERY, ChecklistItem.FIRST_RECORDING)
+    /** Items that allow explicit acknowledgement. */
+    val MANUAL = setOf(ChecklistItem.BRIDGE, ChecklistItem.CALL_RECORDING, ChecklistItem.BATTERY, ChecklistItem.FIRST_RECORDING)
 
     fun rows(facts: ChecklistFacts, acked: Set<String>): List<ChecklistRow> = ChecklistItem.entries.map { item ->
         val auto = when (item) {
@@ -34,7 +34,6 @@ object ChecklistRules {
             ChecklistItem.BRIDGE -> facts.bridgeConfigured
             ChecklistItem.FIRST_RECORDING -> facts.hasTranscribedRecording
         }
-        // A permission or a bridge that was removed again is not "done" just because it once was.
         ChecklistRow(item, auto || (item in MANUAL && item.wire in acked))
     }
 

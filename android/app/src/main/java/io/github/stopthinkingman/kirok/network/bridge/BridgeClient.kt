@@ -296,7 +296,8 @@ class BridgeClient(
                 ask = flag("ask"), mindmap = flag("mindmap"), templates = templates,
                 customTemplate = flag("custom_template"), notes = flag("notes"), glossary = flag("glossary"),
                 evidence = flag("evidence"), summaryLanguage = flag("summary_language"), askMulti = flag("ask_multi"),
-                polish = flag("polish"),
+                polish = flag("polish"), transcribe = flag("transcribe"),
+                transcribeEngine = ((o["transcribe_engine"] ?: o["transcribe_model"]) as? JsonPrimitive)?.contentOrNull,
             )
         }
     }

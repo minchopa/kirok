@@ -1,0 +1,203 @@
+// Package sinks delivers completed summaries independently of the job queue.
+package sinks
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
+)
+
+type Options struct {
+	Enabled           bool  `yaml:"enabled"`
+	IncludeCall       bool  `yaml:"include_call"`
+	IncludeTranscript *bool `yaml:"include_transcript,omitempty"`
+}
+
+type Config struct {
+	Markdown struct {
+		Options `yaml:",inline"`
+		Dir     string `yaml:"dir"`
+	} `yaml:"markdown"`
+	Hindsight struct {
+		Options `yaml:",inline"`
+		URL     string `yaml:"url"`
+		Bank    string `yaml:"bank"`
+	} `yaml:"hindsight"`
+	Notion struct {
+		Options      `yaml:",inline"`
+		DataSourceID string `yaml:"data_source_id"`
+	} `yaml:"notion"`
+}
+
+type Record struct {
+	ID, Variant, Provider, Transcript string
+	Meta                              summary.Meta
+	Result                            json.RawMessage
+}
+
+func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func NewRecord(id, key, template, transcript string, meta summary.Meta, custom *summary.CustomTemplate) Record {
+	if id == "" {
+		id, _, _ = strings.Cut(key, ":")
+	}
+	if id == "" {
+		id = hash(transcript)
+	}
+	if strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+		id = hash(id)
+	}
+	if template == "custom" && custom != nil {
+		template = "custom-" + hash(strings.TrimSpace(custom.Name))[:6]
+	}
+	return Record{ID: id[:min(len(id), 16)], Variant: template, Meta: meta, Transcript: transcript}
+}
+
+func (r Record) key() string { return "kirok:" + r.ID + ":" + r.Variant }
+
+type Sink interface {
+	Name() string
+	Deliver(context.Context, Record) error
+}
+
+type worker struct {
+	Sink
+	calls, transcript bool
+	queue             chan Record
+}
+
+type Dispatcher struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	workers []*worker
+	closed  bool
+	wg      sync.WaitGroup
+}
+
+func New(c Config) *Dispatcher {
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Dispatcher{ctx: ctx, cancel: cancel}
+	d.add(markdown{c.Markdown.Dir}, c.Markdown.Options, true)
+	d.add(hindsight{c.Hindsight.URL, c.Hindsight.Bank}, c.Hindsight.Options, false)
+	d.add(notion{"https://api.notion.com/v1", c.Notion.DataSourceID}, c.Notion.Options, false)
+	return d
+}
+
+func (d *Dispatcher) add(s Sink, o Options, transcript bool) {
+	if !o.Enabled {
+		return
+	}
+	if o.IncludeTranscript != nil {
+		transcript = *o.IncludeTranscript
+	}
+	w := &worker{s, o.IncludeCall, transcript, make(chan Record, 32)}
+	d.workers = append(d.workers, w)
+	d.wg.Go(func() {
+		for r := range w.queue {
+			if d.ctx.Err() != nil {
+				return
+			}
+			w.send(d.ctx, r)
+		}
+	})
+}
+
+func (d *Dispatcher) Names() []string {
+	names := []string{}
+	for _, w := range d.workers {
+		names = append(names, w.Name())
+	}
+	return names
+}
+
+func (d *Dispatcher) Dispatch(r Record) int {
+	var header struct{ Type string }
+	if json.Unmarshal(r.Result, &header) != nil {
+		return 0
+	}
+	call := strings.EqualFold(strings.TrimSpace(r.Meta.FolderType), "call") || header.Type == "call" || r.Variant == "call"
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return 0
+	}
+	n := 0
+	for _, w := range d.workers {
+		if call && !w.calls {
+			continue
+		}
+		item := r
+		if !w.transcript {
+			item.Transcript = ""
+		}
+		select {
+		case w.queue <- item:
+		default:
+			select {
+			case <-w.queue:
+				log.Printf("sink %s queue full, dropped oldest", w.Name())
+			default:
+			}
+			w.queue <- item
+		}
+		n++
+	}
+	return n
+}
+
+func (d *Dispatcher) Close() {
+	d.mu.Lock()
+	if !d.closed {
+		d.closed = true
+		for _, w := range d.workers {
+			close(w.queue)
+		}
+	}
+	d.mu.Unlock()
+	done := make(chan struct{})
+	go func() { d.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	d.cancel()
+}
+
+func (w *worker) send(parent context.Context, r Record) {
+	defer func() {
+		if recover() != nil {
+			log.Printf("sink %s failed", w.Name())
+		}
+	}()
+	var delay time.Duration
+	for i := 0; i < 4; i++ {
+		select {
+		case <-parent.Done():
+			return
+		case <-time.After(delay):
+		}
+		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+		err := w.Deliver(ctx, r)
+		cancel()
+		if err == nil {
+			return
+		}
+		delay = time.Second << (2 * i)
+		code := "delivery_error"
+		if e, ok := err.(httpError); ok {
+			code = fmt.Sprintf("http_%d", e.status)
+			delay = max(delay, e.retry)
+			if e.status < 500 && e.status != 429 && e.status != 408 {
+				i = 4
+			}
+		}
+		log.Printf("sink %s failed: %s", w.Name(), code)
+	}
+}

@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.data.prefs
 
+import io.github.stopthinkingman.kirok.network.stt.*
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -10,6 +12,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -23,8 +27,14 @@ import kotlinx.serialization.json.Json
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
-class SettingsRepository(context: Context, private val cipher: SecretCipher) {
-    private val store = context.applicationContext.settingsStore
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>,
+    private val cipher: SecretCipher,
+    private val holdPending: suspend () -> Unit,
+) {
+    constructor(context: Context, cipher: SecretCipher, holdPending: suspend () -> Unit) :
+        this(context.applicationContext.settingsStore, cipher, holdPending)
+
     private val listSer = ListSerializer(String.serializer())
     private val mapSer = MapSerializer(String.serializer(), Long.serializer())
     private val lenient = Json { ignoreUnknownKeys = true }
@@ -46,6 +56,12 @@ class SettingsRepository(context: Context, private val cipher: SecretCipher) {
         val VOCAB = stringPreferencesKey("vocab")
         val LAST_PERIODIC = longPreferencesKey("last_periodic")
         val LAST_SCAN = longPreferencesKey("last_scan")
+        val ENGINE = stringPreferencesKey("stt_engine")
+        val PROVIDER = stringPreferencesKey("stt_mai_provider")
+        val ROUTER = stringPreferencesKey("enc_openrouter_key")
+        val AZURE = stringPreferencesKey("enc_azure_speech_key")
+        val ENDPOINT = stringPreferencesKey("stt_azure_endpoint")
+        val TARGETS = stringSetPreferencesKey("stt_consented_engines")
         val GEMINI_KEY = stringPreferencesKey("enc_gemini_key")
         val BRIDGE_URL = stringPreferencesKey("enc_bridge_url")
         val BRIDGE_TOKEN = stringPreferencesKey("enc_bridge_token")
@@ -97,6 +113,12 @@ class SettingsRepository(context: Context, private val cipher: SecretCipher) {
             vocabulary = list(K.VOCAB, d.vocabulary),
             lastPeriodicRunMs = this[K.LAST_PERIODIC] ?: 0,
             lastScanMs = this[K.LAST_SCAN] ?: 0,
+            sttEngine = SttEngineId.entries.find { it.key == this[K.ENGINE] } ?: SttEngineId.GEMINI,
+            maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
+            openRouterKey = secret(K.ROUTER),
+            azureSpeechKey = secret(K.AZURE),
+            azureEndpoint = this[K.ENDPOINT].orEmpty(),
+            consentedEngines = this[K.TARGETS] ?: if (this[K.CONSENT] == true) setOf("gemini") else emptySet(),
             geminiApiKey = secret(K.GEMINI_KEY),
             bridgeUrl = secret(K.BRIDGE_URL),
             bridgeToken = secret(K.BRIDGE_TOKEN),
@@ -151,6 +173,7 @@ class SettingsRepository(context: Context, private val cipher: SecretCipher) {
     suspend fun setConsent(given: Boolean, nowMs: Long = System.currentTimeMillis()) =
         store.edit {
             it[K.CONSENT] = given
+            it[K.TARGETS] = if (given) setOf("gemini") else emptySet()
             it[K.CONSENT_AT] = if (given) nowMs else 0
             if (!given) it[K.ONBOARDING] = false
         }
@@ -202,6 +225,34 @@ class SettingsRepository(context: Context, private val cipher: SecretCipher) {
     }
     suspend fun markPeriodicRun(nowMs: Long = System.currentTimeMillis()) = store.edit { it[K.LAST_PERIODIC] = nowMs }
     suspend fun markScan(nowMs: Long = System.currentTimeMillis()) = store.edit { it[K.LAST_SCAN] = nowMs }
+
+    // A rejected submission may become retryable while its destination is changing.
+    private val destinationLock = Mutex()
+
+    internal suspend fun <T> withTranscriptionTarget(block: suspend (AppSettings) -> T): T =
+        destinationLock.withLock { block(current()) }
+
+    suspend fun selectEngine(id: SttEngineId) = withTranscriptionTarget { current ->
+        // Commit the Room hold first. A failed settings write can only leave rows paused.
+        if (current.sttEngine != id) holdPending()
+        store.edit {
+            it[K.TARGETS] = it.toSettings().consentedEngines + id.key
+            it[K.ENGINE] = id.key
+        }
+    }
+
+    suspend fun setMaiProvider(provider: MaiProvider) = withTranscriptionTarget { current ->
+        if (current.maiProvider != provider) holdPending()
+        store.edit { it[K.PROVIDER] = provider.name.lowercase() }
+    }
+
+    suspend fun setMaiKey(provider: MaiProvider, key: String, endpoint: String) = store.edit {
+        if (provider == MaiProvider.AZURE) {
+            require(key.isBlank() || validAzureEndpoint(endpoint))
+            it[K.ENDPOINT] = endpoint.trimEnd('/')
+            putSecret(it, K.AZURE, key)
+        } else putSecret(it, K.ROUTER, key)
+    }
 
     suspend fun setGeminiApiKey(key: String) = store.edit { putSecret(it, K.GEMINI_KEY, key) }
     suspend fun setBridge(url: String, token: String) = store.edit {

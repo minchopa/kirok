@@ -80,3 +80,22 @@ func TestAskTimeout(t *testing.T) {
 		t.Errorf("missing ask_timeout_sec should default to 45, got %d", cfg.AskTimeoutSec)
 	}
 }
+
+func TestSinksRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := Default()
+	cfg.Sinks.Markdown.Enabled = true
+	cfg.Sinks.Markdown.Dir = "~/Notes"
+	cfg.Sinks.Markdown.IncludeTranscript = new(bool)
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := loaded.Sinks.Markdown
+	if !md.Enabled || md.Dir != "~/Notes" || md.IncludeTranscript == nil || *md.IncludeTranscript || md.IncludeCall || loaded.Sinks.Notion.Enabled || loaded.Sinks.Hindsight.Enabled {
+		t.Fatal("sink settings lost")
+	}
+}

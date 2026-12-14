@@ -65,6 +65,13 @@ object TranscribeQueue {
     fun orphanedRemoteFiles(rows: List<RecordingEntity>): List<RecordingEntity> =
         rows.filter { it.remoteFileName != null && !isRunnable(it) }
 
+    const val ENGINE_CHANGED = "전사 엔진이 변경되어 확인이 필요합니다"
+
+    fun holdForEngineChange(row: RecordingEntity, now: Long): RecordingEntity =
+        if (!isRunnable(row) || row.interactionId != null || submissionUnknown(row)) row
+        else row.copy(state = RecordingState.NEEDS_ACTION, autoEligible = false,
+            stateReason = ENGINE_CHANGED, updatedAtMs = now)
+
     const val LOST_RESPONSE = "전사 요청 전송 중 연결이 끊어졌습니다. 중복 과금 방지를 위해 확인 후 다시 시도해 주세요"
 
     fun submissionUnknown(r: RecordingEntity) =

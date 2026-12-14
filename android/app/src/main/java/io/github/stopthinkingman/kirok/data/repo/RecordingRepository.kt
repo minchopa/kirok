@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.data.repo
 
 import androidx.room.withTransaction
+import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
 import io.github.stopthinkingman.kirok.data.budget.BudgetLedger
 import io.github.stopthinkingman.kirok.data.budget.LedgerStore
@@ -50,14 +51,27 @@ class RecordingRepository(private val db: AppDatabase) {
         id: Long,
         to: RecordingState,
         reason: String? = null,
+        workerDeferral: Boolean = false,
         mutate: (RecordingEntity) -> RecordingEntity = { it },
     ): RecordingEntity? = db.withTransaction {
         val cur = dao.get(id) ?: return@withTransaction null
         // Deleted (tombstone): workers stop at their next step instead of resurrecting it.
         if (cur.deletedAtMs != null) return@withTransaction null
+        // Only a manual request may requeue a held item. A stale worker cannot
+        // restore it via Wi-Fi deferral or start a submission after the hold.
+        if (cur.state == RecordingState.NEEDS_ACTION && cur.interactionId == null &&
+            (to == RecordingState.TRANSCRIBING || workerDeferral)) return@withTransaction null
         if (cur.state != to && !RecordingStateMachine.canTransition(cur.state, to)) return@withTransaction null
         mutate(cur).copy(state = to, stateReason = reason, updatedAtMs = System.currentTimeMillis())
             .also { dao.update(it) }
+    }
+
+    suspend fun holdPendingTranscriptions() = db.withTransaction {
+        val now = System.currentTimeMillis()
+        for (row in dao.pendingTranscriptions()) {
+            dao.update(TranscribeQueue.holdForEngineChange(row, now))
+            ledger.release(row.id)
+        }
     }
 
     // ---- Delete (tombstone), see RecordingDeleter
@@ -142,14 +156,27 @@ class RecordingRepository(private val db: AppDatabase) {
         override suspend fun byInteraction(interactionId: String) = d.byInteraction(interactionId)
         override suspend fun insert(entry: CostLedgerEntity) = d.insert(entry)
         override suspend fun attachInteraction(entryId: Long, interactionId: String) = d.attachInteraction(entryId, interactionId)
+        override suspend fun updateCost(entryId: Long, costMicros: Long) = d.updateCost(entryId, costMicros)
         override suspend fun delete(entryId: Long) = d.delete(entryId)
     })
 
     /** Atomic budget check + reservation (see [BudgetLedger.reserve]). */
-    suspend fun claimUpload(id: Long, monthlyBudgetMicros: Long) =
-        recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis())
+    suspend fun claimUpload(id: Long, monthlyBudgetMicros: Long, microsPerMinute: Long = io.github.stopthinkingman.kirok.data.budget.BudgetGuard.DEFAULT_MICROS_PER_MINUTE) =
+        recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis(), microsPerMinute)
 
     /** Terminal failure before an interaction existed: give the reservation back. */
+    suspend fun clearSubmission(id: Long, refund: Boolean) = db.withTransaction {
+        val ref = get(id)?.interactionId ?: return@withTransaction
+        if (refund) ledger.refund(ref)
+        update(id) { it.copy(interactionId = null, costMicros = if (refund) 0 else it.costMicros) }
+    }
+
+    suspend fun adjustCharge(id: Long, cost: Long) = db.withTransaction {
+        val ref = get(id)?.interactionId ?: return@withTransaction
+        ledger.adjust(ref, cost)
+        update(id) { it.copy(costMicros = cost) }
+    }
+
     suspend fun releaseBudget(recordingId: Long) = db.withTransaction { ledger.release(recordingId) }
 
     /**
@@ -164,9 +191,10 @@ class RecordingRepository(private val db: AppDatabase) {
         nowMs: Long = System.currentTimeMillis(),
     ): RecordingEntity? = db.withTransaction {
         val moved = transition(recordingId, RecordingState.TRANSCRIBING, null) {
-            it.copy(interactionId = interactionId, costMicros = costMicros)
+            it.copy(interactionId = interactionId, costMicros = costMicros,
+                remoteFileName = if (interactionId.startsWith("br:")) interactionId else it.remoteFileName)
         }
-        ledger.confirm(recordingId, interactionId, audioMs, costMicros, nowMs)
+        if (moved != null) ledger.confirm(recordingId, interactionId, audioMs, costMicros, nowMs)
         moved
     }
 

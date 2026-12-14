@@ -10,6 +10,15 @@ import org.junit.Test
 import java.time.LocalDateTime
 
 class RecorderFilenameParserTest {
+    @Test fun callFolderOverridesVoiceSequence() {
+        for (path in listOf("Call/", "Recordings/Call/", "통화 녹음/", "Call Recordings/archive/")) {
+            for (name in listOf("음성 001.m4a", "Voice 001.m4a")) {
+                val parsed = RecorderFilenameParser.parse(name, path)
+                assertEquals(RecordingSource.CALL, parsed.source)
+                assertNull(parsed.index)
+            }
+        }
+    }
     @Test
     fun koreanCallRecording() {
         val p = RecorderFilenameParser.parse("통화 녹음 홍길동_241213_153012.m4a")

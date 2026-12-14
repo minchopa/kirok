@@ -20,13 +20,13 @@ interface TombstoneStore {
 }
 
 internal suspend fun TombstoneStore.claimUpload(
-    id: Long, ledger: BudgetLedger, limit: Long, now: Long,
+    id: Long, ledger: BudgetLedger, limit: Long, now: Long, microsPerMinute: Long = io.github.stopthinkingman.kirok.data.budget.BudgetGuard.DEFAULT_MICROS_PER_MINUTE,
 ): BudgetDecision? = tx {
     val row = getRaw(id) ?: return@tx null
     if (row.deletedAtMs != null || row.interactionId != null || row.transcriptText != null ||
         row.state !in setOf(RecordingState.QUEUED, RecordingState.RETRYING, RecordingState.UPLOADING)
     ) return@tx null
-    val decision = ledger.reserve(id, row.durationMs, limit, now)
+    val decision = ledger.reserve(id, row.durationMs, limit, now, microsPerMinute)
     if (decision is BudgetDecision.Allowed) {
         put(row.copy(state = RecordingState.UPLOADING, stateReason = null, updatedAtMs = now))
     }

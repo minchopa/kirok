@@ -124,7 +124,7 @@ class IndexViewModel(app: Application) : AndroidViewModel(app) {
     fun confirm(): IndexImport.Confirm? {
         val st = staged.value ?: return null
         val s = settings.value ?: return null
-        return IndexImport.confirm(st.batch, revive.value, spent.value, s.monthlyBudgetMicros, s.geminiConfigured, bulkAck.value)
+        return IndexImport.confirm(st.batch, revive.value, spent.value, s.monthlyBudgetMicros, s.transcribeNotReadyReason == null, bulkAck.value, s.sttBudget, s.transcribeNotReadyReason)
     }
 
     fun start(template: RecordingType) = viewModelScope.launch {

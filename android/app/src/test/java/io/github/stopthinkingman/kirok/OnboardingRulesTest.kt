@@ -28,14 +28,14 @@ class OnboardingRulesTest {
         assertFalse("call recording can only be acknowledged", rows[ChecklistItem.CALL_RECORDING]!!)
     }
 
-    @Test fun `manual ack completes manual items but never permission or bridge`() {
+    @Test fun `manual ack allows skipping bridge but never grants permission`() {
         val acked = ChecklistItem.entries.map { it.wire }.toSet()
         val rows = ChecklistRules.rows(none, acked).associate { it.item to it.done }
         assertTrue(rows[ChecklistItem.CALL_RECORDING]!!)
         assertTrue(rows[ChecklistItem.BATTERY]!!)
         assertTrue(rows[ChecklistItem.FIRST_RECORDING]!!)
         assertFalse(rows[ChecklistItem.AUDIO_PERMISSION]!!)
-        assertFalse(rows[ChecklistItem.BRIDGE]!!)
+        assertTrue(rows[ChecklistItem.BRIDGE]!!)
     }
 
     @Test fun `card hides when hidden or all done`() {

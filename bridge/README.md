@@ -1,12 +1,12 @@
 # Kirok bridge
 
-안드로이드 앱이 보낸 **전사문 텍스트**를 이 PC에 로그인된 **구독 AI CLI**(`agy`, `claude`, `codex`)로 요약해 JSON으로 돌려주는 Go 단일 바이너리입니다. 전사·저장은 폰이 하고, 브리지는 요약과 AI 질문만 담당합니다.
+안드로이드 앱이 보낸 **전사문 텍스트**를 이 PC에 로그인된 **구독 AI CLI**(`agy`, `claude`, `codex`)로 요약해 JSON으로 돌려주는 Go 단일 바이너리입니다. 기본적으로 폰에서 전사하며, 설정에서 PC 로컬 전사를 켤 수 있습니다.
 
 - 순차 폴백: 기본 `agy → claude → codex` (요청·설정으로 변경)
 - 과금 방지: 모든 CLI 자식 프로세스에서 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`(및 `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`, Vertex/Bedrock 스위치 등)를 제거 → 구독 로그인으로만 실행
 - 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP) 없이 실행
 - 격리: 실행마다 빈 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs)를 작업 디렉터리로 쓰고 종료 후 삭제, 기본 제한 시간 180초. Linux와 macOS는 프로세스 그룹 전체를 종료합니다. Windows는 직접 실행한 프로세스만 종료하므로 하위 프로세스가 남을 수 있습니다.
-- 영구 보관 없음: 전사문·요약은 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
+- 자동 저장을 끈 기본 설정에서는 전사문·요약을 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약·Ask 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
 - 프롬프트 인젝션 방어: 전사문·메타를 `<transcript>`/`<meta>` 데이터 블록에 넣고 `<`,`>`를 전각 문자로 치환해 태그 탈출을 막으며, 블록 안의 지시를 따르지 말라고 앞뒤로 명시
 
 ## 설치
@@ -46,14 +46,14 @@ $env:Path = "$bin;$env:Path"
 
 ## 소스 빌드 (Go 1.27, Bash)
 
-`bridge/`에서 `./scripts/build-release.sh 0.3.0`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
+`bridge/`에서 `./scripts/build-release.sh 0.4.1`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
 
 ```sh
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.3.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.3.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.4.1 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.4.1" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -247,7 +247,7 @@ providers:
 - `history`가 6개를 넘으면 오래된 것부터 버리고, 각 `text`는 2000자로 자릅니다.
 - 답변 검증: `answer`가 비어 있으면 `invalid_output`(폴백 대상)입니다. `citations`는 최대 4개, `quote`는 200자, `follow_ups`는 최대 3개로 자릅니다. `citations[].t`는 앱이 다시 검증해야 합니다.
 - 프롬프트 인젝션 방어: 지시문이 먼저 나오고, 질문을 포함한 신뢰할 수 없는 내용은 모두 `<meta>`, `<summary>`, `<history>`, `<transcript>`, `<question>` 데이터 블록 안에 넣으며 `<`,`>`를 전각 문자로 바꿉니다. 도구 사용은 금지하고 JSON만 출력하게 합니다.
-- Ask는 답변 파일을 만드는 codex를 후보에서 제외합니다. 남은 후보가 없으면 `502 provider_unavailable`을 반환합니다. 브리지는 질문·답변·전사문을 파일이나 로그에 기록하지 않습니다. claude는 `--no-session-persistence`로 실행합니다. agy 자체는 대화를 저장하므로 성공·오류·취소 시 수신한 대화 ID를 비동기로 삭제합니다(시도당 10초, 실패 시 1회 재시도). ID를 받지 못하거나 삭제가 실패하면 대화가 남을 수 있습니다. 클라이언트가 연결을 끊으면 CLI를 중단합니다.
+- Ask는 agy, claude, codex 중 하나를 선택하고 실패하면 다음 후보까지 한 번 더 시도합니다. 브리지는 질문·답변·전사문을 로그에 기록하지 않습니다. codex는 실행별 임시 디렉터리에 스키마와 답변을 쓰고 실행 종료 시 디렉터리를 삭제합니다. claude는 `--no-session-persistence`로 실행합니다. agy 자체는 대화를 저장하므로 성공·오류·취소 시 수신한 대화 ID를 비동기로 삭제합니다(시도당 10초, 실패 시 1회 재시도). ID를 받지 못하거나 삭제가 실패하면 대화가 남을 수 있습니다. 클라이언트가 연결을 끊으면 CLI를 중단합니다.
 
 ### v0.3 추가 (`V3_PLAUD_PLAN.md` §8 — 필드 추가만, 새 필드가 없으면 v0.2와 바이트 동일)
 
@@ -277,3 +277,125 @@ providers:
 - `codex`의 스키마·결과 파일은 실행마다 만드는 임시 디렉터리(tmpfs)에 있고 실행 직후 삭제됩니다. 스키마는 OpenAI strict 규칙(`additionalProperties:false`, 모든 속성 required, 선택 섹션은 `anyOf [obj, null]`)을 따릅니다.
 - `codex`는 `--ignore-user-config`로 사용자 `config.toml`(훅·MCP·모델 설정)을 읽지 않습니다. 인증은 `CODEX_HOME`에서 그대로 읽습니다. 모델은 브리지 설정의 `providers.codex.model`로 지정합니다.
 - systemd 유닛의 PATH에 `%h/.local/bin`이 들어 있습니다(`codex`는 `#!/usr/bin/env node`). 브리지도 CLI 실행 파일의 디렉터리를 자식 PATH에 덧붙입니다.
+
+## 자동 저장 (v0.4.0)
+
+PC의 `~/.config/kirok-bridge/config.yaml`에서 사용하는 목적지만 `enabled: true`로 바꾸고 브리지를 다시 시작합니다. 설정이 없으면 모두 꺼집니다. 각 싱크의 `include_call` 기본값은 false입니다. 폴더나 결과가 통화인 녹음은 명시적으로 허용한 목적지에만 저장합니다.
+
+```yaml
+sinks:
+  markdown:
+    enabled: false
+    dir: "~/Notes/Kirok"
+    include_call: false
+    include_transcript: true
+  hindsight:
+    enabled: false
+    url: "http://127.0.0.1:8888"
+    bank: shared
+    include_call: false
+    include_transcript: false
+  notion:
+    enabled: false
+    data_source_id: "YOUR_DATA_SOURCE_ID"
+    include_call: false
+    include_transcript: false
+```
+
+- **Markdown / Obsidian** — 절대 경로나 `~/`로 시작하는 개인 폴더를 지정합니다. 서비스에서 쓸 수 있는 홈 디렉터리 아래를 권장합니다. YAML 메타데이터, 요약, 결정·할 일, 제공된 마인드맵과 선택한 전사문을 저장합니다. 같은 녹음·템플릿의 파일명은 유지하며 본문 편집이 감지되면 별도 파일을 만듭니다.
+- **Google Drive** — 데스크톱 앱의 동기화 폴더를 `dir`로 지정합니다. Windows에서는 YAML에 작은따옴표로 감싼 절대 경로를 쓰세요. Linux에서는 `rclone config`로 Drive 원격 저장소를 `drive`로 등록한 뒤 `rclone copy "$HOME/Notes/Kirok" drive:Kirok`을 실행합니다. 필요하면 사용자 타이머로 주기적으로 실행하세요. 로컬에서 지운 파일도 원격에 남습니다.
+- **Hindsight** — 루프백 주소만 지원합니다. 같은 문서 ID는 교체합니다. 서버가 추출에 외부 AI를 사용하면 내용이 그 서비스로도 전송됩니다.
+- **Notion** — 내부 통합에 대상 데이터 소스 읽기·삽입·수정 권한을 주고 제목 열과 `Kirok ID` 텍스트 열을 준비합니다. 데이터 소스 ID를 위에 입력하고 환경변수 `KIROK_NOTION_TOKEN`에 통합 토큰을 설정합니다. 제공된 systemd 사용자 유닛은 권한 0600의 `~/.config/kirok-bridge/env` 파일에서 `KIROK_NOTION_TOKEN=값`을 읽습니다. [Notion 페이지 API](https://developers.notion.com/reference/post-page)를 사용해 새 페이지를 작성한 뒤 같은 ID의 이전 페이지를 휴지통으로 보냅니다. 기존 페이지에 직접 추가한 메모도 함께 이동합니다.
+
+앱에서 녹음을 삭제해도 사본은 남습니다. 각 저장소에서 직접 삭제하세요. 통화 등 민감한 자료를 외부 서비스로 보내기 전에 참여자의 동의 여부를 확인하세요.
+
+### API
+
+인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환합니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
+
+수동 재전달은 같은 Bearer 인증으로 `POST /v1/sinks/deliver`에 아래 형식의 JSON을 보냅니다. 원래의 템플릿, 녹음 식별자, 메타데이터와 완료된 `result`를 사용하세요. 사용자 템플릿은 `custom_template.name`도 필요합니다. 식별자는 `recording_id`, `idempotency_key`의 첫 콜론 앞 부분, 전사문 해시 순으로 선택하며 앞 16자를 사용합니다.
+
+```json
+{
+  "recording_id": "a1b2c3d4e5f60718",
+  "template": "auto",
+  "meta": {"folder_type": "memo"},
+  "transcript": "금요일에 초안을 보냅니다.",
+  "result": {
+    "title": "초안 일정", "type": "memo", "summary": "금요일 초안 발송",
+    "keywords": ["초안"], "memo_details": {"next_actions": ["초안 보내기"]}
+  }
+}
+```
+
+HTTP 202의 `queued`는 큐에 추가된 목적지 수입니다. 최종 저장 성공 여부와는 다릅니다. 각 목적지의 메모리 큐는 최대 32건이며 가득 차면 가장 오래된 대기 항목을 버립니다. 일시적 오류는 최대 세 번 재시도합니다. 프로세스 종료나 재시도 소진으로 누락된 요약은 수동으로 재전달하세요.
+
+## PC 로컬 전사 (v0.4.1, 기본 OFF)
+
+### Cohere Transcribe 2.0 Nano 실행
+
+NVIDIA GPU와 GPU 지원 Docker가 있는 PC에서 [vLLM 모델 카드](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano-vllm)의 서버를 루프백에만 공개합니다. `--trust-remote-code`는 모델 저장소의 코드를 실행하므로 출처를 확인하세요.
+
+```sh
+docker run --rm --gpus all --ipc host -p 127.0.0.1:8000:8000 \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  -e VLLM_USE_V2_MODEL_RUNNER=1 -e VLLM_MAX_AUDIO_DECODE_DURATION_S=4000 \
+  -e VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=200 -e VLLM_MAX_AUDIO_DECODE_BYTES=536870912 \
+  vllm/vllm-openai:cohere-asr-v2 CohereLabs/cohere-transcribe-2.0-nano-vllm \
+  --served-model-name cohere --trust-remote-code
+```
+
+[Transformers 모델](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)을 직접 실행할 수도 있습니다. Python 3.11 이상 가상 환경에서 아래 예시를 `runner.py`로 저장합니다. 짧은 WAV 파일로 연결을 확인하는 예시로 단어 정렬은 생략합니다.
+
+```python
+import tempfile
+from fastapi import FastAPI, UploadFile, Form
+from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq
+
+app = FastAPI()
+name = "CohereLabs/cohere-transcribe-2.0-nano"
+processor = AutoProcessor.from_pretrained(name)
+model = AutoModelForSpeechSeq2Seq.from_pretrained(name, device_map="auto")
+
+@app.post("/v1/audio/transcriptions")
+def transcribe(file: UploadFile, language: str = Form("ko")):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = tmp + "/audio.wav"
+        with open(path, "wb") as audio:
+            audio.write(file.file.read())
+        inputs = processor.apply_transcription_request(path, language=language)
+        inputs = inputs.to(model.device, dtype=model.dtype)
+        tokens = model.generate(**inputs)
+        text = processor.decode(tokens, skip_special_tokens=True,
+                                audio_chunk_index=inputs["audio_chunk_index"])[0]
+        return dict(text=text, language=language, words=[])
+```
+
+```sh
+python -m pip install 'transformers[torch,audio]>=5.27.0' accelerate fastapi python-multipart uvicorn
+python -m uvicorn runner:app --host 127.0.0.1 --port 8000
+```
+
+### 브리지 연결
+
+페어링 후 `~/.config/kirok-bridge/config.yaml`의 다음 섹션을 수정하고 `kirok-bridge serve`를 다시 실행합니다. vLLM에서는 위 별칭을 사용합니다. Transformers 예시에서는 `model`을 기본값인 `CohereLabs/cohere-transcribe-2.0-nano`로 설정합니다.
+
+```yaml
+transcribe:
+  enabled: true
+  url: http://127.0.0.1:8000/v1/audio/transcriptions
+  model: cohere
+  api_key: ""  # 러너가 인증을 요구할 때만 설정
+  max_body_mb: 50  # multipart 전체, 최대 200 MiB
+  timeout_sec: 600
+```
+
+`url`은 HTTP(S) 루프백 IP만 허용하며 리디렉션과 환경 프록시를 사용하지 않습니다. 페어링 토큰을 환경 변수 `KIROK_TOKEN`으로 지정해 테스트합니다.
+
+```sh
+curl -H "Authorization: Bearer $KIROK_TOKEN" http://127.0.0.1:8787/v1/health
+curl -H "Authorization: Bearer $KIROK_TOKEN" -F file=@speech.wav -F language=ko \
+  -F mode=meeting http://127.0.0.1:8787/v1/transcribe
+```
+
+`capabilities.transcribe`와 `transcribe_model`은 설정 상태를 표시하며 러너 가동 여부는 실제 전사로 확인합니다. `language`와 `mode`는 선택 사항이며 `mode`는 러너로 전달하지 않습니다. 큰 파일은 임시 디스크를 거쳐 전송되고 요청 종료 시 삭제됩니다. 응답은 `{"text":"안녕","words":[{"word":"안녕","start":0,"end":1.2}],"language":"ko","model":"cohere"}` 형식이며 시각 단위는 초입니다. 단어 정보가 없으면 전체 길이가 있을 때 한 구간으로 반환하고 길이도 없으면 빈 배열을 반환합니다. 비활성 시 503, 크기 초과 시 413, 러너 실패 시 502, 시간 초과 시 504를 반환합니다.

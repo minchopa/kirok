@@ -1,11 +1,18 @@
 # Kirok (키록) — Android 앱
 
-Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 자동 감지해 **사용자 본인의 Gemini API 키**로 폰에서 직접 전사하고,
-전사 텍스트만 사용자가 직접 연결한 **PC 브리지**(`../bridge`, `kirok-bridge`)로 보내 요약을 받는다. 개발자 서버는 없다.
+Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 설정에서 선택한 엔진으로 전사한다. 요약을 사용하면 전사문을 사용자가 연결한 PC 브리지로 보낸다. 개발자 서버는 없다.
+
+| 엔진 | 오디오 전송 대상 | 예상 비용 | 사용 조건 |
+|---|---|---|---|
+| Gemini Transcribe 1 (기본) | Google | 약 $0.19/시간 | Gemini 키, 화자 분리는 15분 이하 |
+| MAI-Transcribe 2.5 | OpenRouter 경유 Microsoft Azure 또는 Azure 직접 연결 | 약 $0.10/시간 | 제공자별 키, Azure는 Speech 엔드포인트 필요, 2시간 이하 |
+| Cohere Transcribe 2.0 Nano | 내 PC의 kirok-bridge | 무료 | 브리지 로컬 전사 활성화 필요, 화자 분리·용어집 미지원 |
+
+새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI가 응답을 잃으면 추정 과금을 유지하고 자동 재전송을 중단한다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 3` / `versionName 0.2.1`
+- 현재 버전: `versionCode 5` / `versionName 0.3.0`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -16,11 +23,12 @@ app/src/main/java/io/github/stopthinkingman/kirok/
   data/db        Room (DB 파일 kirok.db, 스키마는 app/schemas/ 에 내보냄)
   data/prefs     DataStore + Android Keystore(AES-256-GCM) 암호화 설정 저장
   data/budget    월간 예산 가드, 셀룰러 한도, Wi-Fi 전용
+  network/stt    엔진 선택, 오디오 변환, MAI·PC 브리지 전사 및 Gemini 어댑터
   network/gemini Files API 업로드 → 전사 폴링 → 원격 파일 삭제
   network/bridge kirok-bridge HTTP 클라이언트, 페어링 QR {"v":1,"type":"kirok-bridge",...}
   recorder/      앱 안 녹음 (Recordings/Kirok/ 에 저장)
   worker/        감지·전사·요약 WorkManager 작업
-  ui/            onboarding(동의 → 권한(건너뛰기 가능) → API 키 3단계 튜토리얼 → PC 연결(선택)),
+  ui/            onboarding(동의 → 권한(건너뛰기 가능) → 엔진 선택 → 키 또는 PC 연결),
                  home(+시작 체크리스트 카드), detail, settings(+도움말) …
 ```
 
@@ -69,7 +77,7 @@ adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
    "$JAVA_HOME/bin/jarsigner" -verify app/build/outputs/bundle/playRelease/app-play-release.aab
    ```
 
-GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v0.2.1` 형식으로 지정하고, 서명된 APK를 `kirok-0.2.1-github-release.apk`로 복사한 뒤 같은 디렉터리에서 `sha256sum kirok-0.2.1-github-release.apk > SHA256SUMS`를 실행해 두 파일을 함께 게시한다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
+GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v0.3.0` 형식으로 지정하고, 서명된 APK를 `kirok-0.3.0-github-release.apk`로 복사한 뒤 같은 디렉터리에서 `sha256sum kirok-0.3.0-github-release.apk > SHA256SUMS`를 실행해 두 파일을 함께 게시한다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
 
 ## Google Play 업로드
 
@@ -80,13 +88,13 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
    - 앱 이름 `Kirok` / 한국어 `키록`. 이름·아이콘·스크린숏에 Google·Samsung·Gemini 상표를 쓰지 않는다.
    - 설명에 비제휴 고지: "Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다."
    - 개인정보처리방침 URL: 저장소의 [`PRIVACY_POLICY.md`](../PRIVACY_POLICY.md) 공개 URL.
-5. **데이터 보안 양식**: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google Gemini API, 사용자 키)로, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제.
+5. **데이터 보안 양식**: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure 또는 내 PC)로, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제.
 6. **권한·정책 신고**
    - `FOREGROUND_SERVICE_DATA_SYNC`: 업로드·전사가 실제로 진행되는 동안만 사용.
    - `FOREGROUND_SERVICE_MICROPHONE` / `RECORD_AUDIO`: 사용자가 시작한 앱 안 녹음 중에만 사용.
    - `READ_MEDIA_AUDIO`: 기기 녹음 폴더의 새 녹음 감지. 거부해도 앱 진입·앱 안 녹음·공유 가져오기가 동작한다(온보딩 `나중에 허용`).
    - `MANAGE_EXTERNAL_STORAGE`, 배터리 최적화 예외 직접 요청 팝업은 쓰지 않는다(앱 정보 화면 안내만).
-7. **심사용 안내**: 전사에는 Gemini API 키가 필요하므로 앱 액세스 항목에 테스트용 키 입력 방법(또는 심사용 키)을 적는다. PC 브리지는 선택 기능이라고 명시한다.
+7. **심사용 안내**: 기본 Gemini 엔진을 사용하려면 앱 액세스 항목에 테스트용 키 입력 방법(또는 심사용 키)을 적는다. 로컬 전사와 요약에는 PC 브리지가 필요하다고 명시한다.
 
 ## 실기기 확인이 필요한 항목
 

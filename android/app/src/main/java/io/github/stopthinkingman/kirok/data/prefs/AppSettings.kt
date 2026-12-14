@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.data.prefs
 
+import io.github.stopthinkingman.kirok.network.stt.*
+
 import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.folders.FolderRules
@@ -75,8 +77,28 @@ data class AppSettings(
     /** Start-checklist items the user marked done by hand (wire ids of [io.github.stopthinkingman.kirok.ui.home.ChecklistItem]). */
     val checklistAcked: Set<String> = emptySet(),
     /** The home start-checklist card was hidden (설정 > 도움말 reopens it). */
+    val sttEngine: SttEngineId = SttEngineId.GEMINI,
+    val maiProvider: MaiProvider = MaiProvider.OPENROUTER,
+    val openRouterKey: String = "",
+    val azureSpeechKey: String = "",
+    val azureEndpoint: String = "",
+    val consentedEngines: Set<String> = if (consentGiven) setOf("gemini") else emptySet(),
     val checklistHidden: Boolean = false,
 ) {
+    val sttBudget get() = BudgetGuard(sttEngine.microsPerMinute)
+    fun costLabel(cost: Long) = if (sttEngine == SttEngineId.LOCAL_COHERE) "무료(내 PC)" else io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
+    val transcribeNotReadyReason get() = notReadyReason(sttEngine)
+    fun notReadyReason(id: SttEngineId): String? = when {
+        !consentGiven || id.key !in consentedEngines -> "데이터 전송 동의가 필요합니다"
+        id == SttEngineId.GEMINI && !geminiConfigured -> "설정에서 Gemini API 키를 입력해 주세요"
+        id == SttEngineId.MAI_2_5 && maiProvider == MaiProvider.AZURE ->
+            if (azureSpeechKey.isBlank() || !validAzureEndpoint(azureEndpoint)) "Azure Speech 키와 리소스 엔드포인트를 확인해 주세요" else null
+        id == SttEngineId.MAI_2_5 && openRouterKey.isBlank() -> "설정에서 OpenRouter API 키를 입력해 주세요"
+        id == SttEngineId.LOCAL_COHERE && !bridgeConfigured -> "PC 브리지를 연결해 주세요"
+        id == SttEngineId.LOCAL_COHERE && !bridgeCapabilities.transcribe -> LOCAL_DISABLED
+        else -> null
+    }
+
     fun sameBridge(other: AppSettings) = bridgeUrl == other.bridgeUrl && bridgeToken == other.bridgeToken
 
     val bridgeConfigured: Boolean get() = bridgeUrl.isNotBlank() && bridgeToken.isNotBlank()

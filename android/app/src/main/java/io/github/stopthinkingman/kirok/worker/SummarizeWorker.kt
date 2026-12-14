@@ -7,6 +7,7 @@ import io.github.stopthinkingman.kirok.data.budget.NetworkHold
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.SummaryEntity
+import io.github.stopthinkingman.kirok.data.model.RecorderFilenameParser
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingType
@@ -255,13 +256,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             fallbackOrder = s.providerPriority,
             template = choice.wire,
             transcript = transcript,
-            meta = SummaryMeta(
-                titleHint = rec.counterpart?.let { "${it}와(과)의 통화" } ?: rec.displayName,
-                folderType = if (rec.source == RecordingSource.CALL) "call" else "voice",
-                durationSec = rec.durationMs / 1000.0,
-                recordedAt = rec.recordedAtMs?.let { Instant.ofEpochMilli(it).toString() },
-                speakers = speakers,
-            ),
+            meta = rec.summaryMeta(speakers),
             includeMindmap = if (includeMindmap) true else null,
             customTemplate = choice.custom?.let(SummaryPlanner::customWire),
             language = language,
@@ -277,4 +272,16 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
     companion object {
         const val STALE_SUMMARIZING_MS = 15 * 60 * 1000L
     }
+}
+
+internal fun RecordingEntity.summaryMeta(speakerNames: List<String>): SummaryMeta {
+    // Older rows may have been saved as VOICE before call folders took precedence.
+    val isCall = source == RecordingSource.CALL || relativePath?.let(RecorderFilenameParser::isCallFolder) == true
+    return SummaryMeta(
+        titleHint = counterpart?.let { "${it}와(과)의 통화" } ?: displayName,
+        folderType = if (isCall) "call" else "voice",
+        durationSec = durationMs / 1000.0,
+        recordedAt = recordedAtMs?.let { Instant.ofEpochMilli(it).toString() },
+        speakers = speakerNames,
+    )
 }

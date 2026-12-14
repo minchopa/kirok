@@ -21,8 +21,8 @@ class GlossaryTest {
     }
 
     @Test fun `room never cuts existing terms, only blocks adding`() {
-        assertEquals(0, GlossaryRules.room(existing = 620, incoming = 5))
-        assertEquals(3, GlossaryRules.room(existing = 497, incoming = 10))
+        assertEquals(0, GlossaryRules.room(existing = 1020, incoming = 5))
+        assertEquals(3, GlossaryRules.room(existing = 997, incoming = 10))
         assertEquals(2, GlossaryRules.room(existing = 0, incoming = 2))
     }
 

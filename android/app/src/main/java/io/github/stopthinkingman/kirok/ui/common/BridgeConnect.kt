@@ -1,6 +1,27 @@
 package io.github.stopthinkingman.kirok.ui.common
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import io.github.stopthinkingman.kirok.R
+import io.github.stopthinkingman.kirok.ui.components.GtCard
+import io.github.stopthinkingman.kirok.ui.components.ButtonSize
+import io.github.stopthinkingman.kirok.network.bridge.BridgeHealth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,73 +57,153 @@ fun scanPairingQr(context: Context, onResult: (String) -> Unit, onError: (String
         .addOnFailureListener { onError("QR 스캔을 사용할 수 없습니다: ${it.message}") }
 }
 
-suspend fun testBridge(context: Context, url: String, token: String): String = try {
-    if (!BridgeClient.isAllowedUrl(url)) "HTTPS 주소만 사용할 수 있습니다 (예: Tailscale serve 주소)"
-    else {
-        val h = context.graph.bridgeProbe(url, token).health()
-        val providers = h.providers.joinToString("\n") { p ->
-            val parts = listOfNotNull(
-                if (p.installed) "설치됨" else "미설치",
-                if (!p.enabled) "사용 안 함" else null,
-                p.version,
-                when (p.loggedIn) { true -> "로그인됨"; false -> "로그인 필요"; null -> null },
-            )
-            "• ${p.name}: ${parts.joinToString(" · ")}" + (p.message?.let { " ($it)" } ?: "")
-        }
-        (if (h.ok) "연결 성공" else "연결됨(일부 문제)") + (h.version?.let { " · v$it" } ?: "") +
-            (if (providers.isNotEmpty()) "\n$providers" else "") +
-            (if (h.fallbackOrder.isNotEmpty()) "\nPC 기본 순서: ${h.fallbackOrder.joinToString(" → ")}" else "") +
-            (if (h.capabilities.ask) "\nAI 질문·마인드맵 지원" else "\n구 버전 브리지: 업데이트하면 AI 질문·마인드맵·신규 템플릿을 쓸 수 있어요")
+@Composable
+private fun Command(command: String) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(command, Modifier.weight(1f), style = Gt.type.supporting, fontFamily = FontFamily.Monospace)
+        GtButton(stringResource(R.string.bridge_copy), {
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Kirok", command))
+            Toast.makeText(context, "명령어를 복사했습니다", Toast.LENGTH_SHORT).show()
+        }, variant = ButtonVariant.Secondary, size = ButtonSize.Sm)
     }
-} catch (e: BridgeException.Offline) {
-    "연결 실패: PC가 꺼져 있거나 Tailscale이 연결되지 않았습니다"
-} catch (e: BridgeException.Unauthorized) {
-    "토큰이 거부되었습니다. PC에서 페어링 정보를 다시 확인하세요."
-} catch (e: BridgeException.Api) {
-    BridgeErrorCodes.messageKo(e.code, e.detail)
-} catch (e: Exception) {
-    "연결 실패: ${e.message}"
 }
 
-/** URL/token input + QR scan + JSON paste + connection test. */
 @Composable
-fun BridgeConnectSection(initialUrl: String, initialToken: String, onSave: (String, String) -> Unit) {
+private fun BridgeGuide() {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    GtCard {
+        Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+            Text(stringResource(R.string.bridge_why), style = Gt.type.label)
+            Text(stringResource(R.string.bridge_use), style = Gt.type.supporting)
+            GtButton((if (expanded) "▾ " else "▸ ") + stringResource(R.string.bridge_steps),
+                { expanded = !expanded }, variant = ButtonVariant.Secondary)
+            if (expanded) {
+                Text(stringResource(R.string.bridge_download))
+                GtButton(stringResource(R.string.bridge_link), {
+                    val uri = Uri.parse("https://github.com/Stopthinkingman/kirok/blob/main/bridge/README.md")
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        .onFailure { Toast.makeText(context, "브라우저를 열 수 없습니다", Toast.LENGTH_SHORT).show() }
+                }, variant = ButtonVariant.Secondary)
+                Text(stringResource(R.string.bridge_pair))
+                Command("kirok-bridge pair")
+                Text(stringResource(R.string.bridge_serve))
+                Command("tailscale serve --bg 8787")
+                Command("kirok-bridge serve")
+            }
+        }
+    }
+}
+
+internal fun pairingError(raw: String): Int {
+    val type = runCatching { Json.parseToJsonElement(raw.trim()).jsonObject["type"]?.jsonPrimitive?.content }.getOrNull()
+    return if (type == "galaxy-transcribe-bridge") R.string.bridge_old else R.string.bridge_invalid
+}
+
+internal fun bridgeBadge(h: BridgeHealth): String? {
+    if (!h.ok) return null
+    val available = h.providers.filter { it.installed && it.enabled && it.loggedIn != false && it.message.isNullOrBlank() }.joinToString(" · ") { it.name }
+    return if (available.isEmpty()) "연결 완료" else "연결 완료 ($available 사용 가능)"
+}
+
+private fun details(h: BridgeHealth): String {
+    val providers = h.providers.joinToString("\n") { p ->
+        val parts = listOfNotNull(
+            if (p.installed) "설치됨" else "미설치",
+            if (!p.enabled) "사용 안 함" else null,
+            p.version,
+            when (p.loggedIn) { true -> "로그인됨"; false -> "로그인 필요"; null -> null },
+        )
+        "• ${p.name}: ${parts.joinToString(" · ")}" + (p.message?.let { " ($it)" } ?: "")
+    }
+    return (if (h.ok) "브리지 상태" else "연결됨(일부 문제)") + (h.version?.let { " · v$it" } ?: "") +
+        (if (providers.isNotEmpty()) "\n$providers" else "") +
+        (if (h.fallbackOrder.isNotEmpty()) "\nPC 기본 순서: ${h.fallbackOrder.joinToString(" → ")}" else "") +
+        (if (h.capabilities.ask) "\nAI 질문·마인드맵 지원" else "\n구 버전 브리지: 업데이트하면 AI 질문·마인드맵·신규 템플릿을 쓸 수 있어요")
+}
+
+@Composable
+fun BridgeConnectSection(initialUrl: String, initialToken: String, onSaved: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     var token by remember(initialToken) { mutableStateOf(initialToken) }
     var status by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
+    var badge by remember { mutableStateOf<String?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
     var pasteOpen by remember { mutableStateOf(false) }
     var raw by remember { mutableStateOf("") }
 
-    fun applyPairing(raw: String) {
-        val p = BridgeClient.parsePairing(raw)
-        if (p == null) status = "페어링 정보 형식이 올바르지 않습니다 ({\"url\":\"https://…\",\"token\":\"…\"})"
-        else { url = p.url; token = p.token; onSave(p.url, p.token); status = "페어링 정보를 저장했습니다" }
+    fun reset(message: String? = null) {
+        job?.cancel()
+        job = null
+        badge = null
+        status = message
+    }
+
+    fun check(address: String, secret: String, save: Boolean) {
+        reset()
+        if (address.isNotBlank() && !BridgeClient.isAllowedUrl(address)) {
+            status = "HTTPS 주소만 사용할 수 있습니다"
+            return
+        }
+        if (address.isBlank() != secret.isBlank()) {
+            status = "주소와 토큰을 모두 입력하세요. 연결을 삭제하려면 둘 다 비워 주세요."
+            return
+        }
+        status = "연결 확인 중…"
+        val pending = if (save) context.graph.saveBridge(address, secret, onSaved) else null
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            status = try {
+                val h = if (pending != null) pending.await() else context.graph.bridgeProbe(address, secret).health()
+                badge = h?.let(::bridgeBadge)
+                if (h == null) "연결 정보를 삭제했습니다" else details(h)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BridgeException.Offline) {
+                "연결 실패: PC와 Tailscale, kirok-bridge serve 실행 상태를 확인하세요."
+            } catch (e: BridgeException.Unauthorized) {
+                "토큰이 거부되었습니다. PC에서 kirok-bridge pair를 다시 실행하세요."
+            } catch (e: BridgeException.Api) {
+                BridgeErrorCodes.messageKo(e.code, e.detail)
+            } catch (e: Exception) {
+                "브리지 정보를 확인할 수 없습니다. 주소와 토큰을 확인해 주세요."
+            }
+            job = null
+        }
+        job?.start()
+    }
+
+    fun applyPairing(input: String) {
+        val p = BridgeClient.parsePairing(input) ?: return reset(context.getString(pairingError(input)))
+        url = p.url
+        token = p.token
+        pasteOpen = false
+        raw = ""
+        check(p.url, p.token, true)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+        BridgeGuide()
         Row(horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
-            GtButton("QR 스캔", { scanPairingQr(context, ::applyPairing) { status = it } }, Modifier.weight(1f), variant = ButtonVariant.Secondary)
+            GtButton("QR 스캔", { scanPairingQr(context, ::applyPairing) { reset(it) } }, Modifier.weight(1f), variant = ButtonVariant.Secondary)
             GtButton("JSON 붙여넣기", { pasteOpen = !pasteOpen }, Modifier.weight(1f), variant = ButtonVariant.Secondary)
         }
         if (pasteOpen) {
             GtTextField(raw, { raw = it }, label = "페어링 JSON", singleLine = false, minLines = 3)
-            GtButton("적용", { applyPairing(raw); pasteOpen = false }, enabled = raw.isNotBlank())
+            GtButton("적용", { applyPairing(raw) }, enabled = raw.isNotBlank())
         }
-        GtTextField(url, { url = it }, label = "PC 브리지 주소", placeholder = "https://…")
-        GtTextField(token, { token = it }, label = "Bearer 토큰", visualTransformation = PasswordVisualTransformation())
+        badge?.let {
+            Text(it, Modifier.background(Gt.colors.successMuted, RoundedCornerShape(GtSpace.sm)).padding(GtSpace.sm),
+                style = Gt.type.label, color = Gt.colors.textGreen)
+        }
+        GtTextField(url, { reset(); url = it }, label = "PC 브리지 주소", placeholder = "https://…")
+        GtTextField(token, { reset(); token = it }, label = "Bearer 토큰", visualTransformation = PasswordVisualTransformation())
         Row(horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
-            GtButton("저장", {
-                if (url.isNotBlank() && !BridgeClient.isAllowedUrl(url)) status = "HTTPS 주소만 사용할 수 있습니다"
-                else { onSave(url, token); status = "저장했습니다" }
-            }, Modifier.weight(1f))
-            GtButton("연결 테스트", {
-                testing = true
-                status = "연결 확인 중…"
-                scope.launch { status = testBridge(context, url, token); testing = false }
-            }, Modifier.weight(1f), variant = ButtonVariant.Secondary, loading = testing, enabled = url.isNotBlank() && token.isNotBlank())
+            GtButton("저장", { check(url.trim(), token.trim(), true) }, Modifier.weight(1f), enabled = job == null)
+            GtButton("연결 테스트", { check(url.trim(), token.trim(), false) }, Modifier.weight(1f),
+                variant = ButtonVariant.Secondary, loading = job != null, enabled = url.isNotBlank() && token.isNotBlank())
         }
         status?.let { Text(it, style = Gt.type.supporting, color = Gt.colors.textSecondary) }
     }

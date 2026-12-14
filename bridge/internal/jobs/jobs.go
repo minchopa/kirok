@@ -1,6 +1,6 @@
 // Package jobs queues summarization jobs, runs them one at a time with
 // provider fallback, and keeps results in memory only (idempotency cache
-// with TTL). Nothing here touches the disk.
+// with TTL). Optional sinks receive fresh summaries.
 package jobs
 
 import (
@@ -66,6 +66,7 @@ const (
 )
 
 type job struct {
+	onDone func(string, json.RawMessage)
 	View
 	key      string
 	kind     string
@@ -78,6 +79,7 @@ type job struct {
 
 // Submission is a validated request.
 type Submission struct {
+	OnDone         func(string, json.RawMessage)
 	IdempotencyKey string
 	Template       string
 	Transcript     string
@@ -204,7 +206,7 @@ func (m *Manager) Submit(s Submission) (View, bool, error) {
 	}
 	template := s.Template
 	validate := func(raw []byte) (json.RawMessage, error) { return summary.Validate(template, opts, raw) }
-	return m.enqueue(KindSummary, cacheKeyFor(s.IdempotencyKey, s.Template, opts), prompt, schema, validate, s.Order)
+	return m.enqueue(KindSummary, cacheKeyFor(s.IdempotencyKey, s.Template, opts), prompt, schema, validate, s.Order, s.OnDone)
 }
 
 // SubmitPolish enqueues a polish job on the same serial queue.
@@ -215,10 +217,10 @@ func (m *Manager) SubmitPolish(s PolishSubmission) (View, bool, error) {
 	b, _ := json.Marshal(req)
 	sum := sha256.Sum256(b)
 	key := "polish\x00" + hex.EncodeToString(sum[:]) + "\x00" + s.IdempotencyKey
-	return m.enqueue(KindPolish, key, prompt, polish.Schema(), validate, s.Order)
+	return m.enqueue(KindPolish, key, prompt, polish.Schema(), validate, s.Order, nil)
 }
 
-func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func([]byte) (json.RawMessage, error), order []string) (View, bool, error) {
+func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func([]byte) (json.RawMessage, error), order []string, onDone func(string, json.RawMessage)) (View, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.gcLocked()
@@ -228,6 +230,7 @@ func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func
 	j := &job{
 		View:     View{JobID: newID(), Status: StatusQueued},
 		key:      key,
+		onDone:   onDone,
 		kind:     kind,
 		validate: validate,
 		order:    order,
@@ -391,7 +394,14 @@ func (m *Manager) process(ctx context.Context, j *job) {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	onDone := j.onDone
+	j.onDone = nil
+	defer func() {
+		m.mu.Unlock()
+		if kind == KindSummary && result != nil && onDone != nil {
+			onDone(used, result)
+		}
+	}()
 	j.prompt, j.schema, j.validate = "", nil, nil
 	j.Attempts = attempts
 	j.finished = m.now()

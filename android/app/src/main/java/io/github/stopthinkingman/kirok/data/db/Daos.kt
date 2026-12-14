@@ -65,6 +65,10 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL ORDER BY id")
     suspend fun inStates(states: List<RecordingState>): List<RecordingEntity>
 
+    // Include undoable deletions so restoring one cannot authorize a different destination.
+    @Query("SELECT * FROM recordings WHERE state IN ('QUEUED','RETRYING','UPLOADING') AND interactionId IS NULL AND transcriptText IS NULL")
+    suspend fun pendingTranscriptions(): List<RecordingEntity>
+
     /** Includes tombstones: their Gemini uploads must still be cleaned up by the orphan sweep. */
     @Query("SELECT * FROM recordings WHERE remoteFileName IS NOT NULL ORDER BY id")
     suspend fun withRemoteFile(): List<RecordingEntity>
@@ -177,6 +181,9 @@ interface CostLedgerDao {
 
     @Query("UPDATE cost_ledger SET interactionId = :interactionId WHERE id = :id")
     suspend fun attachInteraction(id: Long, interactionId: String)
+
+    @Query("UPDATE cost_ledger SET costMicros = :cost WHERE id = :id")
+    suspend fun updateCost(id: Long, cost: Long)
 
     @Query("DELETE FROM cost_ledger WHERE id = :id")
     suspend fun delete(id: Long)

@@ -8,7 +8,7 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 
 | 데이터 | 어디로 | 왜 | 누구의 계정으로 |
 |---|---|---|---|
-| 녹음 오디오 + 전사 힌트 단어(용어집 용어, 파일명에서 읽은 통화 상대 이름) | Google Gemini API (Google LLC) | 전사(음성 → 글) | **사용자 본인**이 발급해 입력한 Gemini API 키 |
+| 녹음 오디오 + 전사 힌트 단어(용어집 용어, 파일명에서 읽은 통화 상대 이름) | 사용자가 선택한 전사 엔진: **Google Gemini API** (기본) · **OpenRouter / Microsoft Azure Foundry** (`MAI-Transcribe 2.5` 선택 시) · **본인 PC의 `kirok-bridge`** (로컬 전사 선택 시) | 전사(음성 → 글) | **사용자 본인**이 발급해 입력한 API 키 또는 본인 PC |
 | 전사 텍스트와 부속 정보: 제목 힌트, 폴더 유형, 길이, 녹음 시각, 화자 이름, 사용자가 쓴 메모와 사진에서 인식한 글자, 용어집, 사용자 템플릿 지시문, AI 질문과 이전 대화, 여러 녹음 질문 시 각 녹음의 제목·시각·요약 | 사용자가 직접 연결한 **본인 PC의 `kirok-bridge`** | 요약·마인드맵·정리본·AI 질문 | 사용자 PC에 로그인된 사용자 본인의 AI 구독 |
 | 원본 녹음, 전사문, 요약, 메모, 사진 원본, API 키, 브리지 주소·토큰, 설정 | **이 휴대폰에** 저장 (사진 원본은 어디로도 전송하지 않음) | 앱 사용 | — |
 
@@ -62,7 +62,7 @@ Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronic
 ## English summary
 
 - **No developer server.** The Kirok developers do not collect, store, view, sell or share any personal data.
-- **Audio** (plus hint words: glossary terms and caller names read from file names) is sent over HTTPS only to the **Google Gemini API, using the user's own API key**, for transcription; the uploaded file is deleted right after. Google's terms apply; a paid-tier key is recommended because free-tier inputs may be used to improve Google products.
+- **Audio** (plus hint words: glossary terms and caller names read from file names) is sent over HTTPS only to the transcription engine chosen by the user (**Google Gemini API** by default, **OpenRouter / Microsoft Azure Foundry** if MAI-Transcribe 2.5 is selected, or the **user's own PC bridge** if local transcription is selected), using the user's own API key or PC. For Gemini, uploaded files are deleted right after. Each provider's terms apply.
 - **Transcript text** and related context (title hint, length, time, speaker names, the user's notes and text recognized from attached photos, glossary, custom template instructions, Ask questions) are sent only to the **user's own PC bridge (`kirok-bridge`)** if the user pairs one. Photos themselves never leave the device. The bridge does not persist transcripts or summaries permanently (in-memory cache up to 24h / 500 entries); during execution, `codex` writes a temporary output file in a per-run temp directory (deleted immediately on exit) and `agy` cleans up its local session right after completion (abnormal termination may leave temporary artifacts until cleaned).
 - Recordings, transcripts and summaries stay **on the device**. Keys are encrypted with the Android Keystore; app data is excluded from backups.
 - On-device Google Play services components (Code Scanner for pairing QR, ML Kit text recognition) are used; the app requests no camera, contacts or location permission.

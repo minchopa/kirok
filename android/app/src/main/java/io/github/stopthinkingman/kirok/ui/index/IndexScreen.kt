@@ -49,6 +49,8 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
     LaunchedEffect(Unit) { vm.events.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(allowed) { if (allowed) vm.load() }
 
+    val prefs by vm.settings.collectAsState()
+    val stt = prefs ?: io.github.stopthinkingman.kirok.data.prefs.AppSettings()
     val items by vm.items.collectAsState()
     val loading by vm.loading.collectAsState()
     val truncated by vm.truncated.collectAsState()
@@ -72,8 +74,8 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
                 }
             }
             val chosen = items.orEmpty().filter { it.uri in selected }
-            val t = AudioIndex.totals(chosen)
-            Text("선택 ${t.count}개 · 예상 전사 비용 ${Money.format(t.costMicros)}", style = MaterialTheme.typography.bodyMedium)
+            val t = AudioIndex.totals(chosen, stt.sttBudget)
+            Text("선택 ${t.count}개 · 예상 전사 비용 ${stt.costLabel(t.costMicros)}", style = MaterialTheme.typography.bodyMedium)
             if (t.count > AudioIndex.MAX_SELECT) Text(AudioIndex.MAX_SELECT_MESSAGE, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             val can = AudioIndex.canTake(t.count) && progress == null
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,7 +106,7 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
                     }
                     item(key = "chips") { FilterChips(filter, { filterSheet = true }) { vm.setFilter(it) } }
                     item(key = "summary") {
-                        val t = AudioIndex.totals(main)
+                        val t = AudioIndex.totals(main, stt.sttBudget)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("조건에 맞는 파일 ${t.count}개 · 총 ${Format.totalDuration(t.totalMs)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             TextButton(vm::selectAll) { Text("전체 선택") }

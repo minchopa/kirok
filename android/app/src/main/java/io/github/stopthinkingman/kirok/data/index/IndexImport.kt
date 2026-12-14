@@ -91,7 +91,7 @@ object IndexImport {
      */
     fun confirm(
         batch: ImportBatch, revive: Set<Long>, spentMicros: Long, budgetMicros: Long, geminiConfigured: Boolean, bulkAck: Boolean,
-        guard: BudgetGuard = BudgetGuard(),
+        guard: BudgetGuard = BudgetGuard(), notReadyReason: String? = null,
     ): Confirm {
         val start = toStart(batch, revive)
         val totalMs = start.sumOf { it.durationMs }
@@ -100,8 +100,8 @@ object IndexImport {
         val bulk = BulkCap.exceeded(start.size, totalMs)
         val reason = when {
             start.isEmpty() -> "전사할 새 녹음이 없어요"
-            !geminiConfigured -> "설정에서 API 키를 입력해 주세요"
-            cost > remaining -> "예상 비용 ${Money.format(cost)}이 이번 달 남은 예산 ${Money.format(maxOf(remaining, 0))}을 넘어요"
+            !geminiConfigured -> notReadyReason ?: "설정에서 API 키를 입력해 주세요"
+            guard.microsPerMinute > 0 && cost > remaining -> "예상 비용 ${Money.format(cost)}이 이번 달 남은 예산 ${Money.format(maxOf(remaining, 0))}을 넘어요"
             bulk && !bulkAck -> "아래 확인을 체크해 주세요"
             else -> null
         }

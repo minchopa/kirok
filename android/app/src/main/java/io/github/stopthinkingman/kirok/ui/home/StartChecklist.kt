@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package io.github.stopthinkingman.kirok.ui.home
 
+import io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -67,7 +68,6 @@ private fun openAppDetails(context: Context) = runCatching {
 fun StartChecklistCard(
     settings: AppSettings,
     hasTranscribedRecording: Boolean,
-    openSettings: () -> Unit,
     openRecorder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -101,7 +101,7 @@ fun StartChecklistCard(
     var sheet by remember { mutableStateOf<ChecklistItem?>(null) }
 
     val rows = ChecklistRules.rows(ChecklistFacts(audio, battery, settings.bridgeConfigured, hasTranscribedRecording), settings.checklistAcked)
-    if (!ChecklistRules.visible(rows, settings.checklistHidden)) return
+    if (!ChecklistRules.visible(rows, settings.checklistHidden) && sheet == null) return
     val (done, total) = ChecklistRules.progress(rows)
 
     GtCard(modifier.padding(top = GtSpace.md), contentPadding = PaddingValues(vertical = GtSpace.sm)) {
@@ -129,7 +129,7 @@ fun StartChecklistCard(
                     when (row.item) {
                         ChecklistItem.AUDIO_PERMISSION -> permission.launch(Manifest.permission.READ_MEDIA_AUDIO)
                         ChecklistItem.BATTERY, ChecklistItem.CALL_RECORDING -> sheet = row.item
-                        ChecklistItem.BRIDGE -> openSettings()
+                        ChecklistItem.BRIDGE -> sheet = row.item
                         ChecklistItem.FIRST_RECORDING -> openRecorder()
                     }
                 },
@@ -140,6 +140,20 @@ fun StartChecklistCard(
     sheet?.let { item ->
         val ack = { scope.launch { repo.ackChecklist(item.wire) }; sheet = null }
         when (item) {
+            ChecklistItem.BRIDGE -> GtBottomSheet(
+                { sheet = null }, stringResource(R.string.cl_bridge),
+                actions = {
+                    if (settings.bridgeConfigured) {
+                        GtButton("닫기", { sheet = null }, Modifier.fillMaxWidth())
+                    } else {
+                        GtButton(stringResource(R.string.bridge_skip), { ack() }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+                    }
+                },
+            ) {
+                BridgeConnectSection(settings.bridgeUrl, settings.bridgeToken) {
+                    WorkScheduler.enqueueSummarizePending(context)
+                }
+            }
             ChecklistItem.BATTERY -> GtBottomSheet({ sheet = null }, stringResource(R.string.cl_battery)) {
                 Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
                     Text(stringResource(R.string.cl_battery_body))

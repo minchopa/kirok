@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok
 
+import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.model.RecordingSource
+import io.github.stopthinkingman.kirok.worker.summaryMeta
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.SummaryParser
 import io.github.stopthinkingman.kirok.network.bridge.AskErrors
@@ -62,6 +65,20 @@ class BridgeClientTest {
         assertNotEquals(a, BridgeClient.idempotencyKey("abc", "call", "claude"))
         assertNotEquals(a, BridgeClient.idempotencyKey("abd", "call", "auto"))
         assertNotEquals(a, BridgeClient.idempotencyKey("abc", "meeting", "auto"))
+    }
+
+    @Test
+    fun callFolderProtectsLegacyVoiceRowsOnSubmit() = runBlocking {
+        val rec = RecordingEntity(
+            mediaUri = "content://media/1", displayName = "Voice 001.m4a", relativePath = "Recordings/Call/",
+            source = RecordingSource.VOICE, sizeBytes = 100, durationMs = 1000, dateAddedSec = 0,
+            state = RecordingState.TRANSCRIBED,
+        )
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"job_id":"job-1","status":"queued"}"""))
+        client().submit(request(template = "memo").copy(meta = rec.summaryMeta(emptyList())))
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("call", body.getValue("meta").jsonObject.getValue("folder_type").jsonPrimitive.content)
+        assertEquals("voice", rec.copy(relativePath = "Recordings/").summaryMeta(emptyList()).folderType)
     }
 
     @Test

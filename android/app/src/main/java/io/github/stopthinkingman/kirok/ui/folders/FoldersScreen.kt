@@ -308,7 +308,7 @@ private fun RegisterSheet(
                         src.treeUri?.let { runCatching { context.contentResolver.takePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
                         val files = g.detector.dryRun(src)
                         val spent = g.recordings.spentThisMonth()
-                        estimate = BackfillEstimate.of(files, s.monthlyBudgetMicros, spent)
+                        estimate = BackfillEstimate.of(files, s.monthlyBudgetMicros, spent, s.sttBudget)
                         confirm = src to files
                     } else save(src)
                 } finally { busy = false }
@@ -336,7 +336,7 @@ private fun RegisterSheet(
             Text("대상 ${est.count}개 · 총 ${Format.totalDuration(est.knownMs)}" + if (est.unknownDuration > 0) " · 길이 확인 필요 ${est.unknownDuration}개" else "")
             Text(
                 if (est.unknownDuration > 0) "예상 전사 비용: 확인 후 표시 · 이번 달 남은 예산 ${Money.format(est.remainingMicros)}"
-                else "예상 전사 비용 ${Money.format(est.costMicros)} · 이번 달 남은 예산 ${Money.format(est.remainingMicros)}",
+                else "예상 전사 비용 ${s.costLabel(est.costMicros)} · 이번 달 남은 예산 ${Money.format(est.remainingMicros)}",
             )
             est.blockReason?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val approved = IngestEngine.encodeApproved(files.map { it.uri })
@@ -423,11 +423,11 @@ private fun BlockedFilesSheet(list: List<Pair<IngestCandidate, IngestGate.BlockR
         val chosen = list.map { it.first }.filter { it.uri in picked }
         // v3.1: the real month-to-date spend (was 0, which over-stated the remaining budget).
         val spent by g.recordings.observeSpentThisMonth().collectAsState(initial = 0L)
-        val est = BackfillEstimate.of(chosen, s.monthlyBudgetMicros, spent)
+        val est = BackfillEstimate.of(chosen, s.monthlyBudgetMicros, spent, s.sttBudget)
         GtConfirmDialog(
             "선택한 ${chosen.size}개 전사",
             "총 ${Format.totalDuration(est.knownMs)}" + (if (est.unknownDuration > 0) " (길이 미확인 ${est.unknownDuration}개)" else "") +
-                " · 예상 전사 비용 ${Money.format(est.costMicros)}. 바로 전사 대기열에 넣습니다.",
+                " · 예상 전사 비용 ${s.costLabel(est.costMicros)}. 바로 전사 대기열에 넣습니다.",
             "가져오기",
             destructive = false, icon = GtIcons.download,
             onConfirm = {
