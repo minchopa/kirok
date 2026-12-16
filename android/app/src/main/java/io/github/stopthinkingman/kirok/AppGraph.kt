@@ -63,19 +63,41 @@ class AppGraph(context: Context) {
             .build()
     }
 
+    val modelCatalogClient: ModelCatalogClient by lazy { ModelCatalogClient(http) }
+
+    suspend fun refreshModelCatalog(force: Boolean = false): Boolean {
+        val s = settings.current()
+        val now = System.currentTimeMillis()
+        if (!force) {
+            if (now - s.modelCatalogFetchedMs < ModelCatalog.REFRESH_INTERVAL_MS) return false
+            if (s.wifiOnly && io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(appContext)) return false
+        }
+        val raw = modelCatalogClient.fetchRaw() ?: return false
+        settings.setModelCatalog(raw, now)
+        return true
+    }
+
     fun engine(id: SttEngineId, s: AppSettings): TranscribeEngine = when (id) {
         SttEngineId.AUTO -> error("Resolve AUTO before creating a client")
-        SttEngineId.GEMINI -> GeminiEngineAdapter(gemini(s))
+        SttEngineId.GEMINI -> {
+            val spec = s.resolvedGeminiModel
+            GeminiEngineAdapter(
+                client = gemini(s),
+                caps = EngineCaps(spec.diarizeMaxMs, 1000, spec.maxAudioMs, true),
+                modelWire = spec.id,
+            )
+        }
         SttEngineId.MAI_2_5 -> MaiTranscribeClient(http,
             if (s.maiProvider == MaiProvider.AZURE) s.azureSpeechKey else s.openRouterKey,
-            s.maiProvider, s.azureEndpoint, AudioPreparer(appContext.cacheDir))
+            s.maiProvider, s.azureEndpoint, AudioPreparer(appContext.cacheDir),
+            modelSpec = s.resolvedMaiModel)
         SttEngineId.LOCAL_COHERE -> BridgeLocalSttClient(http, s.bridgeUrl, s.bridgeToken) {
             settings.setBridgeCapabilities(s, BridgeClient.parseCapabilities(it))
         }
     }
 
     fun gemini(s: AppSettings): GeminiTranscribeClient =
-        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey })
+        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey }, model = s.resolvedGeminiModel.id)
 
     // Keep the capability refresh running even when the pairing screen closes.
     fun saveBridge(url: String, token: String, onSaved: () -> Unit) = (appContext as KirokApp).appScope.async {

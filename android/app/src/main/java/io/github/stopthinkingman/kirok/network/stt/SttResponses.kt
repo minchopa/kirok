@@ -20,7 +20,7 @@ internal fun JsonObject.str(key: String) = get(key)?.jsonPrimitive?.contentOrNul
 private fun JsonObject.items(key: String) = (get(key) as? JsonArray).orEmpty().map { it.jsonObject }
 private fun JsonObject.speaker() = str("speaker")?.let { "speaker_$it" }
 
-internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = false): Transcript {
+internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = false, modelWire: String = engine.wire): Transcript {
     val local = engine == SttEngineId.LOCAL_COHERE
     val data = if (local) root["transcript"] as? JsonObject ?: root else root
     val words = if (azure) data.items("phrases").flatMap { phrase ->
@@ -38,5 +38,5 @@ internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = fa
     require(!text.isNullOrBlank() || words.isNotEmpty())
     val cost = if (azure || local) null else (data["usage"] as? JsonObject)?.str("cost")?.toDoubleOrNull()
         ?.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1_000_000).roundToLong() }
-    return Transcript(text ?: words.joinToString(" ") { it.text }, words, words.any { it.speaker != null }, engine.wire, cost)
+    return Transcript(text ?: words.joinToString(" ") { it.text }, words, words.any { it.speaker != null }, modelWire, cost)
 }

@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.stt.*
@@ -14,6 +16,9 @@ import io.github.stopthinkingman.kirok.ui.components.*
 import io.github.stopthinkingman.kirok.ui.onboarding.openUrl
 import io.github.stopthinkingman.kirok.ui.theme.*
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 internal object EngineCards {
     data class Card(val title: String, val badge: String, val cost: String, val speakers: String, val features: String,
@@ -36,6 +41,37 @@ internal object EngineCards {
             "$0 무료 · 완전 로컬", "화자 분리 미지원", "단어 타임스탬프",
             "API 요금 없이 내 PC에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지")
     )
+
+    private fun hourlyUsd(microsPerMinute: Long): String =
+        String.format(Locale.US, "$%.2f", (microsPerMinute * 60.0) / 1_000_000.0)
+
+    private fun diarizeLabel(diarizeMaxMs: Long?): String = when {
+        diarizeMaxMs == null -> "화자 분리 지원"
+        diarizeMaxMs >= 3_600_000L -> "${diarizeMaxMs / 3_600_000L}시간 이하 화자 분리"
+        else -> "${diarizeMaxMs / 60_000L}분 이하 화자 분리"
+    }
+
+    fun cardFor(id: SttEngineId, s: AppSettings): Card {
+        val base = cards.getValue(id)
+        return when (id) {
+            SttEngineId.GEMINI -> {
+                val m = s.resolvedGeminiModel
+                base.copy(
+                    title = m.displayLabel,
+                    cost = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 최대 8시간",
+                    speakers = diarizeLabel(m.diarizeMaxMs),
+                )
+            }
+            SttEngineId.MAI_2_5 -> {
+                val m = s.resolvedMaiModel
+                base.copy(
+                    title = m.displayLabel,
+                    cost = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 초고속 배치",
+                )
+            }
+            else -> base
+        }
+    }
 }
 
 @Composable
@@ -56,7 +92,8 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             "동의하고 선택", { select(id); pending = null }, { pending = null }, icon = GtIcons.graphicEq, destructive = false)
     }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
-        EngineCards.cards.forEach { (id, card) ->
+        EngineCards.cards.keys.forEach { id ->
+            val card = EngineCards.cardFor(id, s)
             GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) {
                 if (id.key in s.consentedEngines) select(id) else pending = id
             }
@@ -66,7 +103,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     val auto = s.sttEngine == SttEngineId.AUTO
     if (auto) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            verticalAlignment = Alignment.CenterVertically) {
             Text("15분 이하도 비용 우선(MAI 2.5)", Modifier.weight(1f))
             GtSwitch(s.sttPreferCost, { scope.launch { repo.setSttPreferCost(it) } })
         }
@@ -101,6 +138,10 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             }
         }
     }
+    if (!onboarding && s.sttEngine != SttEngineId.LOCAL_COHERE) {
+        Spacer(Modifier.height(GtSpace.sm))
+        ModelAdvancedSection(s, messages)
+    }
     if (s.sttEngine == SttEngineId.LOCAL_COHERE) {
         val ready = s.bridgeConfigured && s.bridgeCapabilities.transcribe
         GtBadge(when {
@@ -122,5 +163,130 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
         }) { Text("연결 다시 확인") }
         if (!ready) TextButton({ openUrl(context, "https://github.com/Stopthinkingman/kirok/tree/main/bridge") }) { Text("PC 설정 방법") }
         if (!onboarding && !s.bridgeConfigured) io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection(s.bridgeUrl, s.bridgeToken)
+    }
+}
+
+@Composable
+private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
+    val context = LocalContext.current
+    val repo = context.graph.settings
+    val scope = rememberCoroutineScope()
+    val hasOverride = s.geminiModelOverride.isNotBlank() || s.maiModelOverride.isNotBlank()
+    var expanded by remember { mutableStateOf(hasOverride) }
+    var refreshing by remember { mutableStateOf(false) }
+    val activeSummary = when (s.sttEngine) {
+        SttEngineId.GEMINI -> s.resolvedGeminiModel.id
+        SttEngineId.MAI_2_5 -> s.resolvedMaiModel.id
+        else -> "${s.resolvedGeminiModel.id} · ${s.resolvedMaiModel.id}"
+    }
+
+    TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+        Text(if (expanded) "고급 · 모델 설정 접기" else "고급 · 모델 설정 ($activeSummary)")
+    }
+    if (!expanded) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val fetchedText = if (s.modelCatalogFetchedMs > 0) {
+                val fmt = SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA)
+                "모델 목록 확인 · ${fmt.format(Date(s.modelCatalogFetchedMs))}"
+            } else {
+                "기본 내장 모델 목록 사용 중"
+            }
+            Text(fetchedText, style = Gt.type.supporting, modifier = Modifier.weight(1f))
+            TextButton(
+                enabled = !refreshing,
+                onClick = {
+                    scope.launch {
+                        refreshing = true
+                        val ok = context.graph.refreshModelCatalog(force = true)
+                        refreshing = false
+                        messages?.showSnackbar(if (ok) "최신 모델 목록을 반영했어요." else "모델 목록을 불러오지 못했어요.")
+                    }
+                },
+            ) {
+                Text(if (refreshing) "확인 중..." else "목록 새로고침")
+            }
+        }
+        val auto = s.sttEngine == SttEngineId.AUTO
+        if (auto || s.sttEngine == SttEngineId.GEMINI) {
+            ModelOverrideEditor(
+                title = "Gemini 모델 ID",
+                catalog = s.modelCatalog.gemini,
+                saved = s.geminiModelOverride,
+                onSave = {
+                    scope.launch {
+                        repo.setGeminiModelOverride(it)
+                        messages?.showSnackbar(if (it.isBlank()) "Gemini 기본 모델로 복원했어요." else "Gemini 모델을 ${it.trim()}(으)로 설정했어요.")
+                    }
+                },
+            )
+        }
+        if (auto || s.sttEngine == SttEngineId.MAI_2_5) {
+            ModelOverrideEditor(
+                title = "MAI 모델 ID",
+                catalog = s.modelCatalog.mai,
+                saved = s.maiModelOverride,
+                onSave = {
+                    scope.launch {
+                        repo.setMaiModelOverride(it)
+                        messages?.showSnackbar(if (it.isBlank()) "MAI 기본 모델로 복원했어요." else "MAI 모델을 ${it.trim()}(으)로 설정했어요.")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelOverrideEditor(
+    title: String,
+    catalog: EngineCatalog,
+    saved: String,
+    onSave: (String) -> Unit,
+) {
+    var input by remember(saved) { mutableStateOf(saved) }
+    val trimmed = input.trim()
+    val valid = trimmed.isEmpty() || ModelCatalog.validModelId(trimmed)
+
+    if (catalog.models.size > 1) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(GtSpace.xs)) {
+            FilterChip(
+                selected = saved.isBlank(),
+                onClick = { onSave("") },
+                label = { Text("기본값 (${catalog.defaultModel})") },
+            )
+            catalog.models.forEach { m ->
+                FilterChip(
+                    selected = saved == m.id,
+                    onClick = { onSave(m.id) },
+                    label = { Text(m.displayLabel) },
+                )
+            }
+        }
+    }
+    GtTextField(
+        value = input,
+        onValueChange = { input = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = title,
+        placeholder = "비워두면 기본값 (${catalog.defaultModel})",
+    )
+    if (!valid) {
+        Text("영문·숫자·._:/- 만 입력할 수 있어요.", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting)
+    }
+    Row {
+        TextButton(
+            onClick = { onSave(trimmed) },
+            enabled = valid && trimmed != saved,
+        ) { Text("저장") }
+        if (saved.isNotBlank()) {
+            TextButton(onClick = { onSave("") }) { Text("기본값 복원") }
+        }
     }
 }

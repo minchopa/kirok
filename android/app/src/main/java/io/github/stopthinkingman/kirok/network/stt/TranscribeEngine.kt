@@ -38,6 +38,7 @@ class EngineException(val messageKo: String, val retryable: Boolean = false, val
 interface TranscribeEngine {
     val id: SttEngineId
     val caps get() = id.caps
+    val modelWire: String get() = id.wire
     fun notReadyReason(s: AppSettings) = s.notReadyReason(id)
     suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript
     suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener): Transcript
@@ -53,7 +54,11 @@ internal fun uploadName(name: String): String {
 
 internal fun AudioSource.anonymous() = AudioSource(uploadName(displayName), mimeType, sizeBytes, open)
 
-class GeminiEngineAdapter(private val client: GeminiTranscribeClient) : TranscribeEngine {
+class GeminiEngineAdapter(
+    private val client: GeminiTranscribeClient,
+    override val caps: EngineCaps = SttEngineId.GEMINI.caps,
+    override val modelWire: String = TRANSCRIBE_MODEL,
+) : TranscribeEngine {
     override val id = SttEngineId.GEMINI
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
         client.transcribe(audio.anonymous(), options, listener)

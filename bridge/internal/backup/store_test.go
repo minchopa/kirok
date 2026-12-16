@@ -814,3 +814,34 @@ func TestPutBlobReadErrorIsIncomplete(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestOpenSymlinkPreservesSink(t *testing.T) {
+	real := t.TempDir()
+	if err := os.Chmod(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	for _, opt := range []Options{{Dir: link}, {Dir: filepath.Join(link, "new")}, {Dir: real, MarkdownDir: link}} {
+		if s, err := Open(opt); err == nil {
+			s.Close()
+			t.Errorf("accepted %s", opt.Dir)
+		}
+	}
+	after, err := os.Stat(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode() != after.Mode() {
+		t.Errorf("mode changed to %v", after.Mode())
+	}
+	if entries, err := os.ReadDir(real); err != nil || len(entries) != 0 {
+		t.Fatalf("sink contents %v, %v", entries, err)
+	}
+}

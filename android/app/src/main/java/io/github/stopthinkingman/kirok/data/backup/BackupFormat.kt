@@ -32,6 +32,7 @@ object BackupFormat {
     val SNAPSHOT_ID = Regex("^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
 
     fun isHash(s: String?) = s != null && HASH.matches(s)
+    fun isSnapshotId(s: String?) = s != null && SNAPSHOT_ID.matches(s)
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -102,6 +103,8 @@ object BackupFormat {
     fun parseManifest(text: String): SnapshotManifest {
         val m = runCatching { json.decodeFromString(SnapshotManifest.serializer(), text) }.getOrElse { throw BackupException.NotABackup() }
         checkReadable(m)
+        // The id names restore staging and commit marks: only the exact generated shape (never "", "..", "a/b").
+        if (!isSnapshotId(m.snapshotId)) throw BackupException.Corrupt("snapshot_id")
         val bad = m.units.any { u -> !isHash(u.objectSha) || u.photos.any { !isHash(it) } || (u.audio != null && !isHash(u.audio.sha256)) } ||
             m.globals.all().any { !isHash(it) }
         if (bad) throw BackupException.Corrupt("bad_hash")
@@ -130,6 +133,7 @@ sealed class BackupException(val reason: String, message: String) : Exception(me
     class WrongPassword : BackupException("password", "암호가 맞지 않거나 파일이 손상되었습니다")
     class NoSpace : BackupException("space", "저장 공간이 부족합니다")
     class Busy : BackupException("busy", "다른 백업이나 복원이 진행 중입니다")
+    class KeyLost : BackupException("key_lost", "암호 정보를 읽을 수 없어 저장하지 않았습니다. 암호를 다시 입력해 주세요")
     class FolderLost : BackupException("folder", "백업 폴더에 접근할 수 없습니다. 폴더를 다시 지정해 주세요")
 }
 

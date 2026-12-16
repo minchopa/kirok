@@ -61,7 +61,10 @@ class KirokApp : Application() {
             ExportFiles.cleanup(this@KirokApp)
             val s = graph.settings.current()
             // Background detection only runs once the user has agreed to data transfer.
-            if (s.consentGiven && s.onboardingDone) WorkScheduler.scheduleBackground(this@KirokApp)
+            if (s.consentGiven && s.onboardingDone) {
+                WorkScheduler.scheduleBackground(this@KirokApp)
+                runCatching { graph.refreshModelCatalog(force = false) }
+            }
         }
         registerNetworkRecovery()
     }

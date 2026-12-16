@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.prefs
 
+import io.github.stopthinkingman.kirok.BuildConfig
 import io.github.stopthinkingman.kirok.network.stt.*
 
 import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
@@ -81,6 +82,10 @@ data class AppSettings(
     val sttEngine: SttEngineId = SttEngineId.GEMINI,
     val sttPreferCost: Boolean = false,
     val maiProvider: MaiProvider = MaiProvider.OPENROUTER,
+    val geminiModelOverride: String = "",
+    val maiModelOverride: String = "",
+    val modelCatalogJson: String = "",
+    val modelCatalogFetchedMs: Long = 0,
     val openRouterKey: String = "",
     val azureSpeechKey: String = "",
     val azureEndpoint: String = "",
@@ -101,6 +106,8 @@ data class AppSettings(
     val backupPcIntroShown: Boolean = false,
     /** Secret: derived file-backup key (base64), decrypted in memory only. */
     val backupKey: String = "",
+    /** An encrypted folder-backup key is saved (the user chose a password), whether or not it still decrypts. */
+    val backupKeyStored: Boolean = false,
 ) {
     /** PC backup is on and the connected bridge can store it. */
     val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup
@@ -109,11 +116,30 @@ data class AppSettings(
         MaiProvider.OPENROUTER -> openRouterKey.isNotBlank()
         MaiProvider.AZURE -> azureSpeechKey.isNotBlank() && validAzureEndpoint(azureEndpoint)
     }
-    fun resolveEngine(durationMs: Long) = if (sttEngine == SttEngineId.AUTO)
-        SttRouter.resolve(durationMs, geminiConfigured, maiConfigured, sttPreferCost) else sttEngine
+    val modelCatalog: ModelCatalog
+        get() = modelCatalogJson.takeIf { it.isNotBlank() }
+            ?.let { ModelCatalog.parse(it, BuildConfig.VERSION_CODE) }
+            ?: ModelCatalog.BUILTIN
 
-    val sttBudget get() = BudgetGuard(sttEngine.microsPerMinute) { duration ->
-        (resolveEngine(duration) ?: sttEngine).microsPerMinute
+    val resolvedGeminiModel: ModelSpec get() = modelCatalog.resolveGemini(geminiModelOverride)
+    val resolvedMaiModel: ModelSpec get() = modelCatalog.resolveMai(maiModelOverride)
+
+    fun effectiveMicrosPerMinute(id: SttEngineId): Long = when (id) {
+        SttEngineId.GEMINI -> resolvedGeminiModel.microsPerMinute
+        SttEngineId.MAI_2_5 -> resolvedMaiModel.microsPerMinute
+        SttEngineId.LOCAL_COHERE -> 0L
+        SttEngineId.AUTO -> maxOf(resolvedGeminiModel.microsPerMinute, resolvedMaiModel.microsPerMinute)
+    }
+
+    fun resolveEngine(durationMs: Long) = if (sttEngine == SttEngineId.AUTO)
+        SttRouter.resolve(
+            durationMs, geminiConfigured, maiConfigured, sttPreferCost,
+            geminiDiarizeMaxMs = resolvedGeminiModel.diarizeMaxMs ?: Long.MAX_VALUE,
+            maiMaxMs = resolvedMaiModel.maxAudioMs ?: Long.MAX_VALUE,
+        ) else sttEngine
+
+    val sttBudget get() = BudgetGuard(effectiveMicrosPerMinute(sttEngine)) { duration ->
+        effectiveMicrosPerMinute(resolveEngine(duration) ?: sttEngine)
     }
     fun costLabel(cost: Long) = if (sttEngine == SttEngineId.LOCAL_COHERE) "무료(내 PC)" else io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
     val transcribeNotReadyReason get() = notReadyReason(sttEngine)

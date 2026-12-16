@@ -60,6 +60,10 @@ class SettingsRepository internal constructor(
         val ENGINE = stringPreferencesKey("stt_engine")
         val PREFER_COST = booleanPreferencesKey("stt_prefer_cost")
         val PROVIDER = stringPreferencesKey("stt_mai_provider")
+        val GEMINI_MODEL = stringPreferencesKey("stt_gemini_model")
+        val MAI_MODEL = stringPreferencesKey("stt_mai_model")
+        val MODEL_CATALOG_JSON = stringPreferencesKey("stt_model_catalog_json")
+        val MODEL_CATALOG_FETCHED = longPreferencesKey("stt_model_catalog_fetched_ms")
         val ROUTER = stringPreferencesKey("enc_openrouter_key")
         val AZURE = stringPreferencesKey("enc_azure_speech_key")
         val ENDPOINT = stringPreferencesKey("stt_azure_endpoint")
@@ -141,6 +145,10 @@ class SettingsRepository internal constructor(
             sttEngine = SttEngineId.entries.find { it.key == this[K.ENGINE] } ?: SttEngineId.GEMINI,
             sttPreferCost = this[K.PREFER_COST] ?: false,
             maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
+            geminiModelOverride = this[K.GEMINI_MODEL].orEmpty(),
+            maiModelOverride = this[K.MAI_MODEL].orEmpty(),
+            modelCatalogJson = this[K.MODEL_CATALOG_JSON].orEmpty(),
+            modelCatalogFetchedMs = this[K.MODEL_CATALOG_FETCHED] ?: 0L,
             openRouterKey = secret(K.ROUTER),
             azureSpeechKey = secret(K.AZURE),
             azureEndpoint = this[K.ENDPOINT].orEmpty(),
@@ -183,6 +191,7 @@ class SettingsRepository internal constructor(
             backupFailNotifiedMs = this[K.BACKUP_FAIL_NOTIFIED] ?: 0,
             backupPcIntroShown = this[K.BACKUP_PC_INTRO] ?: false,
             backupKey = secret(K.BACKUP_KEY),
+            backupKeyStored = !this[K.BACKUP_KEY].isNullOrEmpty(),
         )
     }
 
@@ -293,6 +302,23 @@ class SettingsRepository internal constructor(
         editRestorable { it[K.PROVIDER] = provider.name.lowercase() }
     }
 
+    suspend fun setGeminiModelOverride(model: String) = editRestorable {
+        val clean = model.trim()
+        if (clean.isEmpty()) it.remove(K.GEMINI_MODEL)
+        else if (ModelCatalog.validModelId(clean)) it[K.GEMINI_MODEL] = clean
+    }
+
+    suspend fun setMaiModelOverride(model: String) = editRestorable {
+        val clean = model.trim()
+        if (clean.isEmpty()) it.remove(K.MAI_MODEL)
+        else if (ModelCatalog.validModelId(clean)) it[K.MAI_MODEL] = clean
+    }
+
+    suspend fun setModelCatalog(rawJson: String, fetchedMs: Long = System.currentTimeMillis()) = store.edit {
+        it[K.MODEL_CATALOG_JSON] = rawJson
+        it[K.MODEL_CATALOG_FETCHED] = fetchedMs
+    }
+
     suspend fun setMaiKey(provider: MaiProvider, key: String, endpoint: String) = store.edit {
         if (provider == MaiProvider.AZURE) {
             require(key.isBlank() || validAzureEndpoint(endpoint))
@@ -369,6 +395,8 @@ class SettingsRepository internal constructor(
         s("v31_index_filter")?.let { raw -> editRestorable { p -> p[K.INDEX_FILTER] = raw } }
         b("stt_prefer_cost")?.let { setSttPreferCost(it) }
         s("stt_mai_provider")?.let { setMaiProvider(if (it == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER) }
+        s("stt_gemini_model")?.let { setGeminiModelOverride(it) }
+        s("stt_mai_model")?.let { setMaiModelOverride(it) }
         s("stt_engine")?.let { key -> SttEngineId.entries.firstOrNull { it.key == key }?.let { selectEngine(it) } }
     }
 
@@ -383,7 +411,7 @@ class SettingsRepository internal constructor(
         val RESTORE_HANDLED = setOf(
             "auto_voice", "auto_call", "min_sec", "budget_micros", "cell_limit", "providers", "default_template", "theme_mode",
             "v3_show_record_button", "v3_record_auto_process", "v3_home_sort", "v3_global_auto_rule", "v3_summary_language",
-            "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_engine",
+            "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_gemini_model", "stt_mai_model", "stt_engine",
         )
 
         fun normalizeFolder(f: String): String {

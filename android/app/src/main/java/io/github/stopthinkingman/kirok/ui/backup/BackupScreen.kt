@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +38,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import io.github.stopthinkingman.kirok.KirokApp
 import io.github.stopthinkingman.kirok.data.backup.BackupCrypto
+import io.github.stopthinkingman.kirok.data.backup.BackupEncryption
 import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.BackupRunner
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
@@ -133,16 +135,28 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
     }, { deleteOwn = false })
 
     // ---- file backup: password (suggested) → where to save
+    // The key stays in memory only; the intent to encrypt survives re-creation while the file picker is open, so a lost
+    // key stops the save (password asked again) instead of writing a plaintext file.
     var pendingKey by remember { mutableStateOf<BackupCrypto.Keyed?>(null) }
-    var includeAudio by remember { mutableStateOf(false) }
+    var pendingEncrypt by rememberSaveable { mutableStateOf(false) }
+    var includeAudio by rememberSaveable { mutableStateOf(false) }
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val key = pendingKey
+        val encrypt = pendingEncrypt
         pendingKey = null
+        pendingEncrypt = false
         if (uri == null) return@rememberLauncherForActivityResult
+        if (encrypt && key == null) {
+            // The picker already created an empty file: remove it, write nothing.
+            scope.launch(Dispatchers.IO) { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) } }
+            say(BackupException.KeyLost().message!!)
+            fileSheet = true
+            return@rememberLauncherForActivityResult
+        }
         busy = true
         scope.launch {
             try {
-                val n = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { g.backup.writeArchive(it, key, includeAudio) } }
+                val n = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { g.backup.writeArchive(it, encrypt, key, includeAudio) } }
                 say("백업 파일을 만들었습니다 · 녹음 ${n}개")
             } catch (e: Exception) {
                 runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
@@ -158,10 +172,11 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
         onDismiss = { fileSheet = false },
     ) { password ->
         fileSheet = false
+        pendingEncrypt = password != null
         scope.launch {
             pendingKey = password?.let { withContext(Dispatchers.Default) { BackupCrypto.newKey(it) } }
             password?.fill(' ')
-            create.launch(BackupRunner.fileName(System.currentTimeMillis(), pendingKey != null))
+            create.launch(BackupRunner.fileName(System.currentTimeMillis(), pendingEncrypt))
         }
     }
 
@@ -251,20 +266,36 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
                     if (settings.backupAudio && caps.backupAudio) GtListRow("오디오는 Wi‑Fi에서만") {
                         GtSwitch(settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
                     }
-                    GtListRow("첨부 사진도 백업") { GtSwitch(settings.backupPhotos, { scope.launch { repo.setBackupPhotos(it) } }) }
                     GtListRow("지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
+                }
+            }
+            GtListGroup(title = "백업 내용", footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
+                GtListRow("첨부 사진도 백업") {
+                    GtSwitch(settings.backupPhotos, { on ->
+                        scope.launch { repo.setBackupPhotos(on); if (settings.pcBackupActive) WorkScheduler.enqueueBackup(context) }
+                    })
                 }
             }
             GtListGroup(title = "파일·폴더 백업", footer = "클라우드 앱이 파일을 올릴 때는 모바일 데이터를 쓸 수 있습니다.") {
                 GtListRow("백업 파일 만들기", subtitle = "암호 설정 권장", enabled = !busy, onClick = { fileSheet = true })
-                GtListRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let { "지정됨" + if (settings.backupKey.isNullOrEmpty()) "" else " · 암호" } ?: "한 번 지정하면 원탭으로 백업",
+                GtListRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let {
+                    "지정됨" + when {
+                        !settings.backupKeyStored -> ""
+                        settings.backupKey.isEmpty() -> " · 암호를 다시 입력해 주세요"
+                        else -> " · 암호"
+                    }
+                } ?: "한 번 지정하면 원탭으로 백업",
                     chevron = true, onClick = { tree.launch(null) })
                 if (settings.backupSafTree != null) GtListRow("폴더에 지금 백업", enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
                         runCatching { g.backup.backupToFolder(includeAudio = false) }
                             .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
-                            .onFailure { say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다") }
+                            .onFailure {
+                                say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
+                                // The saved key no longer decrypts: ask for the password again (nothing was written).
+                                if (it is BackupException.KeyLost) settings.backupSafTree?.let { t -> folderPassword = Uri.parse(t) }
+                            }
                         busy = false
                     }
                 })

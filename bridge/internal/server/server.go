@@ -35,7 +35,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -89,6 +89,7 @@ func openBackup(cfg *config.Config) *backup.Store {
 		log.Printf("backup: disabled: %v", err)
 		return nil
 	}
+	opt.MarkdownDir = cfg.Sinks.Markdown.Dir
 	st, err := backup.Open(opt)
 	if err != nil {
 		log.Printf("backup: disabled: %v", err)

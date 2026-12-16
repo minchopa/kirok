@@ -115,3 +115,27 @@ func TestBackupValidate(t *testing.T) {
 		t.Errorf("Load overlap: %v", err)
 	}
 }
+
+func TestBackupSymlinkOverlap(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	c := DefaultBackup()
+	c.Enabled = true
+	for _, pair := range [][2]string{
+		{link, real}, {real, link},
+		{filepath.Join(link, "new", "child"), filepath.Join(real, "new")},
+		{filepath.Join(real, "new"), filepath.Join(link, "new", "child")},
+	} {
+		c.Dir = pair[0]
+		if err := c.Validate(pair[1]); err == nil {
+			t.Errorf("accepted %v", pair)
+		}
+	}
+	c.Dir = filepath.Join(real, "one")
+	if err := c.Validate(filepath.Join(link, "two")); err != nil {
+		t.Fatal(err)
+	}
+}

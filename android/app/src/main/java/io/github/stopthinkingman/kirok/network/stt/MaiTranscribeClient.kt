@@ -20,14 +20,18 @@ class MaiTranscribeClient(
     private val endpoint: String = "",
     private val preparer: AudioPreparer,
     internal val testBase: String? = null,
+    private val modelSpec: ModelSpec = ModelCatalog.BUILTIN_MAI,
 ) : TranscribeEngine {
     override val id = SttEngineId.MAI_2_5
+    override val caps: EngineCaps get() = EngineCaps(modelSpec.diarizeMaxMs, 1000, modelSpec.maxAudioMs, false)
+    override val modelWire: String get() = modelSpec.id
     private val client = http.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
         .readTimeout(15, TimeUnit.MINUTES).writeTimeout(5, TimeUnit.MINUTES).build()
     private val azure = provider == MaiProvider.AZURE
 
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript {
-        if (options.durationMs > MAI_MAX_MS) throw EngineException(MAI_TOO_LONG)
+        val maxAudioMs = modelSpec.maxAudioMs
+        if (maxAudioMs != null && options.durationMs > maxAudioMs) throw EngineException(MAI_TOO_LONG)
         if (azure && !validAzureEndpoint(endpoint)) throw EngineException("Azure 리소스 엔드포인트를 확인해 주세요.")
         return preparer.withAudio(audio) { source ->
             val terms = options.customVocabulary.take(1000)
@@ -36,7 +40,7 @@ class MaiTranscribeClient(
             if (azure) {
                 val definition = buildJsonObject {
                     putJsonArray("locales") { add("ko") }
-                    putJsonObject("enhancedMode") { put("enabled", true); put("model", "MAI-Transcribe-2.5") }
+                    putJsonObject("enhancedMode") { put("enabled", true); put("model", modelSpec.azureModel ?: modelSpec.id) }
                     putJsonObject("modelOptions") { put("timestamps", "word") }
                     putJsonObject("diarization") { put("enabled", true) }
                     if (terms.isNotEmpty()) putJsonObject("phraseList") { putJsonArray("phrases") { terms.forEach { add(it) } } }
@@ -45,7 +49,7 @@ class MaiTranscribeClient(
                 request.url((testBase ?: endpoint.trimEnd('/')) + "/speechtotext/transcriptions:transcribe?api-version=2025-10-15")
                     .header("Ocp-Apim-Subscription-Key", key)
             } else {
-                body.addFormDataPart("model", "microsoft/mai-transcribe-2.5")
+                body.addFormDataPart("model", modelSpec.openRouterId ?: modelSpec.id)
                     .addFormDataPart("response_format", "verbose_json")
                     .addFormDataPart("timestamp_granularities[]", "word")
                     .addFormDataPart("diarize", "true")
@@ -72,7 +76,7 @@ class MaiTranscribeClient(
                         }
                         lost()
                     }
-                    parseStt(Json.parseToJsonElement(it.body!!.string()).jsonObject, id, azure)
+                    parseStt(Json.parseToJsonElement(it.body!!.string()).jsonObject, id, azure, modelSpec.id)
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }

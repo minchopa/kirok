@@ -80,6 +80,7 @@ func runBackup(args []string, out io.Writer) error {
 		return nil
 	}
 	opt.Logf = func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }
+	opt.MarkdownDir = cfg.Sinks.Markdown.Dir
 	st, err := backup.Open(opt)
 	if err != nil {
 		return err

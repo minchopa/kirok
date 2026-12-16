@@ -36,6 +36,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
     private val attachments get() = File(files, "attachments")
     private val restoreRoot get() = File(files, "restore")
     val restoreAudioDir: File get() = File(restoreRoot, "audio").apply { mkdirs() }
+    private val restoreStaging get() = RestoreStaging(restoreRoot)
 
     companion object {
         /** Process-wide: one backup or restore at a time. */
@@ -132,10 +133,12 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
     fun audioBytes(): Long = sql.long("SELECT COALESCE(SUM(sizeBytes), 0) FROM recordings WHERE deletedAtMs IS NULL AND audioSha256 IS NOT NULL AND mediaUri NOT LIKE 'kirok-restored:%'") ?: 0
 
     /**
-     * Writes one `.kirokbackup` (optionally encrypted with [key]) to [out]. Returns the number of recordings. A fresh
-     * staging directory is used (never the PC state), deleted afterwards.
+     * Writes one `.kirokbackup` to [out], encrypted with [key] when [encrypt]. Returns the number of recordings. A fresh
+     * staging directory is used (never the PC state), deleted afterwards. [encrypt] without a key throws
+     * [BackupException.KeyLost] before a single byte is written (never a silent plaintext fallback).
      */
-    suspend fun writeArchive(out: OutputStream, key: BackupCrypto.Keyed?, includeAudio: Boolean): Int = withContext(Dispatchers.IO) {
+    suspend fun writeArchive(out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean): Int = withContext(Dispatchers.IO) {
+        val target = BackupEncryption.sink(out, encrypt, key)
         LOCK.withLock {
             val s = graph.settings.current()
             if (s.restoreInProgress) throw BackupException.Busy()
@@ -152,9 +155,8 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                     if (ok) u.ref.copy(audio = AudioRef(a!!.sha256, a.sizeBytes, a.mime)) else u.ref
                 }
                 val m = BackupSnapshots.manifest(refs, globals, device(s), System.currentTimeMillis(), ByteArray(4).also(random::nextBytes))
-                val target = if (key != null) BackupCrypto.encrypt(out, key) else out
                 BackupArchive.write(target, m, { sha -> stage.file(sha).takeIf(File::isFile)?.inputStream() }, entries)
-                if (key != null) target.close() else target.flush()
+                if (encrypt) target.close() else target.flush()
                 m.counts.recordings
             } finally {
                 stage.dir.deleteRecursively()
@@ -168,14 +170,15 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         val tree = s.backupSafTree?.let(Uri::parse) ?: throw BackupException.FolderLost()
         val granted = context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
         if (!granted) throw BackupException.FolderLost()
-        val key = s.backupKey?.let(BackupCrypto.Keyed::decode)
+        // Checked before the file is created: a stored key that cannot be read stops the backup (no plaintext file).
+        val key = BackupEncryption.folderKey(s.backupKeyStored, s.backupKey)
         val resolver = context.contentResolver
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val name = fileName(System.currentTimeMillis(), key != null)
         val doc = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", "$name.part")
             ?: throw BackupException.FolderLost()
         val n = try {
-            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key, includeAudio) }
+            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key != null, key, includeAudio) }
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, doc) }; throw e
         }
@@ -194,13 +197,11 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
 
     // ---- restore (§6.4)
 
-    /** A verified snapshot whose objects sit in `filesDir/restore/<snapshot_id>/objects`. */
+    /** A verified snapshot whose objects sit in an app-named `filesDir/restore/incoming-<uuid>/objects`. */
     data class Staged(val manifest: SnapshotManifest, val dir: File, val fromPc: String?, val audioInArchive: Set<String>) {
         val objects get() = File(dir, "objects")
         fun source() = ObjectSource { sha -> File(objects, sha).takeIf(File::isFile)?.inputStream() }
     }
-
-    private fun stagingFor(id: String) = File(restoreRoot, id).apply { File(this, "objects").mkdirs() }
 
     /** Downloads one PC snapshot and every object it references (hash-checked), nothing written to the DB. */
     suspend fun stageFromPc(deviceId: String, snapshotId: String? = null): Staged = withContext(Dispatchers.IO) {
@@ -210,31 +211,27 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
             ?: throw BackupException.NotABackup()
         val m = BackupFormat.parseManifest(bytes.decodeToString())
         if (m.snapshotId != id) throw BackupException.Corrupt("snapshot_id")
-        val dir = stagingFor(m.snapshotId)
-        val objects = File(dir, "objects")
-        for (sha in m.objectHashes()) {
-            val f = File(objects, sha)
-            if (f.isFile && BackupFormat.sha256(f) == sha) continue
-            c.getObject(sha, f)
+        val rs = restoreStaging
+        val dir = rs.newDir()
+        try {
+            val objects = File(dir, "objects")
+            for (sha in m.objectHashes()) c.getObject(sha, File(objects, sha))
+            File(dir, "manifest.json").writeBytes(bytes)
+            rs.mark(dir, m.snapshotId)
+            Staged(m, dir, deviceId, emptySet())
+        } catch (e: Exception) {
+            dir.deleteRecursively(); throw e
         }
-        File(dir, "manifest.json").writeBytes(bytes)
-        Staged(m, dir, deviceId, emptySet())
     }
 
     /** Opens a `.kirokbackup[.enc]` and extracts it into staging while verifying every entry (§5.3). */
     suspend fun stageFromFile(uri: Uri, password: CharArray?, wantAudio: Boolean): Staged = withContext(Dispatchers.IO) {
-        val tmp = File(restoreRoot, "incoming-${UUID.randomUUID()}").apply { File(this, "objects").mkdirs() }
-        try {
-            val v = context.contentResolver.openInputStream(uri)!!.use { raw ->
-                BackupArchive.read(BackupArchive.openPlain(raw) { password }, File(tmp, "objects"), restoreAudioDir) { wantAudio }
-            }
-            val dir = File(restoreRoot, v.manifest.snapshotId)
-            if (dir.exists()) dir.deleteRecursively()
-            if (!tmp.renameTo(dir)) throw BackupException.Corrupt("staging")
-            Staged(v.manifest, dir, null, if (wantAudio) v.audio else emptySet())
-        } catch (e: Exception) {
-            tmp.deleteRecursively(); throw e
+        val open = {
+            val raw = context.contentResolver.openInputStream(uri) ?: throw BackupException.NotABackup()
+            try { BackupArchive.openPlain(raw) { password } } catch (e: Exception) { raw.close(); throw e }
         }
+        val x = restoreStaging.stageArchive(open, wantAudio, restoreAudioDir)
+        Staged(x.manifest, x.dir, null, x.audio)
     }
 
     fun isEncrypted(uri: Uri): Boolean =
@@ -284,9 +281,11 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         val engine = RestoreEngine(sql, { null }, attachments)
         val committed = engine.committedSnapshot()
         var interrupted = false
+        val rs = restoreStaging
         restoreRoot.listFiles()?.filter { it.isDirectory && it.name != "audio" }?.forEach { dir ->
-            if (committed != null && dir.name == committed) {
-                RestoreEngine(sql, { sha -> File(dir, "objects/$sha").takeIf(File::isFile)?.inputStream() }, attachments).recover(dir.name)
+            val staged = rs.snapshotOf(dir)
+            if (committed != null && staged == committed) {
+                RestoreEngine(sql, { sha -> File(dir, "objects/$sha").takeIf(File::isFile)?.inputStream() }, attachments).recover(staged)
             } else if (s.restoreInProgress) {
                 interrupted = true
             }

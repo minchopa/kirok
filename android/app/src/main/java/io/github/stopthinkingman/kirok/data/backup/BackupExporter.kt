@@ -51,7 +51,7 @@ class BackupExporter(
     /** Resolves a `moments.photoPath` (relative to filesDir) to the private file; null = not ours / missing. */
     private val photoFile: (String) -> File?,
     private val secrets: List<String>,
-    private val includePhotos: Boolean,
+    val includePhotos: Boolean,
 ) {
     /** Recordings that could not be read even column by column (reported, never silently dropped). */
     val failed = mutableListOf<Long>()
@@ -187,6 +187,8 @@ data class BackupState(
     /** Audio whose file no longer matches its SHA: never uploaded again (§6.1 ⑤, R-25). */
     val audioMismatch: Set<String> = emptySet(),
     val lastFullMs: Long = 0,
+    /** The photo setting the cached units were serialized with; null (older state) or different → all re-serialized. */
+    val includePhotos: Boolean? = null,
 ) {
     @Serializable
     data class UnitState(val ref: UnitRef, val audio: AudioCandidate? = null)

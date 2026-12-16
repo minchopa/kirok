@@ -452,7 +452,7 @@ func TestBackupHealthCapabilities(t *testing.T) {
 	m := jsonOf(t, b)
 	c := m["capabilities"].(map[string]any)
 	lim := c["limits"].(map[string]any)
-	if m["version"] != "0.5.0" || c["backup"] != true || c["backup_audio"] != true || c["backup_format"] != float64(1) || lim["backup_object_mb"] != float64(64) || lim["backup_audio_mb"] != float64(500) {
+	if m["version"] != "0.5.1" || c["backup"] != true || c["backup_audio"] != true || c["backup_format"] != float64(1) || lim["backup_object_mb"] != float64(64) || lim["backup_audio_mb"] != float64(500) {
 		t.Fatalf("health: %s", b)
 	}
 	_, ts2, _ := newBackupServer(t, func(c *config.Config) { c.Backup.AllowAudio = false })

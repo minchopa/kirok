@@ -68,9 +68,12 @@ class PcBackup(
         val ids = exporter.recordingIds()
         val units = LinkedHashMap<String, BackupState.UnitState>()
         var exported = 0
+        // The photo setting changed (or is unknown): cached units would keep sending excluded photos (or miss new ones).
+        val photosChanged = state.includePhotos != exporter.includePhotos
         for (id in ids) {
             val cached = state.units[key(id)]
-            val fresh = o.full || cached == null || id in dirty ||
+            val fresh = o.full || photosChanged || cached == null || id in dirty ||
+                (!exporter.includePhotos && cached.ref.photos.isNotEmpty()) ||
                 !staging.file(cached.ref.objectSha).isFile || cached.ref.photos.any { !staging.file(it).isFile }
             val u = if (fresh) exporter.exportUnit(id)?.let { exported++; BackupState.UnitState(it.ref, it.audio) } else cached
             if (u != null) units[key(id)] = u
@@ -107,7 +110,7 @@ class PcBackup(
         onBridge.removeAll(missing.audio.toSet())
         // Nothing changed since the last commit: no new snapshot (retention keeps real history, not copies). An audio
         // upload below then replaces that same snapshot.
-        val unchanged = exported == 0 && dirty.isEmpty() && missing.objects.isEmpty() && !o.full && !o.confirmed &&
+        val unchanged = exported == 0 && !photosChanged && dirty.isEmpty() && missing.objects.isEmpty() && !o.full && !o.confirmed &&
             o.lastSnapshot?.let(BackupFormat.SNAPSHOT_ID::matches) == true
         if (unchanged) {
             snapshotId = o.lastSnapshot!!
@@ -124,7 +127,7 @@ class PcBackup(
         }
         // ④ text is safe: clear exactly the marks that were read before serializing (later edits stay marked).
         for ((id, at) in dirty) sql.exec("DELETE FROM backup_dirty WHERE recordingId = ? AND atMs = ?", listOf(id, at))
-        var newState = BackupState(kept, state.audioMismatch, if (o.full) clock() else state.lastFullMs)
+        var newState = BackupState(kept, state.audioMismatch, if (o.full) clock() else state.lastFullMs, exporter.includePhotos)
         BackupState.save(stateFile, newState)
         pruneStaging(kept.values, globals)
 

@@ -15,7 +15,7 @@ object BackupSettingsPolicy {
     val RESTORABLE = setOf(
         "auto_voice", "auto_call", "min_sec", "budget_micros", "cell_limit", "providers", "default_template", "theme_mode",
         "v3_show_record_button", "v3_record_auto_process", "v3_home_sort", "v3_global_auto_rule", "v3_summary_language",
-        "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_engine",
+        "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_gemini_model", "stt_mai_model", "stt_engine",
     )
 
     /** Device-bound: never exported. */
@@ -24,6 +24,7 @@ object BackupSettingsPolicy {
         "watch_folder_since", "excluded_folders", "vocab", "last_periodic", "last_scan", "bridge_capabilities_scoped",
         "v3_sources_migrated", "v3_todos_migrated", "v3_glossary_migrated", "v3_recorder_notice_shown", "v3_cross_ask_notice_shown",
         "v31_index_offer_shown", "v32_checklist_acked", "v32_checklist_hidden", "stt_azure_endpoint",
+        "stt_model_catalog_json", "stt_model_catalog_fetched_ms",
         // The backup feature's own settings.
         "backup_device_id", "backup_pc_enabled", "backup_audio", "backup_audio_wifi_only", "backup_photos", "backup_saf_tree",
         "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "backup_last_try_ms", "backup_fail_notified_ms",

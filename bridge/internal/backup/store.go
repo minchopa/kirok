@@ -121,6 +121,7 @@ func (e *ManifestError) Error() string { return "invalid manifest: " + e.Reason 
 
 // Options configures a Store. Sizes are in bytes so tests can use small values.
 type Options struct {
+	MarkdownDir     string
 	Dir             string
 	KeepSnapshots   int
 	KeepDaily       int
@@ -200,10 +201,26 @@ func Open(opt Options) (*Store, error) {
 	if opt.Dir == "" || !isAbs(opt.Dir) {
 		return nil, errors.New("backup dir must be absolute")
 	}
+	opt.Dir = filepath.Clean(opt.Dir)
+	if err := config.CheckBackupDirs(opt.Dir, opt.MarkdownDir); err != nil {
+		return nil, err
+	}
+	for p := opt.Dir; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("backup dir includes symlink %q", p)
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
 	if err := os.MkdirAll(opt.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	st, err := os.Stat(opt.Dir)
+	st, err := os.Lstat(opt.Dir)
 	if err != nil {
 		return nil, err
 	}

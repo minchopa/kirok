@@ -48,6 +48,7 @@ class BackupClientTest {
     /** Audio the fake bridge claims to have lost on the next commit (409 missing_objects with missing_audio). */
     private var loseAudioOnce: String? = null
     private val checkSizes = Collections.synchronizedList(mutableListOf<Int>())
+    private val checkBodies = Collections.synchronizedList(mutableListOf<String>())
 
     @Before
     fun setUp() {
@@ -57,7 +58,9 @@ class BackupClientTest {
                 val path = request.requestUrl!!.encodedPath
                 return when {
                     path == "/v1/backups/objects/check" -> {
-                        val o = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        val text = request.body.readUtf8()
+                        checkBodies += text
+                        val o = Json.parseToJsonElement(text).jsonObject
                         checkSizes += o["objects"]!!.jsonArray.size
                         fun miss(k: String) = o[k]!!.jsonArray.map { it.jsonPrimitive.content }.filter { it !in stored }
                         MockResponse().setBody("""{"missing_objects":${miss("objects").joinToString(",", "[", "]") { "\"$it\"" }},"missing_audio":${miss("audio").joinToString(",", "[", "]") { "\"$it\"" }}}""")
@@ -115,15 +118,47 @@ class BackupClientTest {
     private val staging by lazy { ObjectStaging(tmp.newFolder("staging")) }
 
     private fun run(
-        db: BackupTestDb, c: BackupClient, audio: List<ByteArray>, lastSnapshot: String? = null, allowedAudio: (Int) -> Boolean,
+        db: BackupTestDb, c: BackupClient, audio: List<ByteArray>, lastSnapshot: String? = null,
+        photos: File? = null, includePhotos: Boolean = false, allowedAudio: (Int) -> Boolean,
     ): Pair<PcBackup.Outcome, Int> = runBlocking {
         var asked = 0
         val port = object : PcBackup.AudioPort {
             override suspend fun allowed(sizeBytes: Long): Boolean = allowedAudio(asked++)
             override fun open(uri: String) = audio.getOrNull(uri.substringAfterLast('/').toInt() - 1)?.let(::ByteArrayInputStream)
         }
-        val pc = PcBackup(db, BackupExporter(db, staging, { null }, emptyList(), false), staging, c, stateFile, port)
+        val photoFile: (String) -> File? = { rel -> photos?.let { File(it, rel) } }
+        val pc = PcBackup(db, BackupExporter(db, staging, photoFile, emptyList(), includePhotos), staging, c, stateFile, port)
         pc.run(PcBackup.Options(DeviceInfo("a".repeat(32)), null, lastSnapshot)) to asked
+    }
+
+    /** Red-team P1: turning "첨부 사진도 백업" off must not reuse cached units that still reference the photos. */
+    @Test
+    fun photosOffReSerializesCachedUnitsAndSendsNoPhoto() {
+        val db = db(byteArrayOf(1, 2, 3))
+        val photos = tmp.newFolder("photos")
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 7, 7, 7, 0xFF.toByte(), 0xD9.toByte())
+        val photoSha = BackupFormat.sha256(jpeg)
+        File(photos, "1").mkdirs(); File(photos, "1/p.jpg").writeBytes(jpeg)
+        db.exec("INSERT INTO moments (recordingId, tMs, text, photoPath, origin, createdAtMs) VALUES (1, 9, '사진', '1/p.jpg', 'LIVE', 2)")
+
+        val (first, _) = run(db, client(), emptyList(), photos = photos, includePhotos = true) { false }
+        first as PcBackup.Outcome.Done
+        assertTrue("photo sent while on", requests.any { it.requestUrl!!.encodedPath == "/v1/backups/objects/$photoSha" })
+        assertTrue(manifests.last().contains(photoSha))
+
+        // No edit, no dirty mark: only the setting changed.
+        assertEquals(0L, db.count("SELECT COUNT(*) FROM backup_dirty"))
+        stored.clear() // a bridge that lost everything would be asked again for whatever the manifest references
+        requests.clear(); checkBodies.clear()
+        val (second, _) = run(db, client(), emptyList(), lastSnapshot = first.snapshotId, photos = photos, includePhotos = false) { false }
+        second as PcBackup.Outcome.Done
+        assertTrue("a new snapshot is committed", second.snapshotId != first.snapshotId)
+        assertTrue("manifest has no photo hash", !manifests.last().contains(photoSha))
+        assertTrue(checkBodies.isNotEmpty())
+        assertTrue("check lists no photo", checkBodies.none { it.contains(photoSha) })
+        assertEquals(0, requests.count { it.requestUrl!!.encodedPath.endsWith(photoSha) })
+        assertTrue("staging pruned", !staging.file(photoSha).exists())
+        db.close()
     }
 
     @Test

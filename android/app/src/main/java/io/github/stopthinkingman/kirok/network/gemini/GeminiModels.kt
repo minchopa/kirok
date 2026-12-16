@@ -22,8 +22,9 @@ data class TranscriptionOptions(
     val durationMs: Long,
     val customVocabulary: List<String> = emptyList(),
     val languageCodes: List<String> = listOf("ko-KR"),
+    val diarizeMaxMs: Long? = DIARIZATION_MAX_MS,
 ) {
-    val diarize: Boolean get() = durationMs in 1..DIARIZATION_MAX_MS
+    val diarize: Boolean get() = durationMs > 0 && (diarizeMaxMs == null || durationMs <= diarizeMaxMs)
 }
 
 /** Persistence hooks so a crash/reboot can resume without re-uploading (or re-billing). */

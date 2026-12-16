@@ -33,6 +33,7 @@ class GeminiTranscribeClient(
     private val http: OkHttpClient,
     private val apiKey: () -> String,
     baseUrl: String = DEFAULT_GEMINI_BASE_URL,
+    private val model: String = TRANSCRIBE_MODEL,
     private val chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE,
     private val pollIntervalMs: Long = 5_000,
     private val maxPollIntervalMs: Long = 30_000,
@@ -195,7 +196,7 @@ class GeminiTranscribeClient(
 
     fun buildInteractionRequest(file: RemoteFile, mimeType: String, options: TranscriptionOptions): JsonObject =
         buildJsonObject {
-            put("model", TRANSCRIBE_MODEL)
+            put("model", model)
             putJsonArray("input") {
                 add(buildJsonObject {
                     put("type", "audio")

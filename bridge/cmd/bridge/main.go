@@ -39,7 +39,7 @@ commands:
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 func main() {
 	if Version != "" {

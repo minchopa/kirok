@@ -81,10 +81,8 @@ func (c BackupConfig) Validate(markdownDir string) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(markdownDir) != "" {
-		if md, err := ExpandHome(markdownDir); err == nil && overlaps(dir, md) {
-			return errors.New("backup.dir must not be the same as, inside, or contain sinks.markdown.dir")
-		}
+	if err := CheckBackupDirs(dir, markdownDir); err != nil {
+		return err
 	}
 	switch {
 	case c.KeepSnapshots < 1 || c.KeepSnapshots > 100:
@@ -122,4 +120,53 @@ func overlaps(a, b string) bool {
 		ca, cb = strings.ToLower(ca), strings.ToLower(cb)
 	}
 	return inside(ca, cb) || inside(cb, ca)
+}
+
+// CheckBackupDirs checks an absolute backup path against the configured sink.
+func CheckBackupDirs(dir, markdownDir string) error {
+	if strings.TrimSpace(markdownDir) == "" {
+		return nil
+	}
+	md, err := ExpandHome(markdownDir)
+	if err != nil {
+		return err
+	}
+	md, err = filepath.Abs(md)
+	if err != nil {
+		return err
+	}
+	real, err := resolveExisting(dir)
+	if err != nil {
+		return fmt.Errorf("backup.dir: %w", err)
+	}
+	sink, err := resolveExisting(md)
+	if err != nil {
+		return fmt.Errorf("sinks.markdown.dir: %w", err)
+	}
+	if overlaps(dir, md) || overlaps(real, sink) {
+		return errors.New("backup.dir must not be the same as, inside, or contain sinks.markdown.dir")
+	}
+	return nil
+}
+
+// Resolve the deepest existing ancestor. Lstat keeps dangling links from
+// being mistaken for missing directories.
+func resolveExisting(path string) (string, error) {
+	suffix := ""
+	for {
+		_, err := os.Lstat(path)
+		if err == nil {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(real, suffix), nil
+		}
+		parent := filepath.Dir(path)
+		if !errors.Is(err, os.ErrNotExist) || parent == path {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(path), suffix)
+		path = parent
+	}
 }

@@ -94,7 +94,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (rec.durationMs > (client.caps.maxAudioMs ?: Long.MAX_VALUE)) return needsAction(rec, s, MAI_TOO_LONG)
         // A stale negative capability is refreshed by the live health check before every local POST.
         client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED }?.let { return needsAction(rec, s, it) }
-        val estimate = BudgetGuard(engine.microsPerMinute).estimateMicros(rec.durationMs)
+        val rate = s.effectiveMicrosPerMinute(engine)
+        val estimate = BudgetGuard(rate).estimateMicros(rec.durationMs)
         if (!resuming) {
             // B5: a restored row without its audio on this device can never be uploaded (and is never charged).
             if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
@@ -111,7 +112,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 return Outcome.DEFERRED
             }
             // New transcription confirmed: check the budget and book the estimate atomically, before any upload.
-            val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, engine.microsPerMinute) ?: return Outcome.DONE
+            val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, rate) ?: return Outcome.DONE
             if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
         } else {
             // Idempotent backfill: an interaction from an older run must be on the ledger exactly once.
@@ -174,6 +175,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 if (client.caps.maxVocabulary == 0 || resuming) emptyList() else if (s.glossaryMigrated) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.vocabulary(g.glossary.all()) else s.vocabulary,
                 max = client.caps.maxVocabulary,
             ),
+            diarizeMaxMs = client.caps.diarizeMaxMs,
         )
         return try {
             val transcript: Transcript = if (resuming) {
@@ -197,7 +199,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 client.transcribe(audio, options, listener)
             }
             transcript.usageMicros?.let { g.recordings.adjustCharge(id, it) }
-            onTranscribed(id, rec.displayName, transcript.copy(engine = engine.wire), s.bridgeConfigured)
+            onTranscribed(id, rec.displayName, transcript.copy(engine = client.modelWire), s.bridgeConfigured)
             if (engine == SttEngineId.LOCAL_COHERE) g.recordings.get(id)?.remoteFileName?.let { deleteRemote(id, it, s) }
             Outcome.DONE
         } catch (e: CancellationException) {
