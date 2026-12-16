@@ -27,6 +27,8 @@ class MigrationSqlTest {
 
     @Test
     fun schemaVersionsExported() {
+        assertEquals(4, schema(4)["version"]!!.jsonPrimitive.content.toInt())
+        assertTrue(sql(entity(4, "speaker_aliases"), "speaker_aliases").contains("`origin` TEXT NOT NULL DEFAULT 'user'"))
         assertEquals(2, schema(2)["version"]!!.jsonPrimitive.content.toInt())
     }
 

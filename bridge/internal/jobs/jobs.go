@@ -88,11 +88,13 @@ type Submission struct {
 	Order          []string // resolved provider order
 
 	// v0.3 (optional; validated by summary.CheckOptions before Submit).
-	Custom          *summary.CustomTemplate
-	Notes           []summary.Note
-	Glossary        []summary.GlossaryTerm
-	Language        string
-	IncludeEvidence bool
+	Custom               *summary.CustomTemplate
+	Notes                []summary.Note
+	Glossary             []summary.GlossaryTerm
+	Language             string
+	AutoIncludeInterview bool
+	SpeakerIDs           []summary.SpeakerID
+	IncludeEvidence      bool
 }
 
 // Options returns the summary options of s (evidence prepared against the
@@ -100,7 +102,7 @@ type Submission struct {
 func (s Submission) Options() summary.Options {
 	o := summary.Options{
 		IncludeMindmap: s.IncludeMindmap, Custom: s.Custom, Notes: s.Notes, Glossary: s.Glossary,
-		Language: s.Language, IncludeEvidence: s.IncludeEvidence,
+		AutoIncludeInterview: s.AutoIncludeInterview, SpeakerIDs: s.SpeakerIDs, Transcript: s.Transcript, Meta: s.Meta, Language: s.Language, IncludeEvidence: s.IncludeEvidence,
 	}
 	summary.PrepareEvidence(&o, s.Transcript)
 	return o

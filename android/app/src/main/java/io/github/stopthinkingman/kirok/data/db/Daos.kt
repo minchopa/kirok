@@ -155,7 +155,7 @@ interface SpeakerAliasDao {
     suspend fun deleteFor(recordingId: Long)
 
     /** Name presets for the speaker sheet: most used aliases across recordings (§6.4, no extra storage). */
-    @Query("SELECT alias FROM speaker_aliases GROUP BY alias ORDER BY COUNT(*) DESC, alias LIMIT :limit")
+    @Query("SELECT alias FROM speaker_aliases WHERE origin='user' AND alias != '' GROUP BY alias ORDER BY COUNT(*) DESC, alias LIMIT :limit")
     suspend fun topAliases(limit: Int = 12): List<String>
 }
 

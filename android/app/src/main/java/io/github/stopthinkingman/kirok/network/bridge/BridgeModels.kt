@@ -64,6 +64,8 @@ data class BridgeCapabilities(
     val summaryLanguage: Boolean = false,
     val askMulti: Boolean = false,
     val polish: Boolean = false,
+    @SerialName("speaker_labels") val speakerLabels: Boolean = false,
+    @SerialName("auto_interview") val autoInterview: Boolean = false,
     val transcribe: Boolean = false,
     val updates: Boolean = false,
     val transcribeEngine: String? = null,
@@ -83,6 +85,7 @@ data class SummaryMeta(
     @SerialName("duration_sec") val durationSec: Double? = null,
     @SerialName("recorded_at") val recordedAt: String? = null,
     val speakers: List<String> = emptyList(),
+    val counterparty: String? = null,
 )
 
 @Serializable
@@ -102,6 +105,8 @@ data class SummaryRequest(
     val notes: List<NoteWire>? = null,
     val glossary: List<GlossaryWire>? = null,
     @SerialName("include_evidence") val includeEvidence: Boolean? = null,
+    @SerialName("speaker_ids") val speakerIds: List<String>? = null,
+    @SerialName("auto_include_interview") val autoIncludeInterview: Boolean? = null,
 )
 
 @Serializable

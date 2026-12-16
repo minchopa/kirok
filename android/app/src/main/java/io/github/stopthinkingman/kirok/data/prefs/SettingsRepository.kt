@@ -81,6 +81,7 @@ class SettingsRepository internal constructor(
         val HOME_SORT = stringPreferencesKey("v3_home_sort")
         val GLOBAL_AUTO_RULE = stringPreferencesKey("v3_global_auto_rule")
         val SUMMARY_LANGUAGE = stringPreferencesKey("v3_summary_language")
+        val LOCK_CALLS = booleanPreferencesKey("lock_calls")
         val WIFI_ONLY = booleanPreferencesKey("v31_wifi_only")
         val INDEX_OFFER = booleanPreferencesKey("v31_index_offer_shown")
         val INDEX_FILTER = stringPreferencesKey("v31_index_filter")
@@ -140,6 +141,7 @@ class SettingsRepository internal constructor(
             homeSort = this[K.HOME_SORT] ?: d.homeSort,
             globalAutoRule = this[K.GLOBAL_AUTO_RULE],
             summaryLanguage = this[K.SUMMARY_LANGUAGE] ?: d.summaryLanguage,
+            lockCalls = this[K.LOCK_CALLS] ?: false,
             wifiOnly = this[K.WIFI_ONLY] ?: d.wifiOnly,
             indexOfferShown = this[K.INDEX_OFFER] ?: false,
             indexFilter = this[K.INDEX_FILTER],
@@ -189,6 +191,7 @@ class SettingsRepository internal constructor(
     suspend fun setHomeSort(name: String) = store.edit { it[K.HOME_SORT] = name }
     suspend fun setGlobalAutoRule(json: String?) = store.edit { if (json == null) it.remove(K.GLOBAL_AUTO_RULE) else it[K.GLOBAL_AUTO_RULE] = json }
     suspend fun setSummaryLanguage(code: String) = store.edit { it[K.SUMMARY_LANGUAGE] = code }
+    suspend fun setLockCalls(v: Boolean) = store.edit { it[K.LOCK_CALLS] = v }
     suspend fun setWifiOnly(v: Boolean) = store.edit { it[K.WIFI_ONLY] = v }
     suspend fun setIndexOfferShown() = store.edit { it[K.INDEX_OFFER] = true }
     /** N8: only a [io.github.stopthinkingman.kirok.data.index.SavedIndexFilter] (period, length, kind) is ever stored here. */

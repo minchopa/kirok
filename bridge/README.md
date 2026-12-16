@@ -46,14 +46,14 @@ $env:Path = "$bin;$env:Path"
 
 ## 소스 빌드 (Go 1.27, Bash)
 
-`bridge/`에서 `./scripts/build-release.sh 0.4.2`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
+`bridge/`에서 `./scripts/build-release.sh 0.4.3`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
 
 ```sh
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.4.2 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.4.2" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.4.3 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.4.3" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -261,6 +261,19 @@ providers:
   - 새 입력은 모두 `<glossary>`, `<notes>`, `<template>` 데이터 블록 안에만 들어가며 꺾쇠가 치환된다. 로그에는 개수만 남는다.
 - `POST /v1/ask` 선택 필드 `sources [{ref:"r<n>", title, recorded_at, summary≤1000자, excerpt≤4000자}]`(최대 40개, 있으면 `transcript` 생략 가능), `glossary`. 인용은 `{ref, u, t, quote}`(보낸 ref 밖 인용은 버림, 최대 6개). `sources`가 없으면 v0.2와 동일.
 - `POST /v1/polish` `{idempotency_key, utterances:[{u, text}] (1~60개·합계 12000자), glossary, provider, fallback_order}` → 202 `{job_id}`; `GET /v1/polish/{id}` → 요약과 같은 작업 형식, 결과 `{"utterances":[{u, text}]}`. 돌려준 번호 집합이 요청과 같고 발화별 길이가 원문의 30%~120%가 아니면 `invalid_output`(폴백). 요약과 같은 직렬 큐·메모리 캐시를 쓴다.
+
+### v0.4.3 화자 식별과 인터뷰 자동 분류
+
+`GET /v1/health`의 `capabilities.speaker_labels`, `capabilities.auto_interview`가 각각 true일 때 해당 기능을 요청할 수 있습니다.
+
+| 방향 | 필드 | 설명 |
+|---|---|---|
+| 요청 | `speaker_ids` | 이름이 없는 화자의 `[{id,label}]`. 전사문 표기가 ID와 같으면 문자열 배열도 허용합니다. 최대 12명, 각 값 1~64자이며 중복이나 형식 오류가 있으면 식별만 생략합니다. |
+| 요청 | `meta.counterparty` | 통화 상대 이름 힌트입니다. 전화번호는 생략하세요. |
+| 요청 | `auto_include_interview` | true이면 auto가 기존 4종과 interview 중 내용에 맞는 유형을 선택합니다. 통화 폴더에서 애매하면 call을 선택합니다. |
+| 결과 | `speaker_labels` | 유효한 화자 목록을 요청한 경우에만 `[{id,name,confidence}]`를 반환합니다. 이름은 최대 30자이고 high와 medium만 남습니다. 앱은 high만 적용합니다. |
+
+통화 폴더 녹음은 분류 결과와 관계없이 `include_call=false`인 싱크에서 제외됩니다.
 
 ## CLI 실행 방식 (이 PC 버전에서 `--help`로 확인)
 

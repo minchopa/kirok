@@ -42,7 +42,9 @@ object SummaryPlanner {
         val caps = s.bridgeCapabilities
         if (rec.summaryTemplate != RecordingType.AUTO && rec.summaryTemplate != RecordingType.CUSTOM) return builtin(rec.summaryTemplate)
         usable(source?.defaultTemplateKey, caps, customOf)?.let { return it }
-        if (rec.source == RecordingSource.CALL) return builtin(RecordingType.CALL)
+        if (rec.source == RecordingSource.CALL) return builtin(
+            if (caps.autoInterview && !s.lockCalls) RecordingType.AUTO else RecordingType.CALL,
+        )
         if (rec.includeMindmap != null) return builtin(RecordingType.AUTO) // v2: explicit re-summary with AUTO
         if (caps.supportsTemplate(s.defaultTemplate.wire)) return builtin(s.defaultTemplate)
         return builtin(RecordingType.AUTO)

@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GlossaryTermEntity::class, AskThreadEntity::class, AskThreadMessageEntity::class, AskThreadSourceEntity::class,
         CollectionEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,7 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
          */
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "kirok.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.STATEMENTS.forEach(db::execSQL)
                 })
@@ -55,6 +55,11 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 DbMigrations.V1_TO_V2.forEach(db::execSQL)
             }
+        }
+
+        const val ADD_ORIGIN = "ALTER TABLE speaker_aliases ADD COLUMN origin TEXT NOT NULL DEFAULT 'user'"
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = db.execSQL(ADD_ORIGIN)
         }
 
         val MIGRATION_2_3: Migration = object : Migration(2, 3) {

@@ -58,7 +58,8 @@ private val SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettings: () -> Unit, initialJumpMs: Long? = null, onMap: (Boolean) -> Unit) {
     val vm: DetailViewModel = viewModel(key = "detail-$id", factory = DetailViewModel.factory(LocalContext.current.applicationContext as android.app.Application, id))
     val data by vm.data.collectAsState()
-    val aliases by vm.aliases.collectAsState()
+    val rawAliases by vm.aliases.collectAsState()
+    val aiSpeakers by vm.aiSpeakers.collectAsState()
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
@@ -88,6 +89,10 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     val templates by vm.templates.collectAsState()
     val moments by vm.moments.collectAsState()
     val edits by vm.edits.collectAsState()
+    val defaults = remember(d.transcript, edits) {
+        SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.mapNotNull { it.speaker }, emptyMap())
+    }
+    val aliases = defaults + rawAliases.filterValues { it.isNotBlank() }
     val effective = remember(d.transcript, edits) { d.transcript?.let { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(it, edits) }.orEmpty() }
     val summary = remember(d, selectedChip) { (selectedChip?.result ?: d.summary)?.copy(title = title) }
     val exportTranscript = remember(d.transcript, effective) { d.transcript?.let { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.toTranscript(it, effective) } }
@@ -234,7 +239,7 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             }) { Text("다시 만들기") }
         }
         "replace" -> FindReplaceSheet(effective, vm, ::close)
-        "speakers" -> SpeakerSheet(effective, aliases, r.counterpart, vm, ::close)
+        "speakers" -> SpeakerSheet(effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close)
         "moment" -> MomentSheet(momentAt, vm, ::close)
         "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "전사문, 요약, 메모와 대화가 삭제됩니다. 원본 파일은 그대로 남으며 자동으로 다시 나타나지 않습니다. 공유로 가져온 사본은 함께 삭제됩니다.", "삭제", { vm.delete(); close() }, ::close)
     }

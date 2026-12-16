@@ -82,6 +82,9 @@ data class EvidenceRef(val section: String, val index: Int, val sub: Int = -1, v
 data class SummarySection(val title: String, val items: List<String>, val isTodo: Boolean = false, val key: String = "", val group: Int = -1)
 
 @Serializable
+data class SpeakerLabel(val id: String, val name: String, val confidence: String)
+
+@Serializable
 data class SummaryResult(
     val title: String,
     val type: RecordingType,
@@ -95,6 +98,7 @@ data class SummaryResult(
     val brief: BriefSection? = null,
     /** AI-generated mind map (new bridges with `include_mindmap`); null → built locally. */
     val mindmap: MindNode? = null,
+    val speakerLabels: List<SpeakerLabel> = emptyList(),
     // ---- v3
     val custom: CustomSection? = null,
     /** Validated evidence (empty for old results / old bridges → no chips). */
@@ -301,6 +305,12 @@ object SummaryParser {
             )
         }?.takeIf { type == RecordingType.CUSTOM || it.sections.isNotEmpty() }
         val base = SummaryResult(
+            speakerLabels = (obj["speaker_labels"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val o = element as? JsonObject ?: return@mapNotNull null
+                fun field(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                SpeakerLabel(field("id") ?: return@mapNotNull null, field("name") ?: return@mapNotNull null,
+                    field("confidence") ?: return@mapNotNull null)
+            },
             title = title.trim(),
             type = type,
             summary = summary.trim(),

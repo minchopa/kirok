@@ -56,9 +56,10 @@ object EffectiveTranscript {
      * `[u12 03:12] 김팀장: …` so results can point back at utterances.
      */
     fun format(list: List<EffectiveUtterance>, aliases: Map<String, String>, numbered: Boolean = false, timed: Boolean = true): String {
+        val names = SpeakerLabels.names(list.mapNotNull { it.originalSpeaker } + speakers(list), aliases)
         if (list.size == 1 && list[0].wordStart == WHOLE) return list[0].text
         return list.joinToString("\n") { u ->
-            val who = if (u.speaker != null) SpeakerLabels.display(u.speaker, aliases) + ": " else ""
+            val who = if (u.speaker != null) SpeakerLabels.display(u.speaker, names) + ": " else ""
             val ts = TranscriptFormatter.timestamp(u.startMs)
             when {
                 numbered -> "[u${u.n} $ts] $who${u.text}"

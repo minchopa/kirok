@@ -93,6 +93,10 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val aiSpeakers = g.recordings.observeAliases(id)
+        .map { rows -> rows.filter { it.origin == "ai" }.map { it.speaker }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     val aliases: StateFlow<Map<String, String>> = g.recordings.observeAliases(id)
         .map { list -> list.associate { it.speaker to it.alias } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
@@ -356,7 +360,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             try {
                 val s = g.settings.current()
                 if (!bridgeAllowedNow()) { askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED); return@launch }
-                val aliases = aliases.value
+                val aliases = SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.value.mapNotNull { it.speaker }, aliases.value)
                 val transcript = d.transcript?.let { EffectiveTranscript.format(EffectiveTranscript.build(it, edits.value), aliases) }
                     ?: d.rec.transcriptText.orEmpty()
                 val history = AskLogic.history(g.recordings.askHistory(id))

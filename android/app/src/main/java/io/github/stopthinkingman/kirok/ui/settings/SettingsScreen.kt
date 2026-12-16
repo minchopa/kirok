@@ -125,6 +125,11 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
                     save { repo.setMonthlyBudgetMicros(Money.usdToMicros(it)) }
                 }
             }
+            GtListGroup(title = "요약 유형") {
+                GtListRow("통화 폴더는 항상 통화로 고정") {
+                    GtSwitch(settings.lockCalls, { on -> save { repo.setLockCalls(on) } })
+                }
+            }
             GtListGroup(title = "네트워크", footer = "켜면 모바일 데이터·테더링에서는 전사, 요약, 정리본, 질문을 보내지 않습니다. Wi‑Fi에 연결되면 전사와 요약은 자동으로 이어집니다.") {
                 GtListRow("Wi‑Fi에서만 전사·요약 실행") {
                     GtSwitch(settings.wifiOnly, { on ->

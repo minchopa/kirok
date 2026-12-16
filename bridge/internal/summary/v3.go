@@ -84,6 +84,9 @@ func runes(s string) int { return utf8.RuneCountInString(s) }
 // CheckOptions validates and normalizes the v0.3 fields of o for template.
 // A custom_template on a non-custom template is dropped (ignored).
 func CheckOptions(template string, o *Options) error {
+	if !validSpeakers(o.SpeakerIDs) {
+		o.SpeakerIDs = nil
+	}
 	if template == TemplateCustom {
 		c := o.Custom
 		if c == nil {
@@ -199,7 +202,7 @@ func PrepareEvidence(o *Options, transcript string) {
 
 // HasExtras reports whether any v0.3 field is set.
 func (o Options) HasExtras() bool {
-	return o.Custom != nil || len(o.Notes) > 0 || len(o.Glossary) > 0 || o.Language != "" || o.IncludeEvidence
+	return o.AutoIncludeInterview || len(o.SpeakerIDs) > 0 || o.Meta.Counterparty != "" || o.Custom != nil || len(o.Notes) > 0 || len(o.Glossary) > 0 || o.Language != "" || o.IncludeEvidence
 }
 
 // ExtrasHash is a stable hash of the v0.3 inputs ("" when none are set),
@@ -209,12 +212,15 @@ func (o Options) ExtrasHash() string {
 		return ""
 	}
 	b, _ := json.Marshal(struct {
-		Custom   *CustomTemplate `json:"c"`
-		Notes    []Note          `json:"n"`
-		Glossary []GlossaryTerm  `json:"g"`
-		Language string          `json:"l"`
-		Evidence bool            `json:"e"`
-	}{o.Custom, o.Notes, o.Glossary, o.Language, o.IncludeEvidence})
+		Custom       *CustomTemplate `json:"c"`
+		Notes        []Note          `json:"n"`
+		Glossary     []GlossaryTerm  `json:"g"`
+		Language     string          `json:"l"`
+		Evidence     bool            `json:"e"`
+		Auto         bool            `json:"a,omitempty"`
+		Speakers     []SpeakerID     `json:"s,omitempty"`
+		Counterparty string          `json:"p,omitempty"`
+	}{o.Custom, o.Notes, o.Glossary, o.Language, o.IncludeEvidence, o.AutoIncludeInterview, o.SpeakerIDs, o.Meta.Counterparty})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

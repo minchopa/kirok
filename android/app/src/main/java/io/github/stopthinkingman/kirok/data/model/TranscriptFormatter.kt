@@ -12,8 +12,9 @@ object TranscriptFormatter {
     /** Speaker-labelled text ("[00:12] 김팀장: ...") with user aliases applied; plain text if not diarized. */
     fun format(t: Transcript, aliases: Map<String, String> = emptyMap()): String {
         if (t.words.isEmpty()) return t.text
+        val names = SpeakerLabels.names(t.speakers, aliases)
         return t.utterances().joinToString("\n") { u ->
-            val who = if (u.speaker != null) SpeakerLabels.display(u.speaker, aliases) + ": " else ""
+            val who = if (u.speaker != null) SpeakerLabels.display(u.speaker, names) + ": " else ""
             "[${timestamp(u.startMs)}] $who${u.text}"
         }
     }

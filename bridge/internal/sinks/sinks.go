@@ -122,6 +122,7 @@ func (d *Dispatcher) Dispatch(r Record) int {
 	if json.Unmarshal(r.Result, &header) != nil {
 		return 0
 	}
+	// The call folder remains private even when auto selects interview or meeting.
 	call := strings.EqualFold(strings.TrimSpace(r.Meta.FolderType), "call") || header.Type == "call" || r.Variant == "call"
 	d.mu.Lock()
 	defer d.mu.Unlock()

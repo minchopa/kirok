@@ -131,14 +131,15 @@ class RecordingRepository(private val db: AppDatabase) {
     // Speakers
     fun observeAliases(id: Long) = db.speakerAliases().observe(id)
     suspend fun aliases(id: Long): Map<String, String> = db.speakerAliases().list(id).associate { it.speaker to it.alias }
-    suspend fun setAlias(id: Long, speaker: String, alias: String) {
-        if (alias.isBlank()) db.speakerAliases().delete(id, speaker)
-        else db.speakerAliases().upsert(SpeakerAliasEntity(id, speaker, alias.trim()))
+    suspend fun setAlias(id: Long, speaker: String, alias: String) = db.withTransaction {
+        db.speakerAliases().upsert(SpeakerAliasEntity(id, speaker, alias.trim()))
+        update(id) { it.copy(transcriptRev = it.transcriptRev + 1) }
+        Unit
     }
     suspend fun swapAliases(id: Long, a: String, b: String, defaultA: String, defaultB: String) = db.withTransaction {
         val m = aliases(id)
-        val aliasA = m[a] ?: defaultA
-        val aliasB = m[b] ?: defaultB
+        val aliasA = m[a]?.takeIf { it.isNotBlank() } ?: defaultA
+        val aliasB = m[b]?.takeIf { it.isNotBlank() } ?: defaultB
         setAlias(id, a, aliasB)
         setAlias(id, b, aliasA)
     }

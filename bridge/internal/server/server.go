@@ -34,7 +34,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.4.2"
+var Version = "0.4.3"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -128,6 +128,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"fallback_order": s.cfg.FallbackOrder,
 		"version":        Version,
 		"capabilities": map[string]any{
+			"auto_interview": true, "speaker_labels": true,
 			"updates":          s.updates.Config.Enabled,
 			"transcribe":       s.cfg.Transcribe.Enabled && s.cfg.Transcribe.Validate() == nil,
 			"transcribe_model": s.cfg.Transcribe.Model,
@@ -152,15 +153,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 type submitRequest struct {
-	RecordingID    string       `json:"recording_id"`
-	NoSink         bool         `json:"no_sink"`
-	IdempotencyKey string       `json:"idempotency_key"`
-	Provider       string       `json:"provider"`
-	FallbackOrder  []string     `json:"fallback_order"`
-	Template       string       `json:"template"`
-	Transcript     string       `json:"transcript"`
-	Meta           summary.Meta `json:"meta"`
-	IncludeMindmap bool         `json:"include_mindmap"`
+	AutoIncludeInterview bool            `json:"auto_include_interview"`
+	SpeakerIDs           json.RawMessage `json:"speaker_ids"`
+	RecordingID          string          `json:"recording_id"`
+	NoSink               bool            `json:"no_sink"`
+	IdempotencyKey       string          `json:"idempotency_key"`
+	Provider             string          `json:"provider"`
+	FallbackOrder        []string        `json:"fallback_order"`
+	Template             string          `json:"template"`
+	Transcript           string          `json:"transcript"`
+	Meta                 summary.Meta    `json:"meta"`
+	IncludeMindmap       bool            `json:"include_mindmap"`
 
 	// v0.3 (optional).
 	CustomTemplate  *summary.CustomTemplate `json:"custom_template"`
@@ -186,7 +189,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "template must be auto, call, meeting, lecture, memo, interview, brief or custom")
 		return
 	}
-	opts := summary.Options{Custom: req.CustomTemplate, Notes: req.Notes, Glossary: req.Glossary, Language: req.Language, IncludeEvidence: req.IncludeEvidence}
+	opts := summary.Options{SpeakerIDs: summary.DecodeSpeakers(req.SpeakerIDs), AutoIncludeInterview: req.AutoIncludeInterview, Custom: req.CustomTemplate, Notes: req.Notes, Glossary: req.Glossary, Language: req.Language, IncludeEvidence: req.IncludeEvidence}
 	if err := summary.CheckOptions(req.Template, &opts); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -209,6 +212,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		IncludeMindmap: req.IncludeMindmap,
 		Order:          order,
 
+		SpeakerIDs: opts.SpeakerIDs, AutoIncludeInterview: opts.AutoIncludeInterview,
 		Custom:          opts.Custom,
 		Notes:           opts.Notes,
 		Glossary:        opts.Glossary,
@@ -442,7 +446,7 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "bad_request", "template and recording identity required")
 		return
 	}
-	result, err := summary.Validate(req.Template, summary.Options{IncludeMindmap: true, Custom: req.CustomTemplate}, req.Result)
+	result, err := summary.Validate(req.Template, summary.Options{AutoIncludeInterview: true, IncludeMindmap: true, Custom: req.CustomTemplate}, req.Result)
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid summary result")
 		return

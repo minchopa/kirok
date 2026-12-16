@@ -1,6 +1,8 @@
 package io.github.stopthinkingman.kirok.data.summaries
 
 import androidx.room.withTransaction
+import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
+import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.SummaryEntity
@@ -116,6 +118,7 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
      */
     suspend fun saveResult(
         id: Long, r: SummaryResult, provider: String?, inputRev: Int, notesHash: String?, primaryFlow: Boolean,
+        requested: Map<String, String> = emptyMap(),
     ): RecordingEntity? = db.withTransaction {
         val now = clock()
         val row = dao.get(id) ?: return@withTransaction null
@@ -144,6 +147,16 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
         }
         dao.update(target)
         if (!makePrimary) return@withTransaction rec
+        if (primaryFlow && requested.isNotEmpty() && rec.transcriptRev == inputRev) {
+            val aliases = db.speakerAliases()
+            val existing = aliases.list(rec.id)
+            val users = existing.filter { it.origin == "user" }.map { it.speaker }.toSet()
+            val names = requested.entries.associate { it.value to it.key } +
+                existing.associate { it.speaker to it.alias }
+            SpeakerLabels.accepted(r.speakerLabels, requested, users, names).forEach { (id, name) ->
+                aliases.upsert(SpeakerAliasEntity(rec.id, id, name, "ai"))
+            }
+        }
         val projected = project(rec, r, now)
         val final = if (primaryFlow && rec.state != RecordingState.DONE && RecordingStateMachine.canTransition(rec.state, RecordingState.DONE)) {
             projected.copy(state = RecordingState.DONE, stateReason = null)

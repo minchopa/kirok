@@ -69,6 +69,7 @@ data class AppSettings(
     // ---- v3.1
     /** §1.1: transcription/summary/polish/Ask only on an unmetered network (default off = v3 behaviour). */
     val wifiOnly: Boolean = false,
+    val lockCalls: Boolean = false,
     /** §2.2: the one-time home card with the automatic device index result. */
     val indexOfferShown: Boolean = false,
     /** §2.5: last index filter — period, length and kind only (JSON of [io.github.stopthinkingman.kirok.data.index.SavedIndexFilter]). */

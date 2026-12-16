@@ -130,7 +130,12 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         try {
             if (!client.isConfigured) throw BridgeException.NotConfigured()
             g.recordings.transition(rec.id, RecordingState.SUMMARIZING, "요약 중") ?: return Outcome.OK
-            val verified = verifyTemplates(s, rec.summaryTemplate) {
+            val settings = if (rec.summaryTemplate.requiresNewBridge || s.defaultTemplate.requiresNewBridge) s else {
+                val caps = runCatching { client.health().capabilities }.getOrDefault(s.bridgeCapabilities)
+                if (caps != s.bridgeCapabilities) g.settings.setBridgeCapabilities(s, caps)
+                s.copy(bridgeCapabilities = caps)
+            }
+            val verified = verifyTemplates(settings, rec.summaryTemplate) {
                 client.health().capabilities.also { g.settings.setBridgeCapabilities(s, it) }
             }
             if (verified == null) {
@@ -157,7 +162,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val fallback = if (rec.source == RecordingSource.CALL) RecordingType.CALL else RecordingType.MEMO
             val result = SummaryParser.parse(out, if (choice.custom != null) RecordingType.CUSTOM else fallback, rec.durationMs, built.maxU)
             // Deleted meanwhile (tombstone) → dropped in the transaction, and nobody gets notified about it.
-            val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true)
+            val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true, requested = built.requested)
             if (saved != null) Notifications.summaryDone(applicationContext, rec.id, result.copy(title = saved.title ?: result.title))
             return Outcome.OK
         } catch (e: CancellationException) {
@@ -235,13 +240,17 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    private class Built(val request: SummaryRequest, val maxU: Int?, val notesHash: String?)
+    private class Built(val request: SummaryRequest, val maxU: Int?, val notesHash: String?, val requested: Map<String, String>)
 
     private suspend fun buildRequest(rec: RecordingEntity, row: SummaryEntity, choice: SummaryPlanner.Choice, s: AppSettings): Built {
-        val aliases = g.recordings.aliases(rec.id)
+        val users = g.db.speakerAliases().list(rec.id).filter { it.origin == "user" }.associate { it.speaker to it.alias }
         val caps = s.bridgeCapabilities
         val parsed = rec.transcriptJson?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
         val effective = parsed?.let { EffectiveTranscript.build(it, g.db.transcriptEdits().list(rec.id)) }
+        val active = EffectiveTranscript.speakers(effective.orEmpty())
+        val aliases = SpeakerLabels.names(parsed?.speakers.orEmpty() + active, users)
+        // String IDs must match the transcript. Translate them back to stable raw IDs only on receipt.
+        val requested = SpeakerLabels.requested(active, aliases, users.keys, caps.speakerLabels)
         val numbered = caps.evidence && parsed != null && parsed.words.isNotEmpty()
         val transcript = effective?.let { EffectiveTranscript.format(it, aliases, numbered = numbered) } ?: rec.transcriptText.orEmpty()
         val includeMindmap = caps.mindmap && row.includeMindmap != false && choice.custom?.includeMindmap != false
@@ -256,7 +265,11 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             fallbackOrder = s.providerPriority,
             template = choice.wire,
             transcript = transcript,
-            meta = rec.summaryMeta(speakers),
+            meta = rec.summaryMeta(speakers).copy(counterparty = rec.counterpart?.trim()?.takeIf {
+                requested.isNotEmpty() && it.isNotBlank() && !it.matches(Regex("[+0-9 ()-]+"))
+            }),
+            speakerIds = requested.keys.toList().takeIf { it.isNotEmpty() },
+            autoIncludeInterview = true.takeIf { caps.autoInterview && choice.wire == RecordingType.AUTO.wire },
             includeMindmap = if (includeMindmap) true else null,
             customTemplate = choice.custom?.let(SummaryPlanner::customWire),
             language = language,
@@ -266,7 +279,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         )
         val audioSha = rec.audioSha256 ?: Hashing.sha256Hex(rec.transcriptText.orEmpty())
         val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))
-        return Built(request, if (numbered) effective!!.lastIndex else null, if (caps.notes) SummaryPlanner.notesHash(notes) else null)
+        return Built(request, if (numbered) effective!!.lastIndex else null, if (caps.notes) SummaryPlanner.notesHash(notes) else null, requested)
     }
 
     companion object {

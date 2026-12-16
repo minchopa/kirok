@@ -84,7 +84,7 @@ func askBody(extra map[string]any) []byte {
 func TestHealthCapabilities(t *testing.T) {
 	ts := newTestServer(t, nil)
 	_, m := do(t, "GET", ts.URL+"/v1/health", "Bearer "+token, nil)
-	if m["version"] != Version || Version != "0.4.2" {
+	if m["version"] != Version || Version != "0.4.3" {
 		t.Errorf("version = %v", m["version"])
 	}
 	c, ok := m["capabilities"].(map[string]any)

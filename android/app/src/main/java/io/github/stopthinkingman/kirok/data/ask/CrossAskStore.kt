@@ -44,10 +44,14 @@ class CrossAskStore(private val db: AppDatabase, private val clock: () -> Long =
         val hitSet = hits.toHashSet()
         val docs = db.recordings().askable().filter { scope.matches(it, now) }.map { r ->
             val load = r.id in hitSet
+            val lines = if (load) utterances(r.id) else emptyList()
             CrossDoc(
                 rec = r,
-                utterances = if (load) utterances(r.id) else emptyList(),
-                aliases = if (load) db.speakerAliases().list(r.id).associate { it.speaker to it.alias } else emptyMap(),
+                utterances = lines,
+                aliases = if (load) io.github.stopthinkingman.kirok.data.model.SpeakerLabels.names(
+                    lines.mapNotNull { it.originalSpeaker } + EffectiveTranscript.speakers(lines),
+                    db.speakerAliases().list(r.id).associate { it.speaker to it.alias },
+                ) else emptyMap(),
                 summary = r.summaryText,
             )
         }

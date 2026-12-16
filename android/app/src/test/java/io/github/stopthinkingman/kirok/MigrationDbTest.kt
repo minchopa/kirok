@@ -17,7 +17,7 @@ import java.sql.DriverManager
 
 /**
  * Executes MIGRATION_1_2 + MIGRATION_2_3 on a real SQLite engine (sqlite-jdbc) and compares the result with a
- * database created fresh from `schemas/…/3.json`: same columns (type, NOT NULL, default, PK), indices and
+ * database created fresh from `schemas/…/4.json`: same columns (type, NOT NULL, default, PK), indices and
  * foreign keys for every table, and the data migration (`INSERT … SELECT` into summaries, FTS rebuild) works on
  * realistic rows. The device-side MigrationTestHelper test (androidTest) covers Room's own validation.
  */
@@ -69,7 +69,10 @@ class MigrationDbTest {
         migrated.exec("UPDATE recordings SET deletedAtMs = 5, userNote = '메모' WHERE id = 2")
         migrated.exec("INSERT INTO highlights (recordingId, startMs, endMs, text, createdAtMs) VALUES (1, 0, 10, 'h', 1)")
         DbMigrations.V2_TO_V3.forEach { migrated.exec(it) }
-        create(fresh, 3)
+        migrated.exec("INSERT INTO speaker_aliases VALUES (1, 'spk0', '나')")
+        migrated.exec(io.github.stopthinkingman.kirok.data.db.AppDatabase.ADD_ORIGIN)
+        assertEquals("user", migrated.rows("SELECT origin FROM speaker_aliases").single()[0])
+        create(fresh, 4)
     }
 
     @After
@@ -78,7 +81,7 @@ class MigrationDbTest {
     private fun tables(c: Connection) = c.rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%' ORDER BY name").map { it[0] as String }
 
     @Test
-    fun migratedSchemaEqualsFreshV3() {
+    fun migratedSchemaEqualsFreshV4() {
         assertEquals(tables(fresh), tables(migrated))
         for (t in tables(fresh)) {
             fun cols(c: Connection) = c.rows("PRAGMA table_info(`$t`)").map { listOf(it[1], it[2], it[3], it[4]?.toString(), it[5]) }.sortedBy { it[0].toString() }

@@ -9,6 +9,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SummaryParserTest {
+    @Test fun parseLabels() {
+        val result = SummaryParser.parse("""{"summary":"요약","speaker_labels":[null,{"id":"화자 1","name":"나","confidence":"high"}]}""")
+        assertEquals("나", result.speakerLabels.single().name)
+        assertTrue(SummaryParser.parse("""{"summary":"요약","speaker_labels":"bad"}""").speakerLabels.isEmpty())
+    }
     @Test
     fun callSummary() {
         val s = SummaryParser.parse(

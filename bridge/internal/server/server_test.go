@@ -342,3 +342,42 @@ func TestSinkDeliveryIsolation(t *testing.T) {
 		t.Fatalf("deliveries %d", calls.Load())
 	}
 }
+
+func TestAutoCallFolderDelivery(t *testing.T) {
+	for _, include := range []bool{false, true} {
+		var calls atomic.Int32
+		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(200) }))
+		cfg := config.Default()
+		cfg.Token = "tok-123"
+		cfg.Sinks.Hindsight.URL = sink.URL
+		cfg.Sinks.Hindsight.Enabled = true
+		cfg.Sinks.Hindsight.IncludeCall = include
+		api := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
+		ts := httptest.NewServer(api.Handler())
+		auth := "Bearer " + cfg.Token
+		_, health := do(t, "GET", ts.URL+"/v1/health", auth, nil)
+		caps := health["capabilities"].(map[string]any)
+		if caps["auto_interview"] != true || caps["speaker_labels"] != true {
+			t.Fatal(caps)
+		}
+		for _, typ := range []string{"meeting", "interview"} {
+			result, _ := json.Marshal(map[string]any{"type": typ, "title": "test", "summary": "test", "keywords": []string{}, typ + "_details": map[string]any{}})
+			data := body(typ, map[string]any{"template": "auto", "result": json.RawMessage(result)})
+			var req submitRequest
+			if err := json.Unmarshal(data, &req); err != nil {
+				t.Fatal(err)
+			}
+			api.onDone(req)("test", result)
+			resp, v := do(t, "POST", ts.URL+"/v1/sinks/deliver", auth, data)
+			if resp.StatusCode != 202 || v["queued"] != map[bool]float64{false: 0, true: 1}[include] {
+				t.Fatal(v)
+			}
+		}
+		ts.Close()
+		api.Close()
+		sink.Close()
+		if calls.Load() != map[bool]int32{false: 0, true: 4}[include] {
+			t.Fatal(include, calls.Load())
+		}
+	}
+}

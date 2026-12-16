@@ -145,3 +145,19 @@ func TestNotionReplacement(t *testing.T) {
 		t.Fatal(step.Load())
 	}
 }
+
+func TestCallFolderAutoPrivacy(t *testing.T) {
+	var c Config
+	c.Markdown.Enabled = true
+	c.Markdown.Dir = t.TempDir()
+	d := New(c)
+	defer d.Close()
+	r := sample()
+	r.Meta.FolderType = "call"
+	for _, typ := range []string{"interview", "meeting"} {
+		r.Result = json.RawMessage(fmt.Sprintf(`{"type":%q}`, typ))
+		if d.Dispatch(r) != 0 {
+			t.Fatal(typ)
+		}
+	}
+}

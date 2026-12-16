@@ -453,3 +453,14 @@ func TestCacheKeyV3(t *testing.T) {
 		t.Error("every v0.3 input must change the key")
 	}
 }
+
+func TestAutoSpeakerCacheKeys(t *testing.T) {
+	seen := map[string]bool{}
+	for _, o := range []summary.Options{{}, {AutoIncludeInterview: true}, {SpeakerIDs: summary.DecodeSpeakers([]byte(`["a"]`))}, {SpeakerIDs: summary.DecodeSpeakers([]byte(`["b"]`))}, {Meta: summary.Meta{Counterparty: "김민수"}}} {
+		k := cacheKeyFor("key", "auto", o)
+		if seen[k] {
+			t.Fatal("cache collision")
+		}
+		seen[k] = true
+	}
+}

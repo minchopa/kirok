@@ -181,6 +181,7 @@ data class SpeakerAliasEntity(
     val recordingId: Long,
     val speaker: String,
     val alias: String,
+    @androidx.room.ColumnInfo(defaultValue = "'user'") val origin: String = "user",
 )
 
 @Entity(tableName = "cost_ledger", indices = [Index(value = ["monthKey"]), Index(value = ["recordingId"])])

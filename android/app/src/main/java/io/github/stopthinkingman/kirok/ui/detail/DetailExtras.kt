@@ -129,9 +129,11 @@ fun FindReplaceSheet(eff: List<EffectiveUtterance>, vm: DetailViewModel, close: 
 
 /** 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. */
 @Composable
-fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
+fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
     val speakers = remember(eff) { EffectiveTranscript.speakers(eff) }
     val stats = remember(eff) { eff.groupBy { it.speaker }.mapValues { (_, us) -> us.size to us.sumOf { it.endMs - it.startMs } } }
+    val initial = remember { aliases }
+    val merged = remember { mutableSetOf<String>() }
     val names = remember { mutableStateMapOf<String, String>().apply { speakers.forEach { put(it, aliases[it].orEmpty()) } } }
     var presets by remember { mutableStateOf(listOfNotNull("나", counterpart)) }
     LaunchedEffect(Unit) { presets = (presets + vm.aliasPresets()).distinct().take(12) }
@@ -139,17 +141,18 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, co
     GtBottomSheet(close, "화자 관리") {
         speakers.forEach { sp ->
             val (n, ms) = stats[sp] ?: (0 to 0L)
-            Text("${SpeakerLabels.display(sp)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
+            Text("${SpeakerLabels.display(sp, defaults)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
+            if (sp in ai && names[sp] == aliases[sp]) Text("AI 추정")
             OutlinedTextField(
                 names[sp].orEmpty(), { names[sp] = it.take(30) }, Modifier.fillMaxWidth().let { m -> m },
-                singleLine = true, placeholder = { Text(SpeakerLabels.display(sp)) },
+                singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
                 trailingIcon = { TextButton({ focus = sp }) { Text(if (focus == sp) "✓" else "선택") } },
             )
             val others = speakers.filter { it != sp }
             if (others.isNotEmpty() && (stats[sp]?.first ?: 0) <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 others.forEach { o ->
-                    TextButton({ names[sp] = names[o].orEmpty().ifBlank { SpeakerLabels.display(o) }; if (names[o].isNullOrBlank()) names[o] = SpeakerLabels.display(o) }) {
-                        Text("${SpeakerLabels.display(o, names)}와 합치기")
+                    TextButton({ merged.addAll(listOf(sp, o)); names[sp] = names[o].orEmpty().ifBlank { SpeakerLabels.display(o, defaults) }; if (names[o].isNullOrBlank()) names[o] = SpeakerLabels.display(o, defaults) }) {
+                        Text("${names[o]?.takeIf { it.isNotBlank() } ?: defaults[o]}와 합치기")
                     }
                 }
             }
@@ -158,7 +161,7 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, co
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             presets.forEach { p -> AssistChip({ focus?.let { names[it] = p } }, { Text(p) }) }
         }
-        Button({ vm.saveAliases(names.toMap()); close() }, Modifier.fillMaxWidth()) { Text("저장") }
+        Button({ vm.saveAliases(names.filter { (id, value) -> id in merged || initial[id].orEmpty() != value.trim() }); close() }, Modifier.fillMaxWidth()) { Text("저장") }
     }
 }
 

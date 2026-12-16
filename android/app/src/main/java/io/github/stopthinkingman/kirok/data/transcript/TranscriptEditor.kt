@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok.data.transcript
 
 import androidx.room.withTransaction
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
+import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
 import io.github.stopthinkingman.kirok.data.db.TranscriptEditEntity
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import kotlinx.serialization.json.Json
@@ -71,6 +72,12 @@ class TranscriptEditor(private val db: AppDatabase, private val clock: () -> Lon
             val after = f(t, before)
             if (after == before) return@withTransaction
             (before.keys - after.keys).forEach { dao.delete(recordingId, it) }
+            val assigned = after.values.filter { it.speaker != before[it.wordStart]?.speaker }.mapNotNull { it.speaker }.distinct()
+            if (assigned.isNotEmpty()) {
+                val aliases = db.speakerAliases()
+                val existing = aliases.list(recordingId).associateBy { it.speaker }
+                assigned.forEach { id -> aliases.upsert(SpeakerAliasEntity(recordingId, id, existing[id]?.alias.orEmpty())) }
+            }
             after.values.filter { before[it.wordStart] != it }.forEach { dao.upsert(it) }
             val body = EffectiveTranscript.plainText(EffectiveTranscript.build(t, after.values.toList())).ifBlank { rec.transcriptText }
             db.recordings().update(rec.copy(transcriptText = body, transcriptRev = rec.transcriptRev + 1, updatedAtMs = clock()))
