@@ -86,7 +86,25 @@ data class AppSettings(
     val azureEndpoint: String = "",
     val consentedEngines: Set<String> = if (consentGiven) setOf("gemini") else emptySet(),
     val checklistHidden: Boolean = false,
+    // ---- v0.4 backup (BACKUP_PLAN §2.4: device-bound, never exported)
+    val backupDeviceId: String = "",
+    val backupPcEnabled: Boolean = false,
+    val backupAudio: Boolean = false,
+    val backupAudioWifiOnly: Boolean = true,
+    val backupPhotos: Boolean = true,
+    val backupSafTree: String? = null,
+    val backupLastOkMs: Long = 0,
+    val backupLastSnapshot: String? = null,
+    val restoreInProgress: Boolean = false,
+    val backupLastTryMs: Long = 0,
+    val backupFailNotifiedMs: Long = 0,
+    val backupPcIntroShown: Boolean = false,
+    /** Secret: derived file-backup key (base64), decrypted in memory only. */
+    val backupKey: String = "",
 ) {
+    /** PC backup is on and the connected bridge can store it. */
+    val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup
+
     private val maiConfigured get() = when (maiProvider) {
         MaiProvider.OPENROUTER -> openRouterKey.isNotBlank()
         MaiProvider.AZURE -> azureSpeechKey.isNotBlank() && validAzureEndpoint(azureEndpoint)

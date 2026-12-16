@@ -17,7 +17,7 @@ class FakeIngestPort(
     val rows = linkedMapOf<Long, RecordingEntity>()
     val ledgerRows = linkedMapOf<String, ScanLedgerEntity>()
     var inserts = 0
-    private var nextId = 1L
+    var nextId = 1L
 
     override suspend fun migrated() = migratedFlag
     override suspend fun sources() = sourcesList

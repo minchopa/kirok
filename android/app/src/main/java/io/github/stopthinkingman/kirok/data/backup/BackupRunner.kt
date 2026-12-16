@@ -1,0 +1,373 @@
+package io.github.stopthinkingman.kirok.data.backup
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import io.github.stopthinkingman.kirok.AppGraph
+import io.github.stopthinkingman.kirok.BuildConfig
+import io.github.stopthinkingman.kirok.data.budget.UploadDecision
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.imports.ImportRules
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.network.bridge.BackupClient
+import io.github.stopthinkingman.kirok.util.MediaUris
+import io.github.stopthinkingman.kirok.util.NetworkGate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.SecureRandom
+import java.util.UUID
+
+/**
+ * Android side of backup and restore (BACKUP_PLAN §5, §6): wires [PcBackup], [BackupArchive] and [RestoreEngine] to
+ * Room, DataStore, the content resolver and the bridge. Backup and restore exclude each other through [LOCK].
+ */
+class BackupRunner(private val context: Context, private val graph: AppGraph) {
+    private val files get() = context.filesDir
+    private val sql: BackupSql by lazy { RoomBackupSql(graph.db) }
+    private val staging get() = ObjectStaging(File(files, "backup/objects"))
+    private val stateFile get() = File(files, "backup/state.json")
+    private val attachments get() = File(files, "attachments")
+    private val restoreRoot get() = File(files, "restore")
+    val restoreAudioDir: File get() = File(restoreRoot, "audio").apply { mkdirs() }
+
+    companion object {
+        /** Process-wide: one backup or restore at a time. */
+        val LOCK = Mutex()
+        const val KEEP_FOLDER_FILES = 5
+        private val random = SecureRandom()
+
+        fun newDeviceId(): String = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+
+        fun fileName(nowMs: Long, encrypted: Boolean): String {
+            val t = java.time.Instant.ofEpochMilli(nowMs).atZone(java.time.ZoneId.systemDefault())
+            val stamp = "%04d%02d%02d-%02d%02d".format(t.year, t.monthValue, t.dayOfMonth, t.hour, t.minute)
+            return "Kirok-백업-$stamp.${BackupArchive.EXTENSION}" + if (encrypted) ".enc" else ""
+        }
+    }
+
+    // ---- common
+
+    private fun photoFile(rel: String): File? {
+        val root = attachments.canonicalFile
+        val f = File(root, rel).canonicalFile
+        return f.takeIf { it.path.startsWith(root.path + File.separator) && it.isFile }
+    }
+
+    private fun exporter(s: AppSettings, stage: ObjectStaging) =
+        BackupExporter(sql, stage, ::photoFile, BackupSettingsPolicy.secretsOf(s), s.backupPhotos)
+
+    private suspend fun device(s: AppSettings): DeviceInfo {
+        val id = graph.settings.ensureBackupDeviceId(::newDeviceId)
+        return DeviceInfo(id, Build.MODEL.orEmpty().take(64), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    }
+
+    fun client(s: AppSettings): BackupClient =
+        BackupClient(graph.http, s.bridgeUrl, s.bridgeToken, sendAllowed = graph::bridgeSendAllowed)
+
+    fun dirtyCount(): Int = (sql.long("SELECT COUNT(*) FROM backup_dirty") ?: 0L).toInt()
+
+    // ---- PC backup (§6.1)
+
+    sealed class Run {
+        data class Finished(val outcome: PcBackup.Outcome) : Run()
+        object Inactive : Run()
+        object Restoring : Run()
+        object Busy : Run()
+    }
+
+    private val audioPort = object : PcBackup.AudioPort {
+        override suspend fun allowed(sizeBytes: Long): Boolean {
+            val s = graph.settings.current()
+            if (!s.backupAudio) return false
+            val metered = NetworkGate.isMetered(context)
+            return if (s.backupAudioWifiOnly) !metered
+            else UploadPolicy.decide(sizeBytes, metered, s.cellularLimitBytes, s.wifiOnly) is UploadDecision.Allowed
+        }
+
+        override fun open(uri: String): InputStream? =
+            if (RestoredAudio.isPlaceholder(uri)) null else runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
+    }
+
+    suspend fun backupPc(manual: Boolean, confirmed: Boolean = false, deadlineMs: Long = Long.MAX_VALUE): Run = withContext(Dispatchers.IO) {
+        if (!LOCK.tryLock()) return@withContext Run.Busy
+        try {
+            val s = graph.settings.current()
+            if (s.restoreInProgress) return@withContext Run.Restoring
+            if (!s.pcBackupActive) return@withContext Run.Inactive
+            graph.settings.markBackupTry(System.currentTimeMillis())
+            val stage = staging
+            val caps = s.bridgeCapabilities
+            val pc = PcBackup(
+                sql, exporter(s, stage), stage, client(s), stateFile,
+                audio = audioPort.takeIf { s.backupAudio && caps.backupAudio },
+            )
+            val out = pc.run(
+                PcBackup.Options(
+                    device = device(s),
+                    settings = graph.settings.exportRestorable(),
+                    lastSnapshot = s.backupLastSnapshot,
+                    confirmed = manual && confirmed,
+                    objectLimitBytes = caps.backupObjectMb.takeIf { it > 0 }?.let { it * 1024L * 1024 } ?: Long.MAX_VALUE,
+                    audioLimitBytes = caps.backupAudioMb.takeIf { it > 0 }?.let { it * 1024L * 1024 } ?: Long.MAX_VALUE,
+                    deadlineMs = deadlineMs,
+                ),
+            )
+            if (out is PcBackup.Outcome.Done) graph.settings.markBackupOk(out.snapshotId, System.currentTimeMillis())
+            Run.Finished(out)
+        } finally {
+            LOCK.unlock()
+        }
+    }
+
+    // ---- file / folder backup (§5)
+
+    /** Bytes the audio of live recordings would add (shown before "원본 오디오 포함"). */
+    fun audioBytes(): Long = sql.long("SELECT COALESCE(SUM(sizeBytes), 0) FROM recordings WHERE deletedAtMs IS NULL AND audioSha256 IS NOT NULL AND mediaUri NOT LIKE 'kirok-restored:%'") ?: 0
+
+    /**
+     * Writes one `.kirokbackup` (optionally encrypted with [key]) to [out]. Returns the number of recordings. A fresh
+     * staging directory is used (never the PC state), deleted afterwards.
+     */
+    suspend fun writeArchive(out: OutputStream, key: BackupCrypto.Keyed?, includeAudio: Boolean): Int = withContext(Dispatchers.IO) {
+        LOCK.withLock {
+            val s = graph.settings.current()
+            if (s.restoreInProgress) throw BackupException.Busy()
+            val stage = ObjectStaging(File(context.cacheDir, "backup-file-${UUID.randomUUID()}"))
+            try {
+                val (units, globals) = BackupSnapshots.exportAll(exporter(s, stage), graph.settings.exportRestorable())
+                val entries = mutableListOf<BackupArchive.AudioEntry>()
+                val refs = units.map { u ->
+                    val a = u.audio?.takeIf { includeAudio && !u.ref.tombstone && !RestoredAudio.isPlaceholder(it.mediaUri) }
+                    val ok = a != null && runCatching { audioPort.open(a.mediaUri)?.use { BackupFormat.sha256(it) } }.getOrNull() == a.sha256
+                    if (ok && entries.none { it.sha == a!!.sha256 }) {
+                        entries += BackupArchive.AudioEntry(a!!.sha256) { audioPort.open(a.mediaUri) ?: throw java.io.IOException("unreadable") }
+                    }
+                    if (ok) u.ref.copy(audio = AudioRef(a!!.sha256, a.sizeBytes, a.mime)) else u.ref
+                }
+                val m = BackupSnapshots.manifest(refs, globals, device(s), System.currentTimeMillis(), ByteArray(4).also(random::nextBytes))
+                val target = if (key != null) BackupCrypto.encrypt(out, key) else out
+                BackupArchive.write(target, m, { sha -> stage.file(sha).takeIf(File::isFile)?.inputStream() }, entries)
+                if (key != null) target.close() else target.flush()
+                m.counts.recordings
+            } finally {
+                stage.dir.deleteRecursively()
+            }
+        }
+    }
+
+    /** "백업 폴더" one-tap: a new file in the granted tree, then only the newest [KEEP_FOLDER_FILES] are kept. */
+    suspend fun backupToFolder(includeAudio: Boolean): Int = withContext(Dispatchers.IO) {
+        val s = graph.settings.current()
+        val tree = s.backupSafTree?.let(Uri::parse) ?: throw BackupException.FolderLost()
+        val granted = context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+        if (!granted) throw BackupException.FolderLost()
+        val key = s.backupKey?.let(BackupCrypto.Keyed::decode)
+        val resolver = context.contentResolver
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val name = fileName(System.currentTimeMillis(), key != null)
+        val doc = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", "$name.part")
+            ?: throw BackupException.FolderLost()
+        val n = try {
+            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key, includeAudio) }
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, doc) }; throw e
+        }
+        // Providers without rename keep ".part": still valid (the manifest-last rule guards half-written files).
+        runCatching { DocumentsContract.renameDocument(resolver, doc, name) }
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val ours = runCatching {
+            resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(0) to (c.getString(1) ?: "")) }
+            }
+        }.getOrNull().orEmpty().filter { (_, n) -> n.startsWith("Kirok-백업-") && (n.endsWith(".kirokbackup") || n.endsWith(".kirokbackup.enc")) }
+            .sortedByDescending { it.second }
+        ours.drop(KEEP_FOLDER_FILES).forEach { (id, _) -> runCatching { DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id)) } }
+        n
+    }
+
+    // ---- restore (§6.4)
+
+    /** A verified snapshot whose objects sit in `filesDir/restore/<snapshot_id>/objects`. */
+    data class Staged(val manifest: SnapshotManifest, val dir: File, val fromPc: String?, val audioInArchive: Set<String>) {
+        val objects get() = File(dir, "objects")
+        fun source() = ObjectSource { sha -> File(objects, sha).takeIf(File::isFile)?.inputStream() }
+    }
+
+    private fun stagingFor(id: String) = File(restoreRoot, id).apply { File(this, "objects").mkdirs() }
+
+    /** Downloads one PC snapshot and every object it references (hash-checked), nothing written to the DB. */
+    suspend fun stageFromPc(deviceId: String, snapshotId: String? = null): Staged = withContext(Dispatchers.IO) {
+        val s = graph.settings.current()
+        val c = client(s)
+        val (id, bytes) = (if (snapshotId == null) c.latest(deviceId) else c.snapshot(deviceId, snapshotId))
+            ?: throw BackupException.NotABackup()
+        val m = BackupFormat.parseManifest(bytes.decodeToString())
+        if (m.snapshotId != id) throw BackupException.Corrupt("snapshot_id")
+        val dir = stagingFor(m.snapshotId)
+        val objects = File(dir, "objects")
+        for (sha in m.objectHashes()) {
+            val f = File(objects, sha)
+            if (f.isFile && BackupFormat.sha256(f) == sha) continue
+            c.getObject(sha, f)
+        }
+        File(dir, "manifest.json").writeBytes(bytes)
+        Staged(m, dir, deviceId, emptySet())
+    }
+
+    /** Opens a `.kirokbackup[.enc]` and extracts it into staging while verifying every entry (§5.3). */
+    suspend fun stageFromFile(uri: Uri, password: CharArray?, wantAudio: Boolean): Staged = withContext(Dispatchers.IO) {
+        val tmp = File(restoreRoot, "incoming-${UUID.randomUUID()}").apply { File(this, "objects").mkdirs() }
+        try {
+            val v = context.contentResolver.openInputStream(uri)!!.use { raw ->
+                BackupArchive.read(BackupArchive.openPlain(raw) { password }, File(tmp, "objects"), restoreAudioDir) { wantAudio }
+            }
+            val dir = File(restoreRoot, v.manifest.snapshotId)
+            if (dir.exists()) dir.deleteRecursively()
+            if (!tmp.renameTo(dir)) throw BackupException.Corrupt("staging")
+            Staged(v.manifest, dir, null, if (wantAudio) v.audio else emptySet())
+        } catch (e: Exception) {
+            tmp.deleteRecursively(); throw e
+        }
+    }
+
+    fun isEncrypted(uri: Uri): Boolean =
+        runCatching { context.contentResolver.openInputStream(uri)!!.use { BackupArchive.isEncrypted(it) } }.getOrDefault(false)
+
+    fun preview(st: Staged): RestoreEngine.Preview = RestoreEngine(sql, st.source(), attachments).preview(st.manifest)
+
+    data class Applied(val result: RestoreEngine.Result, val photos: Int)
+
+    /**
+     * §6.4 ①–⑥. [continueSet]: adopt the PC set's device id (empty device restoring from the PC). Workers are paused
+     * through `restore_in_progress` for the whole run.
+     */
+    suspend fun apply(st: Staged, options: RestoreEngine.Options, continueSet: Boolean): Applied = withContext(Dispatchers.IO + NonCancellable) {
+        // NonCancellable: once started, a restore always reaches its finally (restore_in_progress back to false), even
+        // when the screen that started it goes away.
+        LOCK.withLock {
+            graph.settings.setRestoreInProgress(true)
+            io.github.stopthinkingman.kirok.worker.WorkScheduler.pauseForRestore(context)
+            try {
+                val need = st.objects.walk().filter { it.isFile }.sumOf { it.length() } * 2
+                if (files.usableSpace < need) throw BackupException.NoSpace()
+                val engine = RestoreEngine(sql, st.source(), attachments)
+                val r = engine.apply(st.manifest, options)
+                val photos = engine.finishPhotos()
+                r.settings?.let { graph.settings.applyRestored(it, r.remap::autoRule) }
+                if (continueSet && st.fromPc != null) graph.settings.adoptBackupDeviceId(st.fromPc)
+                // The next PC backup re-serializes everything (ids may have moved).
+                stateFile.delete()
+                st.dir.deleteRecursively()
+                Applied(r, photos)
+            } finally {
+                graph.settings.setRestoreInProgress(false)
+                val now = graph.settings.current()
+                io.github.stopthinkingman.kirok.worker.WorkScheduler.resumeAfterRestore(context, now.consentGiven && now.onboardingDone)
+            }
+        }
+    }
+
+    /**
+     * App start (§6.4 중단 복구): a restore whose process died. The staging directory named like the committed snapshot
+     * finishes its photos; any other staging is a rolled-back restore and is removed. Returns true when a restore was
+     * interrupted before its commit (the UI says "복원이 중단되었습니다").
+     */
+    suspend fun recoverOnStart(): Boolean = withContext(Dispatchers.IO) {
+        val s = graph.settings.current()
+        val engine = RestoreEngine(sql, { null }, attachments)
+        val committed = engine.committedSnapshot()
+        var interrupted = false
+        restoreRoot.listFiles()?.filter { it.isDirectory && it.name != "audio" }?.forEach { dir ->
+            if (committed != null && dir.name == committed) {
+                RestoreEngine(sql, { sha -> File(dir, "objects/$sha").takeIf(File::isFile)?.inputStream() }, attachments).recover(dir.name)
+            } else if (s.restoreInProgress) {
+                interrupted = true
+            }
+            dir.deleteRecursively()
+        }
+        // Committed but its staging is gone: photos that cannot be moved are dropped from their notes, marks cleared.
+        if (engine.committedSnapshot() != null) engine.finishPhotos()
+        if (s.restoreInProgress) graph.settings.setRestoreInProgress(false)
+        interrupted && committed == null
+    }
+
+    // ---- audio relink (§6.5)
+
+    data class Placeholder(val id: Long, val sha: String, val name: String, val size: Long, val mime: String)
+
+    fun placeholders(): List<Placeholder> = sql.query(
+        "SELECT id, audioSha256, displayName, sizeBytes, mimeType FROM recordings WHERE mediaUri LIKE 'kirok-restored:%' AND deletedAtMs IS NULL AND audioSha256 IS NOT NULL",
+    ).mapNotNull { r ->
+        val sha = r["audioSha256"] as? String ?: return@mapNotNull null
+        if (!BackupFormat.isHash(sha)) return@mapNotNull null
+        Placeholder((r["id"] as Number).toLong(), sha, r["displayName"] as? String ?: "", (r["sizeBytes"] as? Number)?.toLong() ?: 0, r["mimeType"] as? String ?: "audio/mp4")
+    }
+
+    /** Points a placeholder row at [uri] (already hash-verified by the caller). */
+    fun repoint(id: Long, uri: String): Boolean {
+        var changed = false
+        sql.tx {
+            sql.exec(RestoredAudio.REPOINT_SQL, listOf(uri, System.currentTimeMillis(), id))
+            changed = sql.string("SELECT mediaUri FROM recordings WHERE id = ?", listOf(id)) == uri
+        }
+        return changed
+    }
+
+    /** ① device first: MediaStore rows with the same name and size whose bytes hash to the row's SHA. */
+    fun relinkFromDevice(p: Placeholder): Boolean {
+        val resolver = context.contentResolver
+        val ext = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val cands = runCatching {
+            resolver.query(
+                ext, arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${android.provider.MediaStore.MediaColumns.SIZE} = ?",
+                arrayOf(p.name, p.size.toString()), null,
+            )?.use { c -> buildList { while (c.moveToNext()) add(android.content.ContentUris.withAppendedId(ext, c.getLong(0)).toString()) } }
+        }.getOrNull().orEmpty()
+        for (c in cands) {
+            val ok = RestoredAudio.relink(
+                io.github.stopthinkingman.kirok.data.db.RecordingEntity(
+                    id = p.id, mediaUri = RestoredAudio.placeholder(p.sha), displayName = p.name, mimeType = p.mime,
+                    source = io.github.stopthinkingman.kirok.data.model.RecordingSource.IMPORTED,
+                    sizeBytes = p.size, durationMs = 0, dateAddedSec = 0, audioSha256 = p.sha,
+                    state = io.github.stopthinkingman.kirok.data.model.RecordingState.SKIPPED,
+                ),
+                MediaUris.canonical(c),
+                hash = { u -> resolver.openInputStream(Uri.parse(u))?.use { BackupFormat.sha256(it) } },
+                repoint = ::repoint,
+            )
+            if (ok) return true
+        }
+        return false
+    }
+
+    /** ② an audio file already in `restore/audio` (archive or finished download): verified, moved to imports, repointed. */
+    fun relinkFromStaged(p: Placeholder): Boolean {
+        val f = File(restoreAudioDir, p.sha).takeIf(File::isFile) ?: return false
+        if (BackupFormat.sha256(f) != p.sha) { f.delete(); return false }
+        val ext = ImportRules.extension(p.name, p.mime)
+        val dest = File(File(files, ImportRules.DIR).apply { mkdirs() }, ImportRules.storedName(UUID.randomUUID().toString(), ext))
+        if (!f.renameTo(dest)) { f.copyTo(dest, overwrite = true); f.delete() }
+        val ok = repoint(p.id, Uri.fromFile(dest).toString())
+        if (!ok) dest.delete()
+        return ok
+    }
+
+    /** `restore/audio` keeps only audio some placeholder row still waits for (a dismissed preview leaves none). */
+    fun pruneRestoreAudio() {
+        val wanted = placeholders().map { it.sha }.toSet()
+        restoreAudioDir.listFiles()?.forEach { f -> if (f.name.removeSuffix(".part") !in wanted) f.delete() }
+    }
+
+    fun hasReadAudioPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        return androidx.core.content.ContextCompat.checkSelfPermission(context, perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+}

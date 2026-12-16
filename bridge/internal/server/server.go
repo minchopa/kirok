@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Stopthinkingman/kirok/bridge/internal/ask"
+	"github.com/Stopthinkingman/kirok/bridge/internal/backup"
 	"github.com/Stopthinkingman/kirok/bridge/internal/config"
 	"github.com/Stopthinkingman/kirok/bridge/internal/jobs"
 	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
@@ -34,7 +35,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.4.3"
+var Version = "0.5.0"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -48,6 +49,11 @@ type Server struct {
 	ask        *ask.Executor
 	health     HealthFunc
 
+	// backup is nil when backup is disabled or failed its startup checks.
+	backup       *backup.Store
+	backupSem    chan struct{}
+	backupTiming backupTiming
+
 	hmu       sync.Mutex
 	hcache    []provider.Status
 	hcachedAt time.Time
@@ -59,7 +65,38 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	if health == nil {
 		health = func(ctx context.Context) []provider.Status { return provider.Check(ctx, cfg) }
 	}
-	return &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health}
+	s := &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health,
+		backupSem:    make(chan struct{}, backupMaxUploads),
+		backupTiming: backupTiming{readIdle: backupReadIdle, writeIdle: backupWriteIdle, chunk: backupChunk},
+	}
+	s.backup = openBackup(cfg)
+	return s
+}
+
+// openBackup opens the backup store when enabled. Any failure (invalid
+// settings, unwritable directory) is logged and leaves backup off, so
+// capabilities.backup is never advertised for a store that cannot write.
+func openBackup(cfg *config.Config) *backup.Store {
+	if !cfg.Backup.Enabled {
+		return nil
+	}
+	if err := cfg.Backup.Validate(cfg.Sinks.Markdown.Dir); err != nil {
+		log.Printf("backup: disabled: %v", err)
+		return nil
+	}
+	opt, err := backup.OptionsFrom(cfg.Backup)
+	if err != nil {
+		log.Printf("backup: disabled: %v", err)
+		return nil
+	}
+	st, err := backup.Open(opt)
+	if err != nil {
+		log.Printf("backup: disabled: %v", err)
+		return nil
+	}
+	used, limit := st.Usage()
+	log.Printf("backup: enabled usage=%d limit=%d audio=%t", used, limit, st.AllowAudio())
+	return st
 }
 
 // Handler returns the routed, authenticated handler.
@@ -77,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	if s.ask != nil {
 		mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	}
+	s.registerBackup(mux)
 	// Unauthenticated liveness probe; reveals nothing.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -143,10 +181,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"summary_language": true,
 			"ask_multi":        s.ask != nil,
 			"polish":           true,
+			"backup":           s.backup != nil,
+			"backup_audio":     s.backup != nil && s.backup.AllowAudio(),
+			"backup_format":    backup.Format,
 			"limits": map[string]int{
 				"notes": summary.MaxNotes, "glossary": summary.MaxGlossary,
 				"sources": ask.MaxSources, "custom_instructions": summary.MaxCustomInstructions,
 				"polish_utterances": polish.MaxUtterances,
+				"backup_object_mb":  s.cfg.Backup.MaxObjectMB,
+				"backup_audio_mb":   s.cfg.Backup.MaxAudioMB,
 			},
 		},
 	})
@@ -410,7 +453,12 @@ func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, map[string]string{"error_code": errCode, "error_message": msg})
 }
 
-func (s *Server) Close() { s.dispatcher.Close() }
+func (s *Server) Close() {
+	s.dispatcher.Close()
+	if s.backup != nil {
+		s.backup.Close()
+	}
+}
 func (s *Server) onDone(req submitRequest) func(string, json.RawMessage) {
 	record := s.payload(req)
 	if record == nil {

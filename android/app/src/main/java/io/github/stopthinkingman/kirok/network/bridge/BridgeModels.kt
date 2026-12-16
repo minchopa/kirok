@@ -69,6 +69,13 @@ data class BridgeCapabilities(
     val transcribe: Boolean = false,
     val updates: Boolean = false,
     val transcribeEngine: String? = null,
+    // ---- bridge v0.5.0 backup (BACKUP_PLAN §4.3)
+    val backup: Boolean = false,
+    val backupAudio: Boolean = false,
+    val backupFormat: Int = 0,
+    /** `limits.backup_object_mb` / `limits.backup_audio_mb` (0 = not advertised). */
+    val backupObjectMb: Int = 0,
+    val backupAudioMb: Int = 0,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 

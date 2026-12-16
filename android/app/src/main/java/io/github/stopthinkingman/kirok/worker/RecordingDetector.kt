@@ -48,7 +48,8 @@ class RecordingDetector(
     suspend fun scan(stabilityDelayMs: Long = 3_000, auxiliarySaf: Boolean = false): ScanResult = mutex.withLock {
         withContext(Dispatchers.IO) {
             val s = settings.current()
-            if (!s.consentGiven || !s.sourcesMigrated) return@withContext ScanResult(0, 0, 0)
+            // §6.4 ①: no detection while a restore writes the DB (a restored row must never look new).
+            if (!s.consentGiven || !s.sourcesMigrated || s.restoreInProgress) return@withContext ScanResult(0, 0, 0)
             val sources = db.watchSources().all().filter { it.removedAtMs == null && it.enabled }
             val candidates = queryMediaStore(sources) + walkSaf(sources, auxiliarySaf)
             val engine = IngestEngine(port(), probe(stabilityDelayMs))

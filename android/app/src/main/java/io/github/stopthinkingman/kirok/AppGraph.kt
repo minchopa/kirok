@@ -48,6 +48,8 @@ class AppGraph(context: Context) {
     val crossAsk by lazy { io.github.stopthinkingman.kirok.data.ask.CrossAskStore(db) }
     val organize by lazy { io.github.stopthinkingman.kirok.data.organize.OrganizeStore(db) }
     val folderScanner: FolderScanner by lazy { FolderScanner(appContext) }
+    /** v0.4.0 backup and restore (BACKUP_PLAN §5, §6). */
+    val backup: io.github.stopthinkingman.kirok.data.backup.BackupRunner by lazy { io.github.stopthinkingman.kirok.data.backup.BackupRunner(appContext, this) }
     val deletes: DeleteCoordinator by lazy {
         DeleteCoordinator(appContext, recordings, (appContext as KirokApp).appScope)
     }

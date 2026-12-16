@@ -72,7 +72,7 @@ const val CONSENT_TEXT =
         "동의는 설정에서 언제든 철회할 수 있으며, 철회하면 자동 처리가 중단됩니다."
 
 /** Pages of the onboarding flow (RELEASE_PLAN §2.2). The key tutorial is three pages under one progress step. */
-private enum class Page(val step: Int) { CONSENT(0), PERMISSIONS(1), ENGINE(2), KEY_WHY(2), KEY_GET(2), KEY_PASTE(2), BRIDGE(3) }
+private enum class Page(val step: Int) { CONSENT(0), PERMISSIONS(1), ENGINE(2), KEY_WHY(2), KEY_GET(2), KEY_PASTE(2), BRIDGE(3), RESTORE(3) }
 
 private const val STEP_COUNT = 4
 
@@ -115,7 +115,8 @@ fun OnboardingScreen(settings: AppSettings) {
                 Page.KEY_PASTE -> KeyPasteStep(settings.geminiApiKey, onSaved = { key ->
                     scope.launch { context.graph.settings.setGeminiApiKey(key); page = Page.BRIDGE }
                 })
-                Page.BRIDGE -> BridgeStep(settings, onFinish = {
+                Page.BRIDGE -> BridgeStep(settings, onFinish = { page = Page.RESTORE })
+                Page.RESTORE -> io.github.stopthinkingman.kirok.ui.backup.OnboardingRestoreStep(settings, onFinish = {
                     scope.launch {
                         context.graph.settings.setOnboardingDone(true)
                         WorkScheduler.scheduleBackground(context)

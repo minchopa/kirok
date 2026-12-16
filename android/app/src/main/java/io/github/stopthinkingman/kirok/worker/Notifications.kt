@@ -119,6 +119,24 @@ object Notifications {
             .build(),
     )
 
+    /** §6.1: shown once when the PC backup has not succeeded for 7 days. */
+    fun backupStale(context: Context, days: Long) = post(
+        context, 30_002,
+        NotificationCompat.Builder(context, CH_ACTION)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("PC 백업이 ${days}일째 되지 않았어요")
+            .setContentText("PC 브리지 연결과 백업 설정을 확인해 주세요")
+            .setAutoCancel(true)
+            .setContentIntent(
+                android.app.PendingIntent.getActivity(
+                    context, 30_002,
+                    context.packageManager.getLaunchIntentForPackage(context.packageName),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+            .build(),
+    )
+
     /** Removes every notification of a recording (it was deleted). */
     fun cancelFor(context: Context, recordingId: Long) {
         val nm = NotificationManagerCompat.from(context)

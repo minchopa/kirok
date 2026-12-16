@@ -3,6 +3,7 @@
 //	kirok-bridge serve   run the HTTP API (default 127.0.0.1:8787, behind `tailscale serve`)
 //	kirok-bridge pair    create/rotate the Bearer token and print a pairing QR
 //	kirok-bridge health  check the local agy / claude / codex CLIs
+//	kirok-bridge backup  status|prune|purge the phone backup store
 package main
 
 import (
@@ -33,11 +34,12 @@ commands:
   serve    run the summary HTTP API
   pair     create a pairing token and print the QR code / JSON payload
   health   check installed provider CLIs (agy, claude, codex)
+  backup   status | prune | purge --device <id> | purge --all
 
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.4.3"
+var Version = "0.5.0"
 
 func main() {
 	if Version != "" {
@@ -58,6 +60,8 @@ func main() {
 		err = cmdPair(os.Args[2:])
 	case "health":
 		err = cmdHealth(os.Args[2:])
+	case "backup":
+		err = cmdBackup(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

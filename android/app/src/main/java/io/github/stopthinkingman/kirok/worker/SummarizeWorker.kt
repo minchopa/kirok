@@ -56,6 +56,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val s = g.settings.current()
         if (!s.consentGiven) return Result.success()
+        // §6.4 ①: a restore is writing the DB; the restore re-arms the queues when it ends.
+        if (s.restoreInProgress) return Result.success()
         val id = inputData.getLong(WorkScheduler.KEY_RECORDING_ID, -1)
         val now = System.currentTimeMillis()
         // A SUMMARIZING row that hasn't moved for a while was orphaned by a process kill / worker stop.
@@ -71,6 +73,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // v3.1 §1.5: Wi-Fi only is decided per target with the latest settings and network. A hold writes nothing to the
         // row (W5: the rate-limit marker and its time stay intact) and arms only the UNMETERED kick, never retryLater (W4).
         var wifiWait = false
+        var primaryDone = false
         for (rec in targets) {
             if (rec.transcriptText == null) continue
             if (rec.state !in setOf(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING, RecordingState.RETRYING)) continue
@@ -78,7 +81,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (!current.consentGiven) break
             if (!bridgeAllowed(current)) { wifiWait = true; break }
             when (summarizePrimary(rec, current)) {
-                Outcome.OK -> Unit
+                Outcome.OK -> primaryDone = true
                 Outcome.RETRY -> { retryLater = true; primaryWaiting = true }
                 // Switched to mobile data after the per-target check: nothing was sent, wait for Wi-Fi.
                 Outcome.WIFI -> { wifiWait = true; break }
@@ -112,6 +115,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             NetworkHold.Wake.SUMMARY_WIFI -> WorkScheduler.scheduleSummarizeOnUnmetered(applicationContext)
             else -> Unit
         }
+        // §6.1 트리거: a finished recording is backed up (debounced 2 min, KEEP).
+        if (primaryDone) WorkScheduler.backupIfActive(applicationContext, g.settings.current())
         return Result.success()
     }
 

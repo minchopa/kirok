@@ -160,6 +160,13 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
             GtListGroup(title = "정리") {
                 GtListRow("태그 관리", subtitle = "이름 바꾸기·합치기·삭제", chevron = true, onClick = { open("tags") })
             }
+            GtListGroup(title = "백업") {
+                GtListRow("백업 및 복원", subtitle = when {
+                    settings.backupPcEnabled && settings.backupLastOkMs > 0 -> "PC 백업 켜짐"
+                    settings.backupPcEnabled -> "PC 백업 켜짐 · 아직 백업 전"
+                    else -> "PC·파일로 백업하고 새 기기에서 복원"
+                }, chevron = true, onClick = { open("backup") })
+            }
             GtListGroup(title = "저장 공간", footer = "다른 앱에서 공유로 가져온 녹음은 앱 안에 사본으로 보관됩니다. 녹음을 삭제하면 사본도 함께 삭제됩니다.") {
                 var copies by remember { mutableStateOf<Long?>(null) }
                 LaunchedEffect(Unit) {

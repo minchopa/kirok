@@ -23,13 +23,19 @@ app/src/main/java/io/github/stopthinkingman/kirok/
   data/db        Room (DB 파일 kirok.db, 스키마는 app/schemas/ 에 내보냄)
   data/prefs     DataStore + Android Keystore(AES-256-GCM) 암호화 설정 저장
   data/budget    월간 예산 가드, 셀룰러 한도, Wi-Fi 전용
+  data/backup    v0.4.0 백업·복원: 내용 주소 형식(유닛·전역·사진 객체), backup_dirty 변경 표시(트리거, Room 스키마 밖),
+                 복원 엔진(정규화 → 병합 → ID 재배치, 단일 트랜잭션 + FTS rebuild + 중단 복구),
+                 .kirokbackup ZIP·.enc(PBKDF2 600k + AES-256-GCM 64KB 청크), 자리표시자 kirok-restored://
   network/stt    엔진 선택, 오디오 변환, MAI·PC 브리지 전사 및 Gemini 어댑터
   network/gemini Files API 업로드 → 전사 폴링 → 원격 파일 삭제
-  network/bridge kirok-bridge HTTP 클라이언트, 페어링 QR {"v":1,"type":"kirok-bridge",...}
+  network/bridge kirok-bridge HTTP 클라이언트, 페어링 QR {"v":1,"type":"kirok-bridge",...},
+                 BackupClient(/v1/backups/*: check → PUT(Expect: 100-continue) → commit, Range 이어받기)
   recorder/      앱 안 녹음 (Recordings/Kirok/ 에 저장)
-  worker/        감지·전사·요약 WorkManager 작업
+  worker/        감지·전사·요약 WorkManager 작업, BackupWorker(kirok_backup, KEEP + 2분),
+                 RestoreAudioWorker(기기 SHA 일치 먼저 → PC에서 Range 이어받기)
   ui/            onboarding(동의 → 권한(건너뛰기 가능) → 엔진 선택 → 키 또는 PC 연결),
-                 home(+시작 체크리스트 카드), detail, settings(+도움말) …
+                 → 이전 기록 가져오기(복원), home(+시작 체크리스트 카드), detail, settings(+도움말),
+                 backup(설정 > 백업 및 복원, 복원 미리보기) …
 ```
 
 처리 흐름: `DETECTED → (SKIPPED) → QUEUED → UPLOADING → TRANSCRIBING → TRANSCRIBED → SUMMARY_PENDING → SUMMARIZING → DONE`,
@@ -101,3 +107,16 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 - 통화 녹음의 MediaStore 색인 여부와 실제 `RELATIVE_PATH`(제조사·OS 버전·언어별). 색인되지 않으면 설정 → 감지 폴더 → 폴더 선택(SAF).
 - 콘텐츠 트리거 지연, 제조사 절전 정책에서 주기 작업 생존 여부.
 - Android 16 엣지 투 엣지 강제 적용에서 화면 여백(앱은 `enableEdgeToEdge` + `safeDrawingPadding` 사용).
+
+### 백업·복원 (v0.4.0, BACKUP_PLAN §8.4)
+
+`BackupAuxTableTest`(A-0)는 계측 테스트라 `./gradlew connectedGithubDebugAndroidTest`로 기기에서 실행한다.
+
+- V-1: Google Drive·OneDrive·Nextcloud·로컬 저장소 각각에서 백업 파일 만들기, 파일 열기(복원), 폴더 지정이 되는지와 100MB 파일 쓰기 시간.
+- V-2: Tailscale을 켠 상태에서 Wi‑Fi 복귀 시 보류된 백업이 깨어나는지.
+- V-3: 녹음 500개 기준 첫 백업·증분 백업 시간, 복원 시간, 최대 메모리.
+- V-4: 다른 기기로 복원 → 재생·검색·질문·요약 다시 만들기 → 24시간 동안 자동 전사 0건(비용 장부 변화 없음).
+- V-5: 같은 기기 재설치 후 복원 → 원래 파일이 SHA 검증으로 다시 연결되는지.
+- V-6: 복원 도중 앱 강제 종료 → 다시 열었을 때 상태("복원이 중단되었습니다" 또는 사진 이동 이어서 완료).
+- V-7: Android 15의 `dataSync` 포그라운드 시간 제한에서 큰 오디오 백업이 끊고 이어가는지.
+- V-8: `tailscale serve` 경유로 500MB 오디오 `PUT`(Expect: 100-continue 응답 포함)과 Range 다운로드가 끝까지 되는지.

@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingType
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "recordings",
@@ -23,6 +24,8 @@ import io.github.stopthinkingman.kirok.data.model.RecordingType
         Index(value = ["relativePath", "displayName"]),
     ],
 )
+/** @Serializable only for the backup row codec (column names = property names); Room ignores it. */
+@Serializable
 data class RecordingEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val mediaUri: String,

@@ -1,6 +1,6 @@
 # Kirok 개인정보처리방침
 
-시행일: 2026-12-14 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`) 및 PC용 `kirok-bridge`
+시행일: 2026-12-16 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`) 및 PC용 `kirok-bridge`
 
 Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인드맵)하는 오픈소스 앱입니다. **Kirok에는 개발자가 운영하는 서버가 없습니다.** 개발자는 사용자의 녹음, 전사문, 요약, 연락처, 위치, 기기 식별자 등 어떠한 개인정보도 수집·보관·열람하지 않으며, 제3자에게 판매하거나 광고 목적으로 공유하지 않습니다.
 
@@ -10,10 +10,13 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 |---|---|---|---|
 | 녹음 오디오 + 전사 힌트 단어(용어집 용어, 파일명에서 읽은 통화 상대 이름) | 사용자가 선택한 전사 엔진: **Google Gemini API** (기본) · **OpenRouter / Microsoft Azure Foundry** (`MAI-Transcribe 2.5` 선택 시) · **본인 PC의 `kirok-bridge`** (로컬 전사 선택 시) | 전사(음성 → 글) | **사용자 본인**이 발급해 입력한 API 키 또는 본인 PC |
 | 전사 텍스트와 부속 정보: 제목 힌트, 폴더 유형, 길이, 녹음 시각, 화자 이름, 사용자가 쓴 메모와 사진에서 인식한 글자, 용어집, 사용자 템플릿 지시문, AI 질문과 이전 대화, 여러 녹음 질문 시 각 녹음의 제목·시각·요약 | 사용자가 직접 연결한 **본인 PC의 `kirok-bridge`** | 요약·마인드맵·정리본·AI 질문 | 사용자 PC에 로그인된 사용자 본인의 AI 구독 |
-| 원본 녹음, 전사문, 요약, 메모, 사진 원본, API 키, 브리지 주소·토큰, 설정 | **이 휴대폰에** 저장 (사진 원본은 어디로도 전송하지 않음) | 앱 사용 | — |
+| 원본 녹음, 전사문, 요약, 메모, 사진 원본, API 키, 브리지 주소·토큰, 설정 | **이 휴대폰에** 저장 (사진 원본은 사용자가 백업을 켜고 사진 포함을 선택한 경우에만 백업 위치로 복사됩니다) | 앱 사용 | — |
+| 백업: 전사·요약·메모·태그·하이라이트·AI 질문·화자 이름·설정, 선택 시 원본 오디오·첨부 사진 (통화 녹음 기록 포함) | **본인 PC의 `kirok-bridge` 백업 폴더** 또는 **사용자가 고른 파일·폴더(클라우드 앱 포함)** | 기기 변경·분실 대비, 새 기기로 옮기기 | 사용자 본인. **기본 꺼짐**, 사용자가 켜거나 직접 만들 때만 |
 
 - 오디오는 HTTPS로 Google에 전송되며, 전사가 끝나면 앱이 업로드한 원격 파일의 삭제를 즉시 요청합니다. Google이 데이터를 처리하는 방식은 [Gemini API 추가 약관](https://ai.google.dev/gemini-api/terms)과 [Google 개인정보처리방침](https://policies.google.com/privacy)을 따릅니다. **Gemini 무료 등급은 입력 데이터가 Google 제품 개선에 사용될 수 있으므로 유료 등급 키 사용을 권장합니다.**
 - PC 브리지를 연결하지 않으면 전사 텍스트와 위 부속 정보는 휴대폰 밖으로 나가지 않습니다. 브리지는 완료된 요약을 영구 저장하지 않고 메모리에만 잠시(최대 24시간, 최대 500건, 중복 요청 방지용) 보관합니다. 단, 요약 실행 중 `codex` CLI는 출력 전달을 위해 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` 메모리 기반 tmpfs, 없으면 OS 임시 경로)에 임시 파일을 생성하고 실행 종료 직후 삭제하며, `agy` CLI는 로컬 세션 생성 후 즉시 정리를 호출합니다(프로세스 강제 종료 등 비정상 종료 시 임시 파일·세션이 일시적으로 남을 수 있습니다). 브리지가 호출하는 AI CLI(예: Claude, Codex, Antigravity)의 데이터 처리는 각 서비스의 약관을 따릅니다.
+- **PC 백업을 켜면** 브리지는 위 백업 데이터를 PC의 백업 폴더에 **영구 저장**합니다(위의 "요약을 영구 저장하지 않음"과 별개). 백업은 앱 상태 전체를 보관하므로 **통화 녹음의 전사·요약도 포함되며**, 요약 내보내기(싱크)처럼 통화를 가려내지 않습니다. 백업은 PC 디스크에만 저장되고 브리지가 다른 곳으로 보내지 않습니다.
+- **파일·폴더 백업**은 사용자가 고른 위치(예: 클라우드 저장소 앱)에 `.kirokbackup` 파일로 저장되며, 그 위치의 데이터 처리는 해당 서비스의 약관을 따릅니다. 암호를 설정하면 AES-256-GCM으로 암호화되고(암호를 잊으면 복구할 수 없습니다), **암호를 설정하지 않으면 평문**입니다. 클라우드 앱이 파일을 올릴 때 모바일 데이터를 쓸 수 있습니다.
 - 휴대폰과 PC 사이 연결은 HTTPS만 허용합니다(예: Tailscale의 개인 네트워크). 평문 HTTP는 차단됩니다.
 
 ## 2. 기기 안에서만 동작하는 Google Play 서비스 구성요소
@@ -37,7 +40,9 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 ## 4. 보관과 삭제
 
 - API 키와 PC 브리지 토큰은 Android Keystore로 암호화해 기기에만 저장합니다.
-- 기기 백업·기기 간 이전에서 앱 데이터는 제외됩니다.
+- 기기 백업·기기 간 이전(Android 자동 백업)에서 앱 데이터는 제외됩니다. Kirok의 자체 백업 기능(**설정 > 백업 및 복원**)은 이와 별개이며 사용자가 켜거나 직접 만든 경우에만 동작합니다.
+- **API 키와 PC 브리지 주소·토큰은 어떤 백업에도 포함되지 않습니다.** 새 기기에서는 다시 입력·페어링합니다.
+- 백업과 삭제: 앱에서 지운 녹음은 다음 PC 백업부터 삭제로 기록되어 빠지고, 이전 시점의 백업에는 보존 기간(기본 최신 10개 + 최근 14일의 하루 1개) 동안 남습니다. 즉시 지우려면 **설정 > 백업 및 복원 > PC 백업 삭제**를 사용하세요. 파일·클라우드에 만든 백업은 사용자가 직접 지워야 합니다. 기기를 바꾸며 이어받지 않은 이전 기기의 PC 백업은 사용자가 지울 때까지 PC에 남습니다.
 - 앱에서 녹음을 삭제하면 전사문·요약·사본이 함께 삭제됩니다(기기 원본 녹음 파일은 그대로 둡니다). 앱을 삭제하면 모든 앱 데이터가 지워집니다.
 - 데이터 전송 동의는 **설정 > 개인정보 > 데이터 전송 동의 철회**에서 언제든 철회할 수 있으며, 철회하면 자동 감지와 전송이 중단됩니다.
 
@@ -63,8 +68,9 @@ Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronic
 
 - **No developer server.** The Kirok developers do not collect, store, view, sell or share any personal data.
 - **Audio** (plus hint words: glossary terms and caller names read from file names) is sent over HTTPS only to the transcription engine chosen by the user (**Google Gemini API** by default, **OpenRouter / Microsoft Azure Foundry** if MAI-Transcribe 2.5 is selected, or the **user's own PC bridge** if local transcription is selected), using the user's own API key or PC. For Gemini, uploaded files are deleted right after. Each provider's terms apply.
-- **Transcript text** and related context (title hint, length, time, speaker names, the user's notes and text recognized from attached photos, glossary, custom template instructions, Ask questions) are sent only to the **user's own PC bridge (`kirok-bridge`)** if the user pairs one. Photos themselves never leave the device. The bridge does not persist transcripts or summaries permanently (in-memory cache up to 24h / 500 entries); during execution, `codex` writes a temporary output file in a per-run temp directory (deleted immediately on exit) and `agy` cleans up its local session right after completion (abnormal termination may leave temporary artifacts until cleaned).
-- Recordings, transcripts and summaries stay **on the device**. Keys are encrypted with the Android Keystore; app data is excluded from backups.
+- **Transcript text** and related context (title hint, length, time, speaker names, the user's notes and text recognized from attached photos, glossary, custom template instructions, Ask questions) are sent only to the **user's own PC bridge (`kirok-bridge`)** if the user pairs one. Photos leave the device only inside a backup the user turned on with photos included.
+- **Backup (off by default).** If the user turns it on, transcripts, summaries, notes, tags, highlights, Ask history, speaker names and settings (optionally original audio and attached photos; call recordings included) are stored **permanently** in the backup folder of the **user's own PC bridge**, or written to a **file/folder the user picks** (cloud apps included; that service's terms apply; plain unless the user sets a password, AES-256-GCM if set). API keys and the bridge address/token are never backed up. Deleted recordings drop out from the next PC backup and remain in older snapshots for the retention period (default newest 10 + one per day for 14 days) unless the user deletes the PC backup. The bridge does not persist transcripts or summaries permanently (in-memory cache up to 24h / 500 entries); during execution, `codex` writes a temporary output file in a per-run temp directory (deleted immediately on exit) and `agy` cleans up its local session right after completion (abnormal termination may leave temporary artifacts until cleaned).
+- Otherwise recordings, transcripts and summaries stay **on the device**. Keys are encrypted with the Android Keystore; app data is excluded from Android's automatic device backup (Kirok's own backup is separate and user-initiated).
 - On-device Google Play services components (Code Scanner for pairing QR, ML Kit text recognition) are used; the app requests no camera, contacts or location permission.
 - Permissions can be refused; the app stays usable (in-app recording and share import keep working).
 - Kirok is **not affiliated with, endorsed or sponsored by Google or Samsung**.

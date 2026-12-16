@@ -10,7 +10,14 @@ sealed class BridgeException(message: String, cause: Throwable? = null) : Except
     /** Bearer token rejected (HTTP 401/403). */
     class Unauthorized(val code: Int) : BridgeException("브리지 인증 실패($code)")
     /** Structured error from the bridge (`auth_expired`, `rate_limited`, `provider_unavailable`, ...). */
-    class Api(val httpCode: Int, val code: String, val detail: String?) : BridgeException("$code: ${detail.orEmpty()}")
+    class Api(
+        val httpCode: Int,
+        val code: String,
+        val detail: String?,
+        /** The error body (backup 409s carry missing_objects / previous_recordings). */
+        val body: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+        val retryAfterSec: Long? = null,
+    ) : BridgeException("$code: ${detail.orEmpty()}")
     class Protocol(message: String) : BridgeException(message)
     /** The bridge is too old for this endpoint (404/405 from a v0.1 ServeMux). */
     class Unsupported(val httpCode: Int) : BridgeException("브리지가 이 기능을 지원하지 않습니다($httpCode)")

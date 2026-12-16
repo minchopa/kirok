@@ -404,7 +404,8 @@ private fun LazyListScope.cards(rows: List<RecordingEntity>, a: CardArgs, proces
                 onClick = { if (selecting) a.vm.toggleSelect(r.id) else a.openDetail(r.id) },
                 onLongClick = { if (selecting) a.vm.toggleSelect(r.id) else a.vm.startSelection(r.id) },
                 onStar = { a.vm.toggleStar(listOf(r.id)) },
-                onProcess = if (processable) ({ a.vm.processSkipped(r.id) }) else null,
+                // A restored row without its audio cannot be transcribed (B5): no button, the detail screen links audio.
+                onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r)) ({ a.vm.processSkipped(r.id) }) else null,
                 wifiWaiting = a.wifiWaiting,
             )
         }

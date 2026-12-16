@@ -14,6 +14,8 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
         val manual = inputData.getBoolean(KEY_MANUAL, false)
+        // §6.4 ①: a restore is writing the DB (it re-arms background work when it ends).
+        if (g.settings.current().restoreInProgress) return Result.success()
         if (!manual) g.settings.markPeriodicRun()
         runCatching { g.detector.scan(auxiliarySaf = true) }
 
@@ -26,12 +28,20 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
         WorkScheduler.enqueueSummarizePending(applicationContext)
         // Make sure the content trigger is still registered (cheap no-op if it is).
         WorkScheduler.registerMediaTrigger(applicationContext, ExistingWorkPolicy.KEEP)
+        // §6.1: pending edits (notes, tags, highlights) reach the PC within ~30 minutes even without other triggers.
+        runCatching {
+            val s = g.settings.current()
+            if (s.pcBackupActive && System.currentTimeMillis() - s.backupLastTryMs > BACKUP_IDLE_MS && g.backup.dirtyCount() > 0) {
+                WorkScheduler.enqueueBackup(applicationContext)
+            }
+        }
         return Result.success()
     }
 
     companion object {
         const val KEY_MANUAL = "manual"
         const val STALL_THRESHOLD_MS = 60 * 60 * 1000L
+        const val BACKUP_IDLE_MS = 30 * 60 * 1000L
 
         fun isStalled(lastRunMs: Long, onboardingDoneSinceMs: Long, nowMs: Long): Boolean {
             val reference = maxOf(lastRunMs, onboardingDoneSinceMs)

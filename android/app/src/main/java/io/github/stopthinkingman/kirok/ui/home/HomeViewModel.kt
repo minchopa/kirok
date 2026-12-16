@@ -236,6 +236,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun processSkipped(id: Long) = viewModelScope.launch {
+        if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(g.recordings.get(id)?.mediaUri)) {
+            _events.tryEmit(HomeEvent.Message(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)); return@launch
+        }
         g.recordings.transition(id, RecordingState.QUEUED, "수동 처리 요청") { it.copy(autoEligible = false) }?.let {
             WorkScheduler.enqueueTranscribe(getApplication())
             wifiNotice()?.let { m -> _events.tryEmit(HomeEvent.Message(m)) }
@@ -258,7 +261,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun processable(ids: Collection<Long>): List<RecordingEntity> =
-        lists.value.all.filter { it.id in ids && (it.state == RecordingState.SKIPPED || it.state == RecordingState.DETECTED) }
+        lists.value.all.filter {
+            it.id in ids && (it.state == RecordingState.SKIPPED || it.state == RecordingState.DETECTED) && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(it)
+        }
 
     /** v3.1 §2.2: one automatic metadata-only index on the first home (rows 0, hashes 0, network 0). (calls, voice) */
     val indexOffer = MutableStateFlow<Pair<Int, Int>?>(null)

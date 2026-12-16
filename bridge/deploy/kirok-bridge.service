@@ -10,6 +10,17 @@
 # The CLIs (agy, claude, codex) must already be logged in with your
 # subscription accounts in this user's HOME. API-key variables are
 # stripped from every CLI run by the bridge itself.
+#
+# Backups (v0.5.0, backup.enabled in config.yaml, off by default) are
+# written under backup.dir, which must be writable by this unit:
+# ReadWritePaths below only allows $HOME (%h) and the runtime dir (%t).
+# For a directory outside $HOME (e.g. an external disk) add it with
+#   systemctl --user edit kirok-bridge
+#   [Service]
+#   ReadWritePaths=%h %t /mnt/external/kirok-backups
+# If the startup write test fails the bridge logs "backup: disabled" and
+# reports capabilities.backup=false. Temporary upload files stay inside
+# backup.dir (not /tmp, which PrivateTmp hides) so renames are atomic.
 
 [Unit]
 Description=Kirok subscription AI summary bridge

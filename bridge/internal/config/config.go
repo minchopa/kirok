@@ -54,6 +54,7 @@ type ProviderConfig struct {
 type Config struct {
 	Updates       UpdatesConfig    `yaml:"updates"`
 	Transcribe    TranscribeConfig `yaml:"transcribe"`
+	Backup        BackupConfig     `yaml:"backup"`
 	Sinks         sinks.Config     `yaml:"sinks,omitempty"`
 	Listen        string           `yaml:"listen"`
 	Token         string           `yaml:"token"`
@@ -73,6 +74,7 @@ func Default() *Config {
 	return &Config{
 		Updates:       UpdatesConfig{Repo: "Stopthinkingman/kirok", TimeoutSec: 120},
 		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", MaxBodyMB: 50, TimeoutSec: 600},
+		Backup:        DefaultBackup(),
 		Listen:        "127.0.0.1:8787",
 		FallbackOrder: append([]string(nil), DefaultFallbackOrder...),
 		TimeoutSec:    180,
@@ -133,6 +135,7 @@ func Load(path string) (*Config, error) {
 	var onDisk Config
 	onDisk.Updates = cfg.Updates
 	onDisk.Transcribe = cfg.Transcribe
+	onDisk.Backup = cfg.Backup
 	if err := yaml.Unmarshal(data, &onDisk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -150,6 +153,7 @@ func merge(dst, src *Config) {
 	dst.Token = src.Token
 	dst.Updates = src.Updates
 	dst.Transcribe = src.Transcribe
+	dst.Backup = src.Backup
 	dst.Sinks = src.Sinks
 	dst.PublicURL = src.PublicURL
 	if len(src.FallbackOrder) > 0 {
@@ -186,6 +190,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Transcribe.Validate(); err != nil {
+		return err
+	}
+	if err := c.Backup.Validate(c.Sinks.Markdown.Dir); err != nil {
 		return err
 	}
 	for _, p := range c.FallbackOrder {

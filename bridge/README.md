@@ -6,6 +6,7 @@
 - 과금 방지: 모든 CLI 자식 프로세스에서 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`(및 `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`, Vertex/Bedrock 스위치 등)를 제거 → 구독 로그인으로만 실행
 - 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP) 없이 실행
 - 격리: 실행마다 빈 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs)를 작업 디렉터리로 쓰고 종료 후 삭제, 기본 제한 시간 180초. Linux와 macOS는 프로세스 그룹 전체를 종료합니다. Windows는 직접 실행한 프로세스만 종료하므로 하위 프로세스가 남을 수 있습니다.
+- 백업(v0.5.0, 기본 OFF): 켜면 폰의 백업(전사·요약·메모·설정, 선택 시 원본 오디오·사진)을 이 PC의 백업 폴더에 **영구 저장**합니다. 자세한 내용은 [백업](#백업-v050-기본-off)
 - 자동 저장을 끈 기본 설정에서는 전사문·요약을 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약·Ask 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
 - 프롬프트 인젝션 방어: 전사문·메타를 `<transcript>`/`<meta>` 데이터 블록에 넣고 `<`,`>`를 전각 문자로 치환해 태그 탈출을 막으며, 블록 안의 지시를 따르지 말라고 앞뒤로 명시
 
@@ -46,14 +47,14 @@ $env:Path = "$bin;$env:Path"
 
 ## 소스 빌드 (Go 1.27, Bash)
 
-`bridge/`에서 `./scripts/build-release.sh 0.4.3`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
+`bridge/`에서 `./scripts/build-release.sh 0.5.0`을 실행하면 Linux, macOS, Windows 각각 amd64와 arm64용 파일과 `SHA256SUMS`가 `dist/`에 생성됩니다. 버전 인자는 `--version`과 `/v1/health`에 반영됩니다. Linux에서 현재 PC용으로만 빌드하려면 다음 명령을 실행하세요.
 
 ```sh
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.4.3 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.4.3" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.5.0 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.5.0" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -141,9 +142,13 @@ providers:
   # disabled: true 로 특정 제공자 제외
 ```
 
+`backup:` 섹션(기본 OFF)은 [백업](#백업-v050-기본-off)을 참고하세요. `kirok-bridge pair`가 설정 파일을 다시 써도 모든 섹션이 유지됩니다.
+
 ## HTTP API
 
 `/v1/*`는 모두 `Authorization: Bearer <token>`이 필요합니다(상수 시간 비교). 인증 없이 열린 것은 내용이 없는 `GET /healthz` (`{"ok":true}`)뿐입니다.
+
+백업 API(`/v1/backups/*`, v0.5.0)는 [백업](#백업-v050-기본-off) 절에 정리했습니다.
 
 ### `GET /v1/health`
 
@@ -429,3 +434,75 @@ updates:
 
 - `GET /v1/updates/latest`는 태그, 제목, 본문과 허용된 에셋의 이름, 바이트 크기, 브리지 상대 URL을 반환합니다.
 - `GET /v1/updates/asset/{name}`은 최신 릴리스에 있는 150 MiB 이하의 `.apk`와 `SHA256SUMS`만 스트리밍합니다. 이전 릴리스의 파일이 404를 반환하면 최신 목록을 다시 조회하세요.
+
+## 백업 (v0.5.0, 기본 OFF)
+
+폰(Android 0.4.0 이상)이 `설정 > 백업 및 복원`에서 이 PC로 백업하고 복원할 수 있게 합니다. 백업은 브리지가 녹음 내용을 **디스크에 영구 저장**하는 유일한 기능입니다. 통화 녹음도 가려내지 않고 포함되며(싱크와 다름), 외부로 보내지 않고 이 PC의 백업 폴더에만 둡니다. 싱크(`sinks`)와 무관하며 `no_sink`는 백업에 영향이 없습니다.
+
+```yaml
+backup:
+  enabled: false                      # 켜고 브리지를 재시작
+  dir: ~/.local/share/kirok-bridge/backups   # 절대 경로 또는 ~/ . $HOME 아래 권장
+  keep_snapshots: 10                  # 기기별 최신 N개 (1–100)
+  keep_daily: 14                      # 추가로 최근 N일의 날짜별 최신 1개 (0–365)
+  expire_stale_days: 0                # N일간 커밋 없는 기기 세트 삭제. 0 = 끔
+  max_total_gb: 20                    # 전체 한도(객체·오디오·매니페스트, 1–2000)
+  min_free_gb: 2                      # 디스크 여유가 이보다 적으면 쓰기 거부
+  allow_audio: true                   # false면 원본 오디오를 받지 않음(403 audio_disabled)
+  max_object_mb: 64                   # 객체 1개 상한 (1–256)
+  max_audio_mb: 500                   # 오디오 1개 상한 (1–2048)
+```
+
+- `dir`은 `sinks.markdown.dir`과 같거나 서로 포함할 수 없습니다(설정 로드 오류). Dropbox·OneDrive 같은 동기화 폴더도 막지는 않지만, 백업은 **평문**이므로 그 서비스로 기록 전체가 올라간다는 점에 주의하세요.
+- 권한: 폴더 `0700`, 파일 `0600`. 기존 폴더가 더 넓으면 시작할 때 `0700`으로 좁히고 로그를 1줄 남깁니다. **Windows에는 POSIX 권한이 적용되지 않습니다.** 사용자 프로필 아래에 두고, 폴더 공유를 끄고, 보안 탭에서 다른 사용자의 접근을 확인하세요.
+- 시작할 때 폴더 생성·쓰기 시험을 합니다. 실패하면 로그에 `backup: disabled: …`를 남기고 `/v1/health`의 `capabilities.backup`을 `false`로 둡니다(켜진 척하지 않음). 1시간 지난 `tmp/` 업로드 잔여물은 시작 시 지웁니다.
+- **systemd**: 유닛의 `ReadWritePaths=%h %t` 때문에 `$HOME` 밖(예: `/mnt/external`)은 쓸 수 없습니다. 외장 디스크를 쓰려면 `systemctl --user edit kirok-bridge`로 `[Service]` 아래 `ReadWritePaths=%h %t /mnt/external/kirok-backups`를 넣고 재시작하세요.
+- **토큰**: 백업을 켜면 페어링 토큰이 녹음 기록 전체를 읽고 지울 수 있는 열쇠가 됩니다. 브리지는 tailnet에만 노출하고(`tailscale serve`, Funnel 금지), 토큰이 새었다고 의심되면 `kirok-bridge pair --rotate` 후 재시작하세요.
+
+디스크 구조(경로는 모두 브리지가 만든 이름이며 클라이언트가 보낸 경로·파일명은 쓰지 않습니다):
+
+```
+<dir>/objects/ab/<sha256>                    gzip JSON(녹음 1건·전역) 또는 JPEG
+<dir>/audio/ab/<sha256>                      원본 오디오
+<dir>/sets/<device_id>/set.json              기기 이름, 스냅샷 요약
+<dir>/sets/<device_id>/snapshots/<id>.json   스냅샷 매니페스트(커밋 지점)
+<dir>/tmp/                                   업로드 중 임시 파일
+```
+
+보존·정리: 스냅샷을 커밋할 때마다 기기별로 최신 `keep_snapshots`개와 최근 `keep_daily`일의 날짜별 최신 1개를 남기고 나머지 매니페스트를 지웁니다(마지막 1개는 항상 보존). 이후 어떤 기기의 스냅샷도 참조하지 않는 객체·오디오를 지우되, 24시간 이내에 올렸거나 `objects/check`·재업로드로 확인된 것은 남깁니다(커밋 전 업로드 보호). 사용자 요청 삭제(`DELETE`, `backup purge`)는 삭제한 스냅샷만 참조하던 데이터를 즉시 지웁니다. 앱에서 지운 녹음은 다음 백업부터 빠지지만 이전 스냅샷에는 보존 기간 동안 남습니다.
+
+한도: `max_total_gb`를 넘거나 여유 공간이 `min_free_gb`보다 적어지면 업로드를 507 `backup_quota_exceeded`로 거부합니다. 기존 백업은 지우지 않습니다.
+
+### 명령
+
+```sh
+kirok-bridge backup status                 # 기기 세트·스냅샷·사용량, 오래된 세트 표시
+kirok-bridge backup prune                  # 보존 정책 + 오래된 세트 만료 + 24시간 지난 미참조 데이터 정리
+kirok-bridge backup purge --device <id>    # 한 기기의 백업 즉시 삭제
+kirok-bridge backup purge --all            # 전체 백업 즉시 삭제
+```
+
+`backup`이 꺼져 있어도 `dir`의 기존 데이터를 관리할 수 있습니다. `prune`·`purge`는 가능하면 `serve`를 멈춘 상태에서 실행하세요(실행 중인 서버는 다음 커밋 때 사용량을 다시 셉니다. 그 사이 다른 기기의 업로드가 지워지면 폰이 409를 받고 다시 올립니다).
+
+### API (전부 Bearer 인증. `backup.enabled=false`이거나 시작 시험에 실패하면 503 `backup_disabled`)
+
+| 메서드·경로 | 본문 / 응답 |
+|---|---|
+| `GET /v1/backups` | `{"sets":[{"device_id","device_name","last_commit_at","snapshots":[{"id","created_at","committed_at","recordings","tombstones","audio","bytes","app_version","format"}]}],"usage_bytes","limit_bytes","format":1}` (최근 커밋 순) |
+| `POST /v1/backups/objects/check` | `{"objects":[sha…],"audio":[sha…]}` → `{"missing_objects":[…],"missing_audio":[…]}`. 목록당 최대 5,000개, 본문 2MB. 있는 항목은 GC 유예를 갱신 |
+| `PUT /v1/backups/objects/{sha256}` | 원시 바이트, `Content-Length` 필수(없으면 411). 새로 저장 201 `{"status":"created"}`, 이미 있으면 본문을 읽지 않고 200 `{"status":"exists"}` |
+| `PUT /v1/backups/audio/{sha256}` | 같은 규칙, 상한 `max_audio_mb`. `allow_audio=false`면 403 `audio_disabled` |
+| `GET /v1/backups/objects/{sha256}` · `GET /v1/backups/audio/{sha256}` | 원시 바이트. `Range`·`If-Range: "<sha256>"`(ETag) 지원 → 끊긴 다운로드 이어받기 |
+| `PUT /v1/backups/sets/{device_id}/snapshots/{snapshot_id}` | 매니페스트 JSON(≤16MB). **커밋 지점.** 새 스냅샷 201, 같은 `snapshot_id` 재전송은 교체 200. `?confirm_shrink=1` |
+| `GET /v1/backups/sets/{device_id}/snapshots/{snapshot_id}` | 매니페스트. `snapshot_id=latest` 허용(응답 헤더 `X-Kirok-Snapshot-Id`) |
+| `DELETE /v1/backups/sets/{device_id}` · `…/snapshots/{snapshot_id}` | `{"deleted_snapshots","deleted_sets","removed_blobs","freed_bytes"}`. 없으면 404 |
+
+식별자 형식: `sha256` `^[0-9a-f]{64}$`, `device_id` `^[0-9a-f]{32}$`, `snapshot_id` `^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`. 다르면 400. 매니페스트의 `snapshot_id`·`device.id`는 URL과 같아야 하고, 안의 해시(`units[].object`, `units[].photos[]`, `units[].audio.sha256`, `globals`)도 같은 형식이어야 합니다. `min_reader_format`이 1보다 크면 422 `unsupported_format`.
+
+오류 코드(형식은 기존과 같은 `{"error_code","error_message"}`): `bad_request`(400), `incomplete_body`(400), `audio_disabled`(403), `not_found`(404), `missing_objects`(409, 본문에 `missing_objects`·`missing_audio` 목록), `suspicious_shrink`(409, 살아 있는 녹음이 직전의 절반 미만이고 직전이 20건 이상, 본문에 `previous_recordings`·`recordings`), `length_required`(411), `body_too_large`(413, 본문을 읽기 전에 판단), `hash_mismatch`(422), `unsupported_format`(422), `busy`(429, 동시 업로드 2개 초과, `Retry-After: 5`), `backup_disabled`(503), `backup_quota_exceeded`(507).
+
+전송 기한: 백업 업로드·다운로드는 서버 전역 60초 제한 대신, 데이터가 오가는 동안 읽기 60초·쓰기 90초 기한을 계속 연장합니다. 느려도 진행 중인 전송은 끝까지 가고, 60초 동안 아무것도 오지 않는 연결은 끊깁니다. 업로드는 끊기면 처음부터 다시 보냅니다(이어 올리기 없음).
+
+`/v1/health`: `capabilities.backup`(사용 가능 여부), `backup_audio`, `backup_format`(1), `limits.backup_object_mb`, `limits.backup_audio_mb`.
+
+로그에는 개수·바이트·소요 시간만 남깁니다(제목·파일명·기기 이름·해시 없음).

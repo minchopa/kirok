@@ -285,6 +285,9 @@ class BridgeClient(
         fun idempotencyKey(audioSha256: String, template: String, provider: String, includeMindmap: Boolean = false) =
             IdempotencyKey.of(audioSha256, PROMPT_VERSION, if (includeMindmap) "$template+mm" else template, provider)
 
+        private fun int(e: JsonElement?): Int =
+            (e as? JsonPrimitive)?.takeIf { !it.isString }?.contentOrNull?.toDoubleOrNull()?.takeIf { it >= 0 && it <= Int.MAX_VALUE }?.toInt() ?: 0
+
         /** Missing / malformed → legacy capabilities (v0.1 bridge). */
         fun parseCapabilities(e: JsonElement?): BridgeCapabilities {
             val o = e as? JsonObject ?: return BridgeCapabilities.LEGACY
@@ -300,6 +303,10 @@ class BridgeClient(
                 polish = flag("polish"), transcribe = flag("transcribe"),
                 updates = flag("updates"),
                 transcribeEngine = ((o["transcribe_engine"] ?: o["transcribe_model"]) as? JsonPrimitive)?.contentOrNull,
+                backup = flag("backup"), backupAudio = flag("backup") && flag("backup_audio"),
+                backupFormat = int(o["backup_format"]),
+                backupObjectMb = int((o["limits"] as? JsonObject)?.get("backup_object_mb")),
+                backupAudioMb = int((o["limits"] as? JsonObject)?.get("backup_audio_mb")),
             )
         }
     }

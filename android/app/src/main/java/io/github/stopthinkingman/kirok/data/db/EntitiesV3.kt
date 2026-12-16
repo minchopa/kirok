@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
 /*
  * v3 tables (V3_PLAUD_PLAN.md §7.2). Phase 2 tables are created now too so the DB version moves only once.
@@ -11,6 +12,7 @@ import androidx.room.PrimaryKey
  */
 
 /** A registered folder (§3.2). `kind` = [KIND_MEDIASTORE] | [KIND_SAF], `mode` = [MODE_WATCH] | [MODE_EXCLUDE]. */
+@Serializable
 @Entity(tableName = "watch_sources", indices = [Index(value = ["treeUri"]), Index(value = ["relativePath"])])
 data class WatchSourceEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

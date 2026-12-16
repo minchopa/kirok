@@ -1,0 +1,154 @@
+package io.github.stopthinkingman.kirok.worker
+
+import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import io.github.stopthinkingman.kirok.data.backup.BackupException
+import io.github.stopthinkingman.kirok.data.backup.BackupRunner
+import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.bridge.BackupClient
+import io.github.stopthinkingman.kirok.network.bridge.BridgeException
+import kotlinx.coroutines.CancellationException
+
+/**
+ * Automatic PC backup (BACKUP_PLAN §6.1). Quietly does nothing unless consent + PC backup + bridge + `backup`
+ * capability are all on; backs off during a restore. One run stops after [RUN_LIMIT_MS] (WorkManager's 10-minute
+ * limit) and re-schedules itself; content addressing makes the next run continue where this one stopped.
+ */
+class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val g = applicationContext.graph
+        val manual = inputData.getBoolean(KEY_MANUAL, false)
+        val confirmed = inputData.getBoolean(KEY_CONFIRMED, false)
+        val s = g.settings.current()
+        if (s.restoreInProgress || !s.pcBackupActive) return Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
+        if (s.backupAudio && s.bridgeCapabilities.backupAudio) {
+            try {
+                setForeground(ForegroundInfo(Notifications.PROGRESS_ID, Notifications.progress(applicationContext, "PC 백업 중", "기록을 PC로 보내는 중"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+            } catch (_: Exception) {
+                // Foreground start refused: continue as a normal background job.
+            }
+        }
+        val started = System.currentTimeMillis()
+        return try {
+            when (val r = g.backup.backupPc(manual, confirmed, deadlineMs = started + RUN_LIMIT_MS)) {
+                BackupRunner.Run.Busy -> Result.retry()
+                BackupRunner.Run.Inactive, BackupRunner.Run.Restoring -> Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
+                is BackupRunner.Run.Finished -> finish(r.outcome)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BackupException.SecretLeak) {
+            // Never retried automatically: the user has to remove the key from the note first.
+            Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to e.message))
+        } catch (e: Exception) {
+            staleNotice()
+            if (manual || runAttemptCount >= 5) Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to BackupClient.messageKo(e)))
+            else Result.retry()
+        }
+    }
+
+    private suspend fun finish(o: PcBackup.Outcome): Result {
+        val ctx = applicationContext
+        val g = ctx.graph
+        return when (o) {
+            PcBackup.Outcome.Held -> {
+                WorkScheduler.scheduleBackupOnUnmetered(ctx)
+                Result.success(workDataOf(KEY_RESULT to RESULT_HELD))
+            }
+            PcBackup.Outcome.EmptyGuard -> Result.success(workDataOf(KEY_RESULT to RESULT_EMPTY))
+            is PcBackup.Outcome.ShrinkConfirm ->
+                Result.success(workDataOf(KEY_RESULT to RESULT_SHRINK, KEY_PREVIOUS to o.previous, KEY_CURRENT to o.current))
+            is PcBackup.Outcome.Done -> {
+                if (o.audioPending > 0) {
+                    WorkScheduler.scheduleBackupOnUnmetered(ctx) // held by the network gate
+                    WorkScheduler.scheduleBackupFollowUp(ctx, 60_000) // or stopped by the time limit
+                }
+                // Edits made while this run was serializing are still marked: one more (debounced) pass.
+                else if (g.backup.dirtyCount() > 0) WorkScheduler.scheduleBackupFollowUp(ctx)
+                Result.success(workDataOf(KEY_RESULT to RESULT_DONE, KEY_CURRENT to o.recordings, KEY_AUDIO to o.audioUploaded))
+            }
+        }
+    }
+
+    /** §6.1 실패: one notification when no backup succeeded for 7 days (and none was shown in the last 7 days). */
+    private suspend fun staleNotice() {
+        val g = applicationContext.graph
+        val s = g.settings.current()
+        val now = System.currentTimeMillis()
+        val since = maxOf(s.backupLastOkMs, 0L)
+        if (since == 0L || now - since < STALE_MS || now - s.backupFailNotifiedMs < STALE_MS) return
+        Notifications.backupStale(applicationContext, (now - since) / 86_400_000L)
+        g.settings.markBackupFailNotified(now)
+    }
+
+    companion object {
+        const val KEY_MANUAL = "manual"
+        const val KEY_CONFIRMED = "confirmed"
+        const val KEY_RESULT = "result"
+        const val KEY_MESSAGE = "message"
+        const val KEY_PREVIOUS = "previous"
+        const val KEY_CURRENT = "current"
+        const val KEY_AUDIO = "audio"
+        const val RESULT_DONE = "done"
+        const val RESULT_HELD = "held"
+        const val RESULT_EMPTY = "empty"
+        const val RESULT_SHRINK = "shrink"
+        const val RESULT_INACTIVE = "inactive"
+        const val RESULT_ERROR = "error"
+        const val RUN_LIMIT_MS = 8 * 60 * 1000L
+        const val STALE_MS = 7 * 86_400_000L
+    }
+}
+
+/**
+ * §6.5: connects restored rows to their audio. ① files already on this device (same name and size in MediaStore, and
+ * the bytes hash to the row's SHA), ② audio extracted from a backup file, ③ only then downloads from the PC (unmetered
+ * networks only, resumable, stops at the free-space floor). Never creates rows, never queues anything.
+ */
+class RestoreAudioWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val g = applicationContext.graph
+        val s = g.settings.current()
+        if (s.restoreInProgress) return Result.retry()
+        val runner = g.backup
+        val download = inputData.getBoolean(KEY_DOWNLOAD, false)
+        val deadline = System.currentTimeMillis() + BackupWorker.RUN_LIMIT_MS
+        val devicePass = runner.hasReadAudioPermission()
+        var waitingForWifi = false
+        for (p in runner.placeholders()) {
+            if (System.currentTimeMillis() > deadline) {
+                // REPLACE on our own name would cancel this run: continue through a delayed follow-up instead.
+                WorkScheduler.enqueueRestoreAudioLater(applicationContext, download)
+                return Result.success()
+            }
+            if (runner.relinkFromStaged(p)) continue
+            if (devicePass && runCatching { runner.relinkFromDevice(p) }.getOrDefault(false)) continue
+            if (!download || !s.bridgeConfigured || !s.bridgeCapabilities.backupAudio) continue
+            if (io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(applicationContext)) { waitingForWifi = true; break }
+            if (applicationContext.filesDir.usableSpace < io.github.stopthinkingman.kirok.data.imports.ImportRules.MIN_FREE_BYTES + p.size) break
+            try {
+                runner.client(s).downloadAudio(p.sha, java.io.File(runner.restoreAudioDir, p.sha))
+                runner.relinkFromStaged(p)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BridgeException.Api) {
+                if (e.code == "not_found") continue // this snapshot never had that audio
+                return Result.retry()
+            } catch (e: Exception) {
+                return Result.retry()
+            }
+        }
+        if (waitingForWifi) WorkScheduler.enqueueRestoreAudioLater(applicationContext, download, unmetered = true)
+        runCatching { runner.pruneRestoreAudio() }
+        return Result.success()
+    }
+
+    companion object {
+        const val KEY_DOWNLOAD = "download"
+    }
+}

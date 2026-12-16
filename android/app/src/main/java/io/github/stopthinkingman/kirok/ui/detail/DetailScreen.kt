@@ -118,8 +118,13 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     fun close() { sheet = "" }
 
     // ---- player
+    val missingAudio = io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(d.rec.mediaUri)
     val player = remember(d.rec.mediaUri) {
-        ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(Uri.parse(d.rec.mediaUri))); prepare() }
+        // A restored row without its audio (kirok-restored://) has nothing to play: no media item at all.
+        ExoPlayer.Builder(context).build().apply { if (!missingAudio) { setMediaItem(MediaItem.fromUri(Uri.parse(d.rec.mediaUri))); prepare() } }
+    }
+    val linkAudio = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::linkAudio)
     }
     DisposableEffect(player) { onDispose { player.release() } }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -164,7 +169,14 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             }
         }
     }, bottomBar = {
-        GtPlayerBar(positionMs, r.durationMs, playing, speed, {
+        if (missingAudio) {
+            Row(Modifier.gtContentWidth().fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_LABEL, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { linkAudio.launch(arrayOf("audio/*")) }) { Text("파일 연결") }
+                if (settings.bridgeConfigured && settings.bridgeCapabilities.backupAudio) TextButton(onClick = vm::fetchAudio) { Text("백업에서 받기") }
+            }
+        } else GtPlayerBar(positionMs, r.durationMs, playing, speed, {
             if (player.isPlaying) player.pause() else {
                 if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
                 player.play()
@@ -293,7 +305,7 @@ private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Uni
         when (r.state) {
             RecordingState.NEEDS_ACTION, RecordingState.RETRYING, RecordingState.SUMMARY_PENDING ->
                 TextButton(onClick = onRetry) { Text(if (r.state == RecordingState.SUMMARY_PENDING) "지금 요약" else "다시 시도") }
-            RecordingState.SKIPPED, RecordingState.DETECTED -> TextButton(onClick = onProcess) {
+            RecordingState.SKIPPED, RecordingState.DETECTED -> if (!io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) TextButton(onClick = onProcess) {
                 Text("처리하기 (예상 ${settings.costLabel(settings.sttBudget.estimateMicros(r.durationMs))})")
             }
             else -> Unit

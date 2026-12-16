@@ -1,0 +1,56 @@
+package io.github.stopthinkingman.kirok.data.backup
+
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * DataStore key classification (BACKUP_PLAN §2.4). Export reads ONLY [RESTORABLE] keys (allow-list, not a deny-list);
+ * `BackupCoverageTest` fails when a key of `SettingsRepository.K` is in none of the three groups or when an `enc_*` key
+ * is not a secret.
+ */
+object BackupSettingsPolicy {
+    /** Restored only on an empty device and only when the user ticks "설정도 가져오기". */
+    val RESTORABLE = setOf(
+        "auto_voice", "auto_call", "min_sec", "budget_micros", "cell_limit", "providers", "default_template", "theme_mode",
+        "v3_show_record_button", "v3_record_auto_process", "v3_home_sort", "v3_global_auto_rule", "v3_summary_language",
+        "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_engine",
+    )
+
+    /** Device-bound: never exported. */
+    val DEVICE = setOf(
+        "consent", "consent_at", "onboarding_done", "install_ts", "stt_consented_engines", "folders", "saf_trees", "saf_since",
+        "watch_folder_since", "excluded_folders", "vocab", "last_periodic", "last_scan", "bridge_capabilities_scoped",
+        "v3_sources_migrated", "v3_todos_migrated", "v3_glossary_migrated", "v3_recorder_notice_shown", "v3_cross_ask_notice_shown",
+        "v31_index_offer_shown", "v32_checklist_acked", "v32_checklist_hidden", "stt_azure_endpoint",
+        // The backup feature's own settings.
+        "backup_device_id", "backup_pc_enabled", "backup_audio", "backup_audio_wifi_only", "backup_photos", "backup_saf_tree",
+        "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "backup_last_try_ms", "backup_fail_notified_ms",
+        "backup_pc_intro_shown",
+    )
+
+    /** Never exported, never logged. */
+    val SECRET = setOf("enc_gemini_key", "enc_openrouter_key", "enc_azure_speech_key", "enc_bridge_url", "enc_bridge_token", "enc_backup_key")
+
+    /** Value → JSON (only the scalar types the restorable keys use). */
+    fun toJson(v: Any?): JsonPrimitive? = when (v) {
+        is Boolean -> JsonPrimitive(v)
+        is Int -> JsonPrimitive(v)
+        is Long -> JsonPrimitive(v)
+        is String -> JsonPrimitive(v)
+        else -> null
+    }
+
+    /** Current device secrets that must never appear in an exported byte (2nd line of defence, §2.4). */
+    fun secretsOf(s: AppSettings): List<String> =
+        listOf(s.geminiApiKey, s.openRouterKey, s.azureSpeechKey, s.bridgeToken, s.bridgeUrl, s.backupKey)
+            .map(String::trim).filter { it.length >= MIN_SECRET }
+
+    private const val MIN_SECRET = 6
+
+    /** True when [text] (an encoded object) contains a secret, raw or JSON-escaped. */
+    fun leaks(text: String, secrets: List<String>): Boolean = secrets.any { s ->
+        text.contains(s) || text.contains(Json.encodeToString(String.serializer(), s).removeSurrounding("\""))
+    }
+}

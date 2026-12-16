@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok
 
+import kotlinx.coroutines.launch
+import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import android.content.Intent
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
@@ -57,6 +59,18 @@ class MainActivity : ComponentActivity() {
                     null -> Unit
                     else -> if (!s.onboardingDone || !s.consentGiven) OnboardingScreen(s) else AppNav(s, pending) { openRecording.value = null }
                 }
+            }
+        }
+    }
+
+    /** §6.1 트리거: edits made in this visit (notes, tags, highlights) go to the PC backup, debounced. */
+    override fun onStop() {
+        super.onStop()
+        val g = graph
+        (application as KirokApp).appScope.launch {
+            runCatching {
+                val s = g.settings.current()
+                if (s.pcBackupActive && !s.restoreInProgress && g.backup.dirtyCount() > 0) WorkScheduler.enqueueBackup(applicationContext)
             }
         }
     }
@@ -140,6 +154,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                 val ids = entry.arguments?.getString("ids").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
                 io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
             }
+            composable("backup") { io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, back) }
             composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
             composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
             composable("templates") { io.github.stopthinkingman.kirok.ui.templates.TemplatesScreen(settings, back) }

@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.imports
 
+import io.github.stopthinkingman.kirok.data.backup.RestoredAudio
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecorderFilenameParser
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
@@ -67,6 +68,16 @@ class ImportCommitter(private val port: Port) {
      */
     private suspend fun attachExisting(existing: RecordingEntity, item: ImportItem, key: String, queue: Boolean): Long {
         val dropCopy = { if (item.isCopy && existing.mediaUri != key) port.dropCopy(key) }
+        // v0.4.0 B4/B5: a restored row waiting for its audio is connected to this file only when the file, read now,
+        // is exactly that audio. Nothing is queued (the row keeps its restored state) and nothing new is created.
+        if (existing.deletedAtMs == null && RestoredAudio.isPlaceholder(existing)) {
+            val current = runCatching { port.hash(item.uri) }.getOrNull()
+            if (current != null && current == existing.audioSha256) {
+                if (!item.isCopy) port.takePermission(item.uri)
+                if (port.repoint(existing.id, key)) return existing.id
+            }
+            dropCopy(); return existing.id
+        }
         if (existing.deletedAtMs == null || !mayRevive(item, queue)) { dropCopy(); return existing.id }
         if (!item.isCopy) port.takePermission(item.uri)
         val current = runCatching { port.hash(item.uri) }.getOrNull()

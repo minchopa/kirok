@@ -72,10 +72,19 @@ class DeleteCoordinator(
         // Files imported through the picker hold a persistable grant: give it back (MediaStore rows have none).
         // Shared files were copied into private storage: the copy is ours, not "the original" (§6.11).
         purged.forEach { io.github.stopthinkingman.kirok.data.imports.ImportStager.deleteCopy(context, it.mediaUri) }
-        purged.filter { !it.mediaUri.startsWith(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.toString()) && !it.mediaUri.startsWith("file:") }.forEach {
+        // Restored rows without audio hold no grant at all (kirok-restored://).
+        purged.filter {
+            !it.mediaUri.startsWith(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.toString()) && !it.mediaUri.startsWith("file:") &&
+                !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(it.mediaUri)
+        }.forEach {
             repo.deleter.releaseIfUnused(it.mediaUri) {
                 runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(it.mediaUri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
+        }
+        // §6.1 트리거: the deletion reaches the PC backup as a tombstone.
+        if (purged.isNotEmpty()) runCatching {
+            val g = (context.applicationContext as io.github.stopthinkingman.kirok.KirokApp).graph
+            io.github.stopthinkingman.kirok.worker.WorkScheduler.backupIfActive(context, g.settings.current())
         }
     }
 

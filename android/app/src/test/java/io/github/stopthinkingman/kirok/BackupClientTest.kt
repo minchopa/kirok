@@ -1,0 +1,286 @@
+package io.github.stopthinkingman.kirok
+
+import io.github.stopthinkingman.kirok.BackupSamples.recording
+import io.github.stopthinkingman.kirok.data.backup.BackupExporter
+import io.github.stopthinkingman.kirok.data.backup.BackupFormat
+import io.github.stopthinkingman.kirok.data.backup.DeviceInfo
+import io.github.stopthinkingman.kirok.data.backup.ObjectStaging
+import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.network.bridge.BackupClient
+import io.github.stopthinkingman.kirok.network.bridge.BridgeException
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.Collections
+
+/** The Go bridge answers `Expect: 100-continue` itself; MockWebServer only does with this socket policy. */
+abstract class ContinueDispatcher : Dispatcher() {
+    override fun peek(): MockResponse = MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.EXPECT_CONTINUE)
+}
+
+/** U-14: streaming PUTs, the Wi-Fi-only gate (0 requests) and the per-file audio gate, against a fake bridge. */
+class BackupClientTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val server = MockWebServer()
+    private val requests = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+    private val stored = Collections.synchronizedSet(mutableSetOf<String>())
+    private var commits = 0
+    /** Commit bodies received (manifest JSON). */
+    private val manifests = Collections.synchronizedList(mutableListOf<String>())
+    /** Audio the fake bridge claims to have lost on the next commit (409 missing_objects with missing_audio). */
+    private var loseAudioOnce: String? = null
+    private val checkSizes = Collections.synchronizedList(mutableListOf<Int>())
+
+    @Before
+    fun setUp() {
+        server.dispatcher = object : ContinueDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                val path = request.requestUrl!!.encodedPath
+                return when {
+                    path == "/v1/backups/objects/check" -> {
+                        val o = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        checkSizes += o["objects"]!!.jsonArray.size
+                        fun miss(k: String) = o[k]!!.jsonArray.map { it.jsonPrimitive.content }.filter { it !in stored }
+                        MockResponse().setBody("""{"missing_objects":${miss("objects").joinToString(",", "[", "]") { "\"$it\"" }},"missing_audio":${miss("audio").joinToString(",", "[", "]") { "\"$it\"" }}}""")
+                    }
+                    request.method == "PUT" && (path.startsWith("/v1/backups/objects/") || path.startsWith("/v1/backups/audio/")) -> {
+                        val sha = path.substringAfterLast('/')
+                        val body = request.body.readByteArray()
+                        if (BackupFormat.sha256(body) != sha) MockResponse().setResponseCode(422).setBody("""{"error_code":"hash_mismatch"}""")
+                        else { stored += sha; MockResponse().setResponseCode(201).setBody("""{"status":"created"}""") }
+                    }
+                    request.method == "PUT" && path.contains("/snapshots/") -> {
+                        val body = request.body.readUtf8()
+                        val lost = loseAudioOnce
+                        if (lost != null && body.contains(lost)) {
+                            loseAudioOnce = null; stored -= lost
+                            return MockResponse().setResponseCode(409).setBody("""{"error_code":"missing_objects","missing_objects":[],"missing_audio":["$lost"]}""")
+                        }
+                        manifests += body
+                        commits++
+                        MockResponse().setResponseCode(if (commits == 1) 201 else 200).setBody("""{"status":"committed","replaced":${commits > 1}}""")
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("""{"error_code":"not_found"}""")
+                }
+            }
+        }
+        server.start()
+    }
+
+    @After fun tearDown() = server.shutdown()
+
+    private fun client(allowed: () -> Boolean = { true }) =
+        BackupClient(OkHttpClient(), server.url("/").toString(), "tok-123", sendAllowed = { allowed() }, sleep = {})
+
+    @Test
+    fun fiveMegabytePutIsStreamedWithItsRealLength() = runBlocking {
+        val bytes = ByteArray(5 * 1024 * 1024) { (it * 7).toByte() }
+        val f = tmp.newFile().apply { writeBytes(bytes) }
+        val sha = BackupFormat.sha256(bytes)
+        assertEquals(BackupClient.Put.CREATED, client().putObject(sha, f))
+        val r = requests.single()
+        assertEquals((5 * 1024 * 1024).toString(), r.getHeader("Content-Length"))
+        assertNull(r.getHeader("Transfer-Encoding"))
+        assertEquals("100-continue", r.getHeader("Expect"))
+        assertEquals("Bearer tok-123", r.getHeader("Authorization"))
+        assertTrue(sha in stored)
+    }
+
+    private fun db(vararg audio: ByteArray): BackupTestDb {
+        val db = BackupTestDb()
+        audio.forEachIndexed { i, a -> recording(db, i + 1L, sha = BackupFormat.sha256(a), uri = "content://media/external/audio/media/${i + 1}") }
+        return db
+    }
+
+    private val stateFile by lazy { File(tmp.root, "state.json") }
+    private val staging by lazy { ObjectStaging(tmp.newFolder("staging")) }
+
+    private fun run(
+        db: BackupTestDb, c: BackupClient, audio: List<ByteArray>, lastSnapshot: String? = null, allowedAudio: (Int) -> Boolean,
+    ): Pair<PcBackup.Outcome, Int> = runBlocking {
+        var asked = 0
+        val port = object : PcBackup.AudioPort {
+            override suspend fun allowed(sizeBytes: Long): Boolean = allowedAudio(asked++)
+            override fun open(uri: String) = audio.getOrNull(uri.substringAfterLast('/').toInt() - 1)?.let(::ByteArrayInputStream)
+        }
+        val pc = PcBackup(db, BackupExporter(db, staging, { null }, emptyList(), false), staging, c, stateFile, port)
+        pc.run(PcBackup.Options(DeviceInfo("a".repeat(32)), null, lastSnapshot)) to asked
+    }
+
+    @Test
+    fun wifiOnlyOnMeteredSendsNothing() {
+        val db = db(byteArrayOf(1, 2, 3))
+        val (out, _) = run(db, client { false }, listOf(byteArrayOf(1, 2, 3))) { true }
+        assertEquals(PcBackup.Outcome.Held, out)
+        assertEquals(0, server.requestCount)
+        // marks survive for the next run
+        assertTrue(db.count("SELECT COUNT(*) FROM backup_dirty") > 0)
+        db.close()
+    }
+
+    @Test
+    fun audioGateIsAskedPerFileAndTextCommitsFirst() {
+        // file sizes must match the recordings' sizeBytes for nothing here: the SHA check is what decides
+        val a1 = ByteArray(1001) { 1 }; val a2 = ByteArray(1002) { 2 }
+        val db = db(a1, a2)
+        val (out, asked) = run(db, client(), listOf(a1, a2)) { it == 0 }
+        out as PcBackup.Outcome.Done
+        assertEquals(2, asked)
+        assertEquals(1, out.audioUploaded); assertEquals(1, out.audioPending)
+        val puts = requests.filter { it.method == "PUT" }.map { it.requestUrl!!.encodedPath }
+        val firstCommit = puts.indexOfFirst { "/snapshots/" in it }
+        val firstAudio = puts.indexOfFirst { "/audio/" in it }
+        assertTrue("text commit before any audio", firstCommit in 0 until firstAudio)
+        assertEquals(1, puts.count { "/audio/" in it })
+        assertEquals(2, commits) // text commit, then the same snapshot again with the uploaded audio
+        val ids = puts.filter { "/snapshots/" in it }.map { it.substringAfterLast('/') }.toSet()
+        assertEquals(1, ids.size)
+        assertEquals(0L, db.count("SELECT COUNT(*) FROM backup_dirty"))
+        db.close()
+    }
+
+    @Test
+    fun audioWhoseFileChangedIsNeverSent() {
+        val a1 = ByteArray(1001) { 1 }
+        val db = db(a1)
+        val (out, _) = run(db, client(), listOf(ByteArray(1001) { 9 })) { true }
+        out as PcBackup.Outcome.Done
+        assertEquals(0, out.audioUploaded)
+        assertEquals(0, requests.count { "/audio/" in it.requestUrl!!.encodedPath })
+        db.close()
+    }
+
+    @Test
+    fun busyIsRetriedAndErrorCodesAreNotAuthOrOffline() = runBlocking {
+        var n = 0
+        server.dispatcher = object : ContinueDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (n++) {
+                0 -> MockResponse().setResponseCode(429).setHeader("Retry-After", "5").setBody("""{"error_code":"busy"}""")
+                1 -> MockResponse().setResponseCode(201).setBody("{}")
+                2 -> MockResponse().setResponseCode(403).setBody("""{"error_code":"audio_disabled"}""")
+                else -> MockResponse().setResponseCode(503).setBody("""{"error_code":"backup_disabled"}""")
+            }
+        }
+        val f = tmp.newFile().apply { writeBytes(byteArrayOf(1)) }
+        val sha = BackupFormat.sha256(byteArrayOf(1))
+        assertEquals(BackupClient.Put.CREATED, client().putObject(sha, f))
+        val e1 = runCatching { client().putAudio(sha, 1) { ByteArrayInputStream(byteArrayOf(1)) } }.exceptionOrNull()
+        assertTrue(e1 is BridgeException.Api && e1.code == "audio_disabled")
+        val e2 = runCatching { client().check(listOf(sha), emptyList()) }.exceptionOrNull()
+        assertTrue(e2 is BridgeException.Api && e2.code == "backup_disabled")
+    }
+
+    @Test
+    fun checkListsAreChunkedAt5000() = runBlocking {
+        val hashes = (0 until 12_001).map { "%064x".format(it) }
+        val m = client().check(hashes, hashes.take(3))
+        assertEquals(12_001, m.objects.size)
+        assertEquals(3, requests.size)
+        assertEquals(listOf(5000, 5000, 2001), checkSizes)
+    }
+
+    @Test
+    fun audioDownloadResumesWithIfRange() = runBlocking {
+        val audio = ByteArray(300_000) { (it % 13).toByte() }
+        val sha = BackupFormat.sha256(audio)
+        server.dispatcher = object : ContinueDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                val range = request.getHeader("Range")
+                return if (range != null && request.getHeader("If-Range") == "\"$sha\"") {
+                    val from = range.removePrefix("bytes=").removeSuffix("-").toInt()
+                    MockResponse().setResponseCode(206).setBody(okio.Buffer().write(audio.copyOfRange(from, audio.size)))
+                } else MockResponse().setBody(okio.Buffer().write(audio))
+            }
+        }
+        val dir = tmp.newFolder(); val dest = File(dir, sha)
+        File(dir, "$sha.part").writeBytes(audio.copyOf(100_000))
+        client().downloadAudio(sha, dest)
+        assertArrayEquals(audio, dest.readBytes())
+        assertEquals("bytes=100000-", requests.single().getHeader("Range"))
+    }
+
+    @Test
+    fun audioLengthComesFromTheFileNotTheDatabase() {
+        val a1 = ByteArray(4321) { 3 }
+        val db = BackupTestDb()
+        recording(db, 1, sha = BackupFormat.sha256(a1), uri = "content://media/external/audio/media/1")
+        db.exec("UPDATE recordings SET sizeBytes = 0 WHERE id = 1") // picker imports can store 0
+        val (out, _) = run(db, client(), listOf(a1)) { true }
+        out as PcBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        val put = requests.single { "/audio/" in it.requestUrl!!.encodedPath }
+        assertEquals("4321", put.getHeader("Content-Length"))
+        assertTrue(manifests.last().contains("\"bytes\":4321"))
+        db.close()
+    }
+
+    @Test
+    fun audioTheBridgeLostIsUploadedAndCommittedAgain() {
+        val a1 = ByteArray(1001) { 1 }
+        val sha = BackupFormat.sha256(a1)
+        stored += sha // the check says "present" …
+        loseAudioOnce = sha // … but it is gone by the commit
+        val db = db(a1)
+        val (out, _) = run(db, client(), listOf(a1)) { true }
+        out as PcBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        assertTrue(sha in stored)
+        assertTrue(manifests.last().contains(sha))
+        db.close()
+    }
+
+    @Test
+    fun aRunWithNothingChangedCommitsNothingNew() {
+        val db = db(byteArrayOf(1, 2, 3))
+        val (first, _) = run(db, client(), listOf(byteArrayOf(1, 2, 3))) { false }
+        first as PcBackup.Outcome.Done
+        val before = commits
+        val (second, _) = run(db, client(), listOf(byteArrayOf(1, 2, 3)), lastSnapshot = first.snapshotId) { false }
+        second as PcBackup.Outcome.Done
+        assertEquals(before, commits)
+        assertEquals(first.snapshotId, second.snapshotId)
+        // an edit → a new snapshot
+        db.exec("UPDATE recordings SET userNote = 'n' WHERE id = 1")
+        run(db, client(), listOf(byteArrayOf(1, 2, 3)), lastSnapshot = first.snapshotId) { false }
+        assertEquals(before + 1, commits)
+        db.close()
+    }
+
+    @Test
+    fun completePartialDownloadRestartsAfter416() = runBlocking {
+        val audio = ByteArray(1000) { 5 }
+        val sha = BackupFormat.sha256(audio)
+        server.dispatcher = object : ContinueDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                return if (request.getHeader("Range") != null) MockResponse().setResponseCode(416)
+                else MockResponse().setBody(okio.Buffer().write(audio))
+            }
+        }
+        val dir = tmp.newFolder(); val dest = File(dir, sha)
+        File(dir, "$sha.part").writeBytes(ByteArray(1000) { 9 })
+        client().downloadAudio(sha, dest)
+        assertArrayEquals(audio, dest.readBytes())
+        assertEquals(2, requests.size)
+    }
+}

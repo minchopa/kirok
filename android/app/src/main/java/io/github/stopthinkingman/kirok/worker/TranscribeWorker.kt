@@ -48,6 +48,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
     override suspend fun doWork(): Result = RUN_LOCK.withLock {
         val s = g.settings.current()
+        // §6.4 ①: a restore is writing the DB; it re-arms the queue when it ends.
+        if (s.restoreInProgress) return@withLock Result.success()
         sweepOrphanedRemoteFiles(s)
 
         val attempted = mutableSetOf<Long>()
@@ -94,6 +96,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED }?.let { return needsAction(rec, s, it) }
         val estimate = BudgetGuard(engine.microsPerMinute).estimateMicros(rec.durationMs)
         if (!resuming) {
+            // B5: a restored row without its audio on this device can never be uploaded (and is never charged).
+            if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
+                return needsAction(rec, s, io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)
+            }
             if (!uploadAllowed(rec, s)) return holdForFolder(rec, s)
             // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
             // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs

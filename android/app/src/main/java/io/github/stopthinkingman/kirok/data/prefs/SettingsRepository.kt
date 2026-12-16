@@ -39,7 +39,8 @@ class SettingsRepository internal constructor(
     private val mapSer = MapSerializer(String.serializer(), Long.serializer())
     private val lenient = Json { ignoreUnknownKeys = true }
 
-    private object K {
+    /** Internal so `BackupCoverageTest` can enumerate every key (BACKUP_PLAN §2.4). */
+    internal object K {
         val CONSENT = booleanPreferencesKey("consent")
         val CONSENT_AT = longPreferencesKey("consent_at")
         val ONBOARDING = booleanPreferencesKey("onboarding_done")
@@ -87,6 +88,28 @@ class SettingsRepository internal constructor(
         val INDEX_FILTER = stringPreferencesKey("v31_index_filter")
         val CHECKLIST_ACKED = stringSetPreferencesKey("v32_checklist_acked")
         val CHECKLIST_HIDDEN = booleanPreferencesKey("v32_checklist_hidden")
+        // ---- v0.4 backup (device-bound, never exported; enc_backup_key is a secret)
+        val BACKUP_DEVICE_ID = stringPreferencesKey("backup_device_id")
+        val BACKUP_PC = booleanPreferencesKey("backup_pc_enabled")
+        val BACKUP_AUDIO = booleanPreferencesKey("backup_audio")
+        val BACKUP_AUDIO_WIFI = booleanPreferencesKey("backup_audio_wifi_only")
+        val BACKUP_PHOTOS = booleanPreferencesKey("backup_photos")
+        val BACKUP_SAF_TREE = stringPreferencesKey("backup_saf_tree")
+        val BACKUP_LAST_OK = longPreferencesKey("backup_last_ok_ms")
+        val BACKUP_LAST_SNAPSHOT = stringPreferencesKey("backup_last_snapshot")
+        val RESTORE_IN_PROGRESS = booleanPreferencesKey("restore_in_progress")
+        val BACKUP_LAST_TRY = longPreferencesKey("backup_last_try_ms")
+        val BACKUP_FAIL_NOTIFIED = longPreferencesKey("backup_fail_notified_ms")
+        val BACKUP_PC_INTRO = booleanPreferencesKey("backup_pc_intro_shown")
+        val BACKUP_KEY = stringPreferencesKey("enc_backup_key")
+    }
+
+    /** Set by the app graph: a restorable setting changed → global backup mark (recordingId 0, §2.5). */
+    @Volatile var onRestorableChanged: suspend () -> Unit = {}
+
+    private suspend fun editRestorable(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        store.edit(block)
+        runCatching { onRestorableChanged() }
     }
 
     val settings: Flow<AppSettings> = store.data.map { it.toSettings() }
@@ -147,6 +170,19 @@ class SettingsRepository internal constructor(
             indexFilter = this[K.INDEX_FILTER],
             checklistAcked = this[K.CHECKLIST_ACKED] ?: emptySet(),
             checklistHidden = this[K.CHECKLIST_HIDDEN] ?: false,
+            backupDeviceId = this[K.BACKUP_DEVICE_ID].orEmpty(),
+            backupPcEnabled = this[K.BACKUP_PC] ?: false,
+            backupAudio = this[K.BACKUP_AUDIO] ?: false,
+            backupAudioWifiOnly = this[K.BACKUP_AUDIO_WIFI] ?: true,
+            backupPhotos = this[K.BACKUP_PHOTOS] ?: true,
+            backupSafTree = this[K.BACKUP_SAF_TREE],
+            backupLastOkMs = this[K.BACKUP_LAST_OK] ?: 0,
+            backupLastSnapshot = this[K.BACKUP_LAST_SNAPSHOT],
+            restoreInProgress = this[K.RESTORE_IN_PROGRESS] ?: false,
+            backupLastTryMs = this[K.BACKUP_LAST_TRY] ?: 0,
+            backupFailNotifiedMs = this[K.BACKUP_FAIL_NOTIFIED] ?: 0,
+            backupPcIntroShown = this[K.BACKUP_PC_INTRO] ?: false,
+            backupKey = secret(K.BACKUP_KEY),
         )
     }
 
@@ -161,8 +197,8 @@ class SettingsRepository internal constructor(
         p[K.FOLDER_SINCE] = Json.encodeToString(mapSer, next.since)
     }
 
-    suspend fun setDefaultTemplate(t: RecordingType) = store.edit { it[K.DEFAULT_TEMPLATE] = t.wire }
-    suspend fun setThemeMode(m: ThemeMode) = store.edit { it[K.THEME] = m.name }
+    suspend fun setDefaultTemplate(t: RecordingType) = editRestorable { it[K.DEFAULT_TEMPLATE] = t.wire }
+    suspend fun setThemeMode(m: ThemeMode) = editRestorable { it[K.THEME] = m.name }
     suspend fun setBridgeCapabilities(source: AppSettings, c: BridgeCapabilities) =
         store.edit {
             if (it.toSettings().sameBridge(source)) {
@@ -184,18 +220,18 @@ class SettingsRepository internal constructor(
 
     /** v3 one-shot migrations outside Room (§9.2). Detection and auto upload stay closed until sources are migrated. */
     suspend fun setSourcesMigrated(v: Boolean) = store.edit { it[K.SOURCES_MIGRATED] = v }
-    suspend fun setShowRecordButton(v: Boolean) = store.edit { it[K.SHOW_RECORD] = v }
-    suspend fun setRecordAutoProcess(v: Boolean) = store.edit { it[K.RECORD_AUTO] = v }
+    suspend fun setShowRecordButton(v: Boolean) = editRestorable { it[K.SHOW_RECORD] = v }
+    suspend fun setRecordAutoProcess(v: Boolean) = editRestorable { it[K.RECORD_AUTO] = v }
     suspend fun setRecorderNoticeShown() = store.edit { it[K.RECORDER_NOTICE] = true }
     suspend fun setCrossAskNoticeShown() = store.edit { it[K.CROSS_ASK_NOTICE] = true }
-    suspend fun setHomeSort(name: String) = store.edit { it[K.HOME_SORT] = name }
-    suspend fun setGlobalAutoRule(json: String?) = store.edit { if (json == null) it.remove(K.GLOBAL_AUTO_RULE) else it[K.GLOBAL_AUTO_RULE] = json }
-    suspend fun setSummaryLanguage(code: String) = store.edit { it[K.SUMMARY_LANGUAGE] = code }
-    suspend fun setLockCalls(v: Boolean) = store.edit { it[K.LOCK_CALLS] = v }
-    suspend fun setWifiOnly(v: Boolean) = store.edit { it[K.WIFI_ONLY] = v }
+    suspend fun setHomeSort(name: String) = editRestorable { it[K.HOME_SORT] = name }
+    suspend fun setGlobalAutoRule(json: String?) = editRestorable { if (json == null) it.remove(K.GLOBAL_AUTO_RULE) else it[K.GLOBAL_AUTO_RULE] = json }
+    suspend fun setSummaryLanguage(code: String) = editRestorable { it[K.SUMMARY_LANGUAGE] = code }
+    suspend fun setLockCalls(v: Boolean) = editRestorable { it[K.LOCK_CALLS] = v }
+    suspend fun setWifiOnly(v: Boolean) = editRestorable { it[K.WIFI_ONLY] = v }
     suspend fun setIndexOfferShown() = store.edit { it[K.INDEX_OFFER] = true }
     /** N8: only a [io.github.stopthinkingman.kirok.data.index.SavedIndexFilter] (period, length, kind) is ever stored here. */
-    suspend fun setIndexFilter(f: io.github.stopthinkingman.kirok.data.index.SavedIndexFilter) = store.edit { it[K.INDEX_FILTER] = f.encode() }
+    suspend fun setIndexFilter(f: io.github.stopthinkingman.kirok.data.index.SavedIndexFilter) = editRestorable { it[K.INDEX_FILTER] = f.encode() }
     suspend fun ackChecklist(id: String) = store.edit { it[K.CHECKLIST_ACKED] = (it[K.CHECKLIST_ACKED] ?: emptySet()) + id }
     suspend fun setChecklistHidden(v: Boolean) = store.edit { it[K.CHECKLIST_HIDDEN] = v }
     suspend fun setTodosMigrated(v: Boolean) = store.edit { it[K.TODOS_MIGRATED] = v }
@@ -217,12 +253,12 @@ class SettingsRepository internal constructor(
         p[K.SAF_SINCE] = Json.encodeToString(mapSer, since)
     }
 
-    suspend fun setAutoVoice(v: Boolean) = store.edit { it[K.AUTO_VOICE] = v }
-    suspend fun setAutoCall(v: Boolean) = store.edit { it[K.AUTO_CALL] = v }
-    suspend fun setMinDurationSec(v: Int) = store.edit { it[K.MIN_SEC] = v.coerceIn(0, 3600) }
-    suspend fun setMonthlyBudgetMicros(v: Long) = store.edit { it[K.BUDGET] = v.coerceAtLeast(0) }
-    suspend fun setCellularLimitBytes(v: Long) = store.edit { it[K.CELL] = v.coerceAtLeast(0) }
-    suspend fun setProviderPriority(v: List<String>) = store.edit {
+    suspend fun setAutoVoice(v: Boolean) = editRestorable { it[K.AUTO_VOICE] = v }
+    suspend fun setAutoCall(v: Boolean) = editRestorable { it[K.AUTO_CALL] = v }
+    suspend fun setMinDurationSec(v: Int) = editRestorable { it[K.MIN_SEC] = v.coerceIn(0, 3600) }
+    suspend fun setMonthlyBudgetMicros(v: Long) = editRestorable { it[K.BUDGET] = v.coerceAtLeast(0) }
+    suspend fun setCellularLimitBytes(v: Long) = editRestorable { it[K.CELL] = v.coerceAtLeast(0) }
+    suspend fun setProviderPriority(v: List<String>) = editRestorable {
         it[K.PROVIDERS] = Json.encodeToString(listSer, v.filter { p -> p in AppSettings.ALL_PROVIDERS }.distinct())
     }
     suspend fun setVocabulary(v: List<String>) = store.edit {
@@ -240,7 +276,7 @@ class SettingsRepository internal constructor(
     suspend fun selectEngine(id: SttEngineId) = withTranscriptionTarget { current ->
         // Commit the Room hold first. A failed settings write can only leave rows paused.
         if (current.sttEngine != id) holdPending()
-        store.edit {
+        editRestorable {
             val targets = if (id == SttEngineId.AUTO) setOf(id.key, SttEngineId.GEMINI.key, SttEngineId.MAI_2_5.key) else setOf(id.key)
             it[K.TARGETS] = it.toSettings().consentedEngines + targets
             it[K.ENGINE] = id.key
@@ -249,12 +285,12 @@ class SettingsRepository internal constructor(
 
     suspend fun setSttPreferCost(enabled: Boolean) = withTranscriptionTarget { current ->
         if (current.sttEngine == SttEngineId.AUTO && current.sttPreferCost != enabled) holdPending()
-        store.edit { it[K.PREFER_COST] = enabled }
+        editRestorable { it[K.PREFER_COST] = enabled }
     }
 
     suspend fun setMaiProvider(provider: MaiProvider) = withTranscriptionTarget { current ->
         if (current.maiProvider != provider) holdPending()
-        store.edit { it[K.PROVIDER] = provider.name.lowercase() }
+        editRestorable { it[K.PROVIDER] = provider.name.lowercase() }
     }
 
     suspend fun setMaiKey(provider: MaiProvider, key: String, endpoint: String) = store.edit {
@@ -272,11 +308,84 @@ class SettingsRepository internal constructor(
         putSecret(it, K.BRIDGE_TOKEN, token)
     }
 
+    // ---- v0.4 backup
+    suspend fun ensureBackupDeviceId(newId: () -> String): String {
+        var id = ""
+        store.edit { p -> id = p[K.BACKUP_DEVICE_ID]?.takeIf { it.matches(DEVICE_ID) } ?: newId().also { p[K.BACKUP_DEVICE_ID] = it } }
+        return id
+    }
+    /** PC restore with "이 백업을 이어서 사용": the phone continues the restored set (§4.5). */
+    suspend fun adoptBackupDeviceId(id: String) = store.edit { if (id.matches(DEVICE_ID)) it[K.BACKUP_DEVICE_ID] = id }
+    suspend fun setBackupPcEnabled(v: Boolean) = store.edit { it[K.BACKUP_PC] = v }
+    suspend fun setBackupAudio(v: Boolean) = store.edit { it[K.BACKUP_AUDIO] = v }
+    suspend fun setBackupAudioWifiOnly(v: Boolean) = store.edit { it[K.BACKUP_AUDIO_WIFI] = v }
+    suspend fun setBackupPhotos(v: Boolean) = store.edit { it[K.BACKUP_PHOTOS] = v }
+    suspend fun setBackupSafTree(uri: String?) = store.edit { if (uri == null) it.remove(K.BACKUP_SAF_TREE) else it[K.BACKUP_SAF_TREE] = uri }
+    suspend fun markBackupOk(snapshotId: String, nowMs: Long) = store.edit {
+        it[K.BACKUP_LAST_OK] = nowMs
+        it[K.BACKUP_LAST_SNAPSHOT] = snapshotId
+        it[K.BACKUP_FAIL_NOTIFIED] = 0L
+    }
+    suspend fun markBackupTry(nowMs: Long) = store.edit { it[K.BACKUP_LAST_TRY] = nowMs }
+    suspend fun markBackupFailNotified(nowMs: Long) = store.edit { it[K.BACKUP_FAIL_NOTIFIED] = nowMs }
+    suspend fun setBackupPcIntroShown() = store.edit { it[K.BACKUP_PC_INTRO] = true }
+    suspend fun setRestoreInProgress(v: Boolean) = store.edit { it[K.RESTORE_IN_PROGRESS] = v }
+    /** Derived file-backup key, wrapped with the device Keystore (never exported, §5.4). Blank = forget. */
+    suspend fun setBackupKey(base64: String?) = store.edit { putSecret(it, K.BACKUP_KEY, base64.orEmpty()) }
+
+    /** Restorable settings only (allow-list, [io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.RESTORABLE]). */
+    suspend fun exportRestorable(): Map<String, kotlinx.serialization.json.JsonPrimitive> {
+        val p = store.data.first()
+        return p.asMap().entries
+            .filter { it.key.name in io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.RESTORABLE }
+            .mapNotNull { (k, v) -> io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.toJson(v)?.let { k.name to it } }
+            .sortedBy { it.first }.toMap(LinkedHashMap())
+    }
+
+    /**
+     * Empty-device restore with "설정도 가져오기" ticked (§6.3/§6.4 ⑤). Every value goes through the normal setter (range
+     * checks). `stt_engine` goes through [selectEngine]: the user saw the engine and destination in the preview.
+     * [remapTemplateRule] rewrites `custom:<id>` keys of the global auto rule.
+     */
+    suspend fun applyRestored(values: Map<String, kotlinx.serialization.json.JsonPrimitive>, remapTemplateRule: (String) -> String?) {
+        fun b(k: String) = values[k]?.content?.toBooleanStrictOrNull()
+        fun l(k: String) = values[k]?.content?.toLongOrNull()
+        fun s(k: String) = values[k]?.takeIf { it.isString }?.content
+        b("auto_voice")?.let { setAutoVoice(it) }
+        b("auto_call")?.let { setAutoCall(it) }
+        l("min_sec")?.let { setMinDurationSec(it.toInt()) }
+        l("budget_micros")?.let { setMonthlyBudgetMicros(it) }
+        l("cell_limit")?.let { setCellularLimitBytes(it) }
+        s("providers")?.let { raw -> runCatching { Json.decodeFromString(listSer, raw) }.getOrNull()?.let { setProviderPriority(it) } }
+        s("default_template")?.let { w -> RecordingType.fromWire(w)?.let { setDefaultTemplate(it) } }
+        s("theme_mode")?.let { v -> ThemeMode.entries.firstOrNull { it.name == v }?.let { setThemeMode(it) } }
+        b("v3_show_record_button")?.let { setShowRecordButton(it) }
+        b("v3_record_auto_process")?.let { setRecordAutoProcess(it) }
+        s("v3_home_sort")?.let { setHomeSort(it) }
+        s("v3_global_auto_rule")?.let { setGlobalAutoRule(remapTemplateRule(it)) }
+        s("v3_summary_language")?.let { setSummaryLanguage(it) }
+        b("lock_calls")?.let { setLockCalls(it) }
+        b("v31_wifi_only")?.let { setWifiOnly(it) }
+        s("v31_index_filter")?.let { raw -> editRestorable { p -> p[K.INDEX_FILTER] = raw } }
+        b("stt_prefer_cost")?.let { setSttPreferCost(it) }
+        s("stt_mai_provider")?.let { setMaiProvider(if (it == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER) }
+        s("stt_engine")?.let { key -> SttEngineId.entries.firstOrNull { it.key == key }?.let { selectEngine(it) } }
+    }
+
     private fun putSecret(p: androidx.datastore.preferences.core.MutablePreferences, k: Preferences.Key<String>, v: String) {
         if (v.isBlank()) p.remove(k) else p[k] = cipher.encrypt(v.trim())
     }
 
     companion object {
+        private val DEVICE_ID = Regex("^[0-9a-f]{32}$")
+
+        /** Keys [applyRestored] handles; must equal BackupSettingsPolicy.RESTORABLE (checked by BackupCoverageTest). */
+        val RESTORE_HANDLED = setOf(
+            "auto_voice", "auto_call", "min_sec", "budget_micros", "cell_limit", "providers", "default_template", "theme_mode",
+            "v3_show_record_button", "v3_record_auto_process", "v3_home_sort", "v3_global_auto_rule", "v3_summary_language",
+            "lock_calls", "v31_wifi_only", "v31_index_filter", "stt_prefer_cost", "stt_mai_provider", "stt_engine",
+        )
+
         fun normalizeFolder(f: String): String {
             val t = f.trim().trim('/')
             return if (t.isEmpty()) "" else "$t/"

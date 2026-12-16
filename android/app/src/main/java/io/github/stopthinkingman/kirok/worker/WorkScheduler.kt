@@ -24,6 +24,12 @@ object WorkScheduler {
     /** v3.1: wakes the summary queue once an unmetered network is up (Wi-Fi only held summaries). */
     const val SUMMARIZE_WIFI_KICK = "summarize-wifi-kick"
     const val KEY_RECORDING_ID = "recording_id"
+    const val BACKUP = "kirok_backup"
+    const val BACKUP_WIFI_KICK = "kirok_backup_wifi"
+    /** A separate name: a KEEP enqueue on [BACKUP] from inside the running backup would be dropped by WorkManager. */
+    const val BACKUP_FOLLOWUP = "kirok_backup_followup"
+    const val RESTORE_AUDIO = "kirok_restore_audio"
+    const val BACKUP_DELAY_MS = 2 * 60 * 1000L
 
     private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -114,6 +120,90 @@ object WorkScheduler {
         enqueueSummarizePending(context)
     }
 
+    // ---- v0.4.0 backup (BACKUP_PLAN §6.1)
+
+    /** Debounce rule for [enqueueBackup] (pure, JVM-tested): automatic = KEEP + 2 min, "지금 백업" = REPLACE now. */
+    data class BackupSpec(val name: String, val policy: ExistingWorkPolicy, val delayMs: Long)
+
+    fun backupSpec(manual: Boolean) =
+        if (manual) BackupSpec(BACKUP, ExistingWorkPolicy.REPLACE, 0) else BackupSpec(BACKUP, ExistingWorkPolicy.KEEP, BACKUP_DELAY_MS)
+
+    /**
+     * Wakes the PC backup. KEEP (never REPLACE) for automatic triggers: a stream of edits must not push the run
+     * forever. No UNMETERED constraint (Tailscale default network, §6.1); the worker gates every request itself.
+     */
+    fun enqueueBackup(context: Context, manual: Boolean = false, confirmed: Boolean = false) {
+        val spec = backupSpec(manual)
+        val req = OneTimeWorkRequestBuilder<BackupWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(!manual).build())
+            .setInitialDelay(spec.delayMs, TimeUnit.MILLISECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .setInputData(workDataOf(BackupWorker.KEY_MANUAL to manual, BackupWorker.KEY_CONFIRMED to confirmed))
+            .addTag("backup")
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(spec.name, spec.policy, req)
+    }
+
+    /** Automatic trigger (§6.1 트리거): only when the PC backup is on; the worker re-checks everything anyway. */
+    fun backupIfActive(context: Context, s: io.github.stopthinkingman.kirok.data.prefs.AppSettings) {
+        if (s.pcBackupActive && !s.restoreInProgress) enqueueBackup(context)
+    }
+
+    /**
+     * Called by the running backup (edits made during the run, the 8-minute continuation): a delayed kick under its own
+     * name that enqueues [BACKUP] after this run has finished.
+     */
+    fun scheduleBackupFollowUp(context: Context, delayMs: Long = BACKUP_DELAY_MS) {
+        val req = OneTimeWorkRequestBuilder<BackupKickWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(BACKUP_FOLLOWUP, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Held by Wi-Fi only: one more automatic run once an unmetered network is up (delayed past the current run). */
+    fun scheduleBackupOnUnmetered(context: Context) {
+        val req = OneTimeWorkRequestBuilder<BackupKickWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+            .setInitialDelay(1, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(BACKUP_WIFI_KICK, ExistingWorkPolicy.KEEP, req)
+    }
+
+    fun enqueueRestoreAudio(context: Context, download: Boolean, unmetered: Boolean = false) {
+        val req = OneTimeWorkRequestBuilder<RestoreAudioWorker>()
+            .setConstraints(if (unmetered) Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build() else connected)
+            .setInputData(workDataOf(RestoreAudioWorker.KEY_DOWNLOAD to download))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(RESTORE_AUDIO, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Continuation of [RestoreAudioWorker] from inside itself (a separate name, so the running pass is not replaced). */
+    fun enqueueRestoreAudioLater(context: Context, download: Boolean, unmetered: Boolean = false) {
+        val req = OneTimeWorkRequestBuilder<RestoreAudioWorker>()
+            .setConstraints(if (unmetered) Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build() else connected)
+            .setInputData(workDataOf(RestoreAudioWorker.KEY_DOWNLOAD to download))
+            .setInitialDelay(1, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(RESTORE_AUDIO + "_next", ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** §6.4 ①: nothing transcribes, summarizes, scans or backs up while a restore writes the DB. */
+    fun pauseForRestore(context: Context) {
+        WorkManager.getInstance(context).apply {
+            cancelUniqueWork(TranscribeQueue.UNIQUE_NAME)
+            cancelAllWorkByTag("summarize")
+            cancelUniqueWork(SUMMARIZE_PENDING)
+            cancelUniqueWork(SUMMARIZE_RETRY)
+            cancelUniqueWork(SCAN_NOW)
+            cancelUniqueWork(BACKUP)
+            cancelUniqueWork(BACKUP_FOLLOWUP)
+        }
+    }
+
+    /** §6.4 ⑥: background detection again (only after onboarding, as at app start). */
+    fun resumeAfterRestore(context: Context, background: Boolean) {
+        if (background) scheduleBackground(context)
+    }
+
     fun enqueueSummarize(context: Context, recordingId: Long) {
         val req = OneTimeWorkRequestBuilder<SummarizeWorker>()
             .setConstraints(connected)
@@ -151,6 +241,14 @@ class TranscribeKickWorker(context: Context, params: WorkerParameters) : Corouti
 class SummarizeKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         WorkScheduler.enqueueSummarizePending(applicationContext)
+        return Result.success()
+    }
+}
+
+/** Tiny kick worker: wakes the automatic backup once Wi-Fi is up (never backs up itself). */
+class BackupKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        WorkScheduler.enqueueBackup(applicationContext)
         return Result.success()
     }
 }

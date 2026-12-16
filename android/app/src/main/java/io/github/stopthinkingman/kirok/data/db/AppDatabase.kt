@@ -47,7 +47,7 @@ abstract class AppDatabase : RoomDatabase() {
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "kirok.db")
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
-                    override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.STATEMENTS.forEach(db::execSQL)
+                    override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.ON_OPEN.forEach(db::execSQL)
                 })
                 .build()
 
@@ -130,4 +130,10 @@ object DbGuards {
             "WHEN NEW.`audioSha256` IS NOT NULL AND EXISTS (SELECT 1 FROM `recordings` WHERE `audioSha256` = NEW.`audioSha256`) " +
             "BEGIN SELECT RAISE(IGNORE); END"
     val STATEMENTS = listOf(UNIQUE_AUDIO_TRIGGER)
+
+    /**
+     * Everything Room's onOpen (re)creates: [STATEMENTS] + the v0.4.0 backup change marks (BACKUP_PLAN §2.5) — aux
+     * tables and triggers outside the Room schema (schemas/…/4.json unchanged). Needs the full v4 schema.
+     */
+    val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS
 }

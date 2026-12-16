@@ -290,6 +290,9 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
 
     fun retry() = viewModelScope.launch {
         val rec = g.recordings.get(id) ?: return@launch
+        if (rec.transcriptText == null && io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
+            _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)); return@launch
+        }
         val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
         g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
         if (target == RecordingState.SUMMARY_PENDING) WorkScheduler.enqueueSummarize(getApplication(), id)
@@ -297,8 +300,37 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
     }
 
+    /**
+     * v0.4.0 §6.5 ③ "연결하기": the picked file is connected only when its bytes hash to this recording's SHA (B4).
+     * Nothing is queued; the recording keeps its restored state.
+     */
+    fun linkAudio(uri: android.net.Uri) = viewModelScope.launch {
+        val app = getApplication<Application>()
+        val rec = g.recordings.get(id) ?: return@launch
+        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val sha = app.contentResolver.openInputStream(uri)?.use { io.github.stopthinkingman.kirok.data.backup.BackupFormat.sha256(it) }
+                if (sha == null || sha != rec.audioSha256) return@runCatching false
+                app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val linked = g.backup.repoint(id, io.github.stopthinkingman.kirok.util.MediaUris.canonical(uri.toString()))
+                if (!linked) runCatching { app.contentResolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                linked
+            }.getOrDefault(false)
+        }
+        _events.tryEmit(DetailEvent.Message(if (ok) "원본 오디오를 연결했습니다" else "이 녹음의 원본과 다른 파일입니다"))
+    }
+
+    /** §6.5 ②: downloads this (and every other) missing audio from the PC backup, Wi-Fi only. */
+    fun fetchAudio() {
+        WorkScheduler.enqueueRestoreAudio(getApplication(), download = true)
+        _events.tryEmit(DetailEvent.Message("Wi‑Fi에서 PC 백업의 원본을 받습니다"))
+    }
+
     /** Transcribe a skipped / held one (the UI shows the estimated cost first). */
     fun process() = viewModelScope.launch {
+        if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(g.recordings.get(id)?.mediaUri)) {
+            _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)); return@launch
+        }
         g.recordings.transition(id, RecordingState.QUEUED, "처리 대기 중") { it.copy(interactionId = null, autoEligible = false) }
             ?.let {
                 WorkScheduler.enqueueTranscribe(getApplication())

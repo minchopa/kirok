@@ -17,11 +17,20 @@ class KirokApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** A restore was cut off before its commit (process death): the backup screen says so once. */
+    @Volatile var restoreInterrupted: Boolean = false
+
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
         Notifications.createChannels(this)
+        // A restorable setting changed (DataStore): global backup mark, so the next PC backup carries it (§2.5).
+        graph.settings.onRestorableChanged = {
+            runCatching { io.github.stopthinkingman.kirok.data.backup.BackupTables.markGlobal(io.github.stopthinkingman.kirok.data.backup.RoomBackupSql(graph.db)) }
+        }
         appScope.launch {
+            // §6.4 중단 복구: before anything else touches the DB or the attachments directory.
+            restoreInterrupted = runCatching { graph.backup.recoverOnStart() }.getOrDefault(false)
             val firstInstall = runCatching { packageManager.getPackageInfo(packageName, 0).firstInstallTime }
                 .getOrDefault(System.currentTimeMillis())
             graph.settings.ensureInstallTimestamp(firstInstall)
@@ -82,6 +91,8 @@ class KirokApp : Application() {
                     appScope.launch {
                         val s = graph.settings.current()
                         if (s.consentGiven && s.wifiOnly) WorkScheduler.onNetworkPolicyChanged(this@KirokApp)
+                        // §6.1: a backup held by Wi-Fi only (or with audio waiting) runs now.
+                        if (s.pcBackupActive && (graph.backup.dirtyCount() > 0 || s.backupAudio)) WorkScheduler.enqueueBackup(this@KirokApp)
                     }
                 }
             })
