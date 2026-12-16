@@ -163,6 +163,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
                 Text(
                     when (ui.status) {
                         RecorderService.Status.IDLE -> "현장 녹음"
+                        RecorderService.Status.STARTING -> "녹음 준비 중…"
                         RecorderService.Status.RECORDING -> "녹음 중"
                         RecorderService.Status.PAUSED -> "일시정지"
                         RecorderService.Status.SAVING -> "저장 중…"

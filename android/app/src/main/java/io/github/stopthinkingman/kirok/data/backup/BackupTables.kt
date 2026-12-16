@@ -7,13 +7,17 @@ import io.github.stopthinkingman.kirok.data.db.TombstoneTables
  * not classified here fails `BackupCoverageTest`, so a new column can never leak into (or silently miss) a backup.
  */
 object BackupTables {
-    /** Per-recording rows exported inside a unit (all keyed by `recordingId`). Same list as the purge list. */
-    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED
+    /**
+     * Per-recording rows exported inside a unit (all keyed by `recordingId`). `speaker_voice` is purged with a
+     * recording but never exported (match results are derived from the audio).
+     */
+    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED - "speaker_voice"
 
-    /** Global objects (one object per kind, ask threads one per thread). */
+    /** Global objects (one object per kind, ask threads one per thread; voice profiles/samples as one `voice` object). */
     val GLOBAL = listOf(
         "summary_templates", "glossary_terms", "collections", "watch_sources", "cost_ledger",
         "ask_threads", "ask_thread_messages", "ask_thread_sources",
+        "voice_profiles", "voice_samples",
     )
 
     /** Never exported. */
@@ -21,6 +25,7 @@ object BackupTables {
         "recordings_fts" to "derived; rebuilt after restore",
         "scan_ledger" to "device URIs; the tombstone SHA prevents re-billing",
         "recorder_sessions" to "in-progress recording tied to filesDir/recorder/",
+        "speaker_voice" to "derived per-recording match cache; excluded from backups",
     )
 
     /** Run-time state that means nothing on another device (§2.3). */
@@ -42,7 +47,7 @@ object BackupTables {
     fun excluded(table: String, column: String) = column in EXCLUDED_COLUMNS[table].orEmpty()
 
     // ---- Change marks (§2.5). Aux tables + triggers are (re)created on every open like DbGuards.UNIQUE_AUDIO_TRIGGER,
-    // so Room's schema (schemas/…/4.json) is unchanged.
+    // so Room's schema (schemas/…/5.json) is unchanged.
 
     const val DIRTY = "backup_dirty"
     const val META = "backup_meta"

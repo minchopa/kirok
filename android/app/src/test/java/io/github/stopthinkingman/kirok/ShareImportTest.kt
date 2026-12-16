@@ -4,6 +4,7 @@ import io.github.stopthinkingman.kirok.data.imports.ImportBatch
 import io.github.stopthinkingman.kirok.data.imports.ImportItem
 import io.github.stopthinkingman.kirok.data.imports.ImportRules
 import io.github.stopthinkingman.kirok.data.imports.ImportRules.Reject
+import io.github.stopthinkingman.kirok.ui.share.ShareRules
 import io.github.stopthinkingman.kirok.util.Hashing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,4 +107,22 @@ class ShareImportTest {
         assertEquals(90_000, b.totalMs)
         assertEquals(1, b.newItems.size)
     }
+    @Test fun shareEntryGateAndCleanupSelection() {
+        assertTrue(ShareRules.needsOnboarding(onboardingDone = false, consentGiven = true))
+        assertTrue(ShareRules.needsOnboarding(onboardingDone = true, consentGiven = false))
+        assertFalse(ShareRules.needsOnboarding(onboardingDone = true, consentGiven = true))
+
+        fun item(id: Long, existing: Long? = null, deleted: Boolean = false) =
+            ImportItem("file:///x/imports/$id.m4a", "n$id", "audio/mp4", 1, 1000, null, true, existing, deleted)
+        val fresh = item(1)
+        val liveDup = item(2, existing = 20)
+        val deletedDup = item(3, existing = 30, deleted = true)
+        val items = listOf(fresh, liveDup, deletedDup)
+        assertEquals(listOf(fresh, deletedDup), ShareRules.chosen(items, queue = true))
+        assertEquals(listOf(fresh), ShareRules.chosen(items, queue = false))
+        val leftovers = ShareRules.leftovers(items, ShareRules.chosen(items, queue = true))
+        assertEquals(listOf(liveDup), leftovers.items)
+        assertTrue(ShareRules.leftovers(items, ShareRules.chosen(items, queue = false)).items.containsAll(listOf(liveDup, deletedDup)))
+    }
+
 }

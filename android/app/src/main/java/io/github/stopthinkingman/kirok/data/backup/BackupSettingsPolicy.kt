@@ -29,6 +29,8 @@ object BackupSettingsPolicy {
         "backup_device_id", "backup_pc_enabled", "backup_audio", "backup_audio_wifi_only", "backup_photos", "backup_saf_tree",
         "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "backup_last_try_ms", "backup_fail_notified_ms",
         "backup_pc_intro_shown",
+        // Voice fingerprint feature state is device-bound like the backup feature's own settings.
+        "voice_id_enabled", "voice_model_id", "voice_backup_pc",
     )
 
     /** Never exported, never logged. */

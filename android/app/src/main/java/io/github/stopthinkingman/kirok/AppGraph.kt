@@ -53,6 +53,11 @@ class AppGraph(context: Context) {
     val deletes: DeleteCoordinator by lazy {
         DeleteCoordinator(appContext, recordings, (appContext as KirokApp).appScope)
     }
+    /** v0.4.1 local voice fingerprint. */
+    val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(db) }
+    val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(appContext, http) { settings.current().wifiOnly } }
+    val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }
+    val voiceIdentifier by lazy { io.github.stopthinkingman.kirok.voice.VoiceIdentifier(this) }
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()

@@ -19,7 +19,7 @@ import java.util.zip.GZIPOutputStream
 object BackupFormat {
     const val KIND = "kirok-backup"
     const val FORMAT = 1
-    const val ROOM_SCHEMA = 4
+    const val ROOM_SCHEMA = 5
 
     /** Decompressed caps (zip bomb): a unit / global object, a photo (§3.8). */
     const val MAX_UNIT_BYTES = 64L * 1024 * 1024
@@ -135,6 +135,7 @@ sealed class BackupException(val reason: String, message: String) : Exception(me
     class Busy : BackupException("busy", "다른 백업이나 복원이 진행 중입니다")
     class KeyLost : BackupException("key_lost", "암호 정보를 읽을 수 없어 저장하지 않았습니다. 암호를 다시 입력해 주세요")
     class FolderLost : BackupException("folder", "백업 폴더에 접근할 수 없습니다. 폴더를 다시 지정해 주세요")
+    class ExportFailed : BackupException("export_failed", "녹음 일부를 읽지 못해 백업을 중단했습니다. 다음에 다시 시도해 주세요")
 }
 
 @Serializable
@@ -171,8 +172,10 @@ data class BackupGlobals(
     val ledger: String? = null,
     val settings: String? = null,
     @SerialName("ask_threads") val askThreads: List<String> = emptyList(),
+    /** Global voice profiles and samples (VOICE_FINGERPRINT_PLAN §3). */
+    val voice: String? = null,
 ) {
-    fun all(): List<String> = listOfNotNull(templates, glossary, collections, sources, ledger, settings) + askThreads
+    fun all(): List<String> = listOfNotNull(templates, glossary, collections, sources, ledger, settings, voice) + askThreads
 }
 
 @Serializable
@@ -223,3 +226,11 @@ data class AskThreadObject(
 
 @Serializable
 data class SettingsObject(val kind: String = "settings", val values: JsonObject = JsonObject(emptyMap()))
+
+@Serializable
+data class VoiceObject(
+    val kind: String = "voice",
+    val profiles: List<JsonObject> = emptyList(),
+    /** Voice sample rows; `vector` is a base64 string of the little-endian float32 blob. */
+    val samples: List<JsonObject> = emptyList(),
+)

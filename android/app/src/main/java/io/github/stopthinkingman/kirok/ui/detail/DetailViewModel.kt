@@ -104,6 +104,14 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     val highlights: StateFlow<List<HighlightEntity>> = g.recordings.observeHighlights(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val speakerVoices: StateFlow<List<io.github.stopthinkingman.kirok.data.db.SpeakerVoiceEntity>> =
+        g.voiceStore.observeSpeakerVoices(id)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val voiceProfiles: StateFlow<List<io.github.stopthinkingman.kirok.data.db.VoiceProfileEntity>> =
+        g.voiceStore.observeProfiles()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val askMessages: StateFlow<List<AskMessageEntity>> = g.recordings.observeAsk(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -248,7 +256,30 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         _events.tryEmit(DetailEvent.Message("발화 ${n}개를 고쳤습니다"))
     }
     suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
-    fun saveAliases(names: Map<String, String>) = viewModelScope.launch { names.forEach { (sp, n) -> g.recordings.setAlias(id, sp, n) } }
+    fun saveAliases(names: Map<String, String>, rememberVoice: Set<String> = emptySet()) = viewModelScope.launch {
+        for ((sp, n) in names) {
+            val saved = if (sp in rememberVoice) runCatching {
+                g.voiceStore.registerSpeakerVoice(id, sp, n, decision = io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO)
+            }.getOrNull() else null
+            if (saved == null) g.recordings.setAlias(id, sp, n)
+        }
+    }
+
+    fun acceptVoiceCandidate(speaker: String, profileId: Long) = viewModelScope.launch {
+        runCatching { g.voiceStore.acceptCandidate(id, speaker, profileId) }
+            .onSuccess { _events.tryEmit(DetailEvent.Message("음성 지문으로 화자 이름을 저장했습니다")) }
+            .onFailure { _events.tryEmit(DetailEvent.Message("화자 이름을 저장하지 못했습니다")) }
+    }
+
+    fun rejectVoiceCandidate(speaker: String) = viewModelScope.launch {
+        g.voiceStore.rejectCandidate(id, speaker)
+        _events.tryEmit(DetailEvent.Message("음성 지문 후보를 제외했습니다"))
+    }
+
+    fun registerSelfVoice(speaker: String) = viewModelScope.launch {
+        val ok = runCatching { g.voiceStore.registerSpeakerVoice(id, speaker, "나", isSelf = true, decision = io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO) }.getOrNull()
+        _events.tryEmit(DetailEvent.Message(if (ok != null) "내 목소리로 등록했습니다" else "이 화자의 음성 지문이 없어 등록할 수 없어요"))
+    }
 
     // ---- moments (§6.3)
     fun addMoment(tMs: Long, text: String?) = viewModelScope.launch {

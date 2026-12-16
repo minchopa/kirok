@@ -32,6 +32,7 @@ object BackupSnapshots {
     /** Every recording exported from scratch (file backups, first PC backup, weekly self-heal). */
     fun exportAll(exporter: BackupExporter, settings: Map<String, kotlinx.serialization.json.JsonPrimitive>?): Pair<List<ExportedUnit>, BackupGlobals> {
         val units = exporter.recordingIds().mapNotNull { exporter.exportUnit(it) }
+        if (exporter.failed.isNotEmpty()) throw BackupException.ExportFailed()
         return units to exporter.exportGlobals(settings)
     }
 }

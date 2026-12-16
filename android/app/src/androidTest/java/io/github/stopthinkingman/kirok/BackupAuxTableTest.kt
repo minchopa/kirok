@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 
 /**
  * A-0 (BACKUP_PLAN §2.5): the backup aux tables and triggers created on every open (outside Room's schema) do not
- * disturb Room's open-time validation, the v1→v4 migrations, or Room's own writes (UPDATE OR ABORT / INSERT OR
+ * disturb Room's open-time validation, the v1→v5 migrations, or Room's own writes (UPDATE OR ABORT / INSERT OR
  * REPLACE through a trigger). Run with `./gradlew connectedGithubDebugAndroidTest` on a device/emulator.
  */
 @RunWith(AndroidJUnit4::class)
@@ -28,7 +28,9 @@ class BackupAuxTableTest {
     val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), AppDatabase::class.java)
 
     private fun open(): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+        .addMigrations(
+            AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5,
+        )
         .addCallback(object : RoomDatabase.Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.ON_OPEN.forEach(db::execSQL)
         })

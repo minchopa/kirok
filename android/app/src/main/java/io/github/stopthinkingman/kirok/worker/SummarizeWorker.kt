@@ -248,7 +248,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
     private class Built(val request: SummaryRequest, val maxU: Int?, val notesHash: String?, val requested: Map<String, String>)
 
     private suspend fun buildRequest(rec: RecordingEntity, row: SummaryEntity, choice: SummaryPlanner.Choice, s: AppSettings): Built {
-        val users = g.db.speakerAliases().list(rec.id).filter { it.origin == "user" }.associate { it.speaker to it.alias }
+        val users = io.github.stopthinkingman.kirok.data.summaries.VoiceLabelPolicy.locked(g.db.speakerAliases().list(rec.id))
         val caps = s.bridgeCapabilities
         val parsed = rec.transcriptJson?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
         val effective = parsed?.let { EffectiveTranscript.build(it, g.db.transcriptEdits().list(rec.id)) }

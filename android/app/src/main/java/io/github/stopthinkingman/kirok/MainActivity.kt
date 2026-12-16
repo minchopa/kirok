@@ -157,6 +157,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
             composable("backup") { io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, back) }
             composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
             composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
+            composable("voices") { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back) }
             composable("templates") { io.github.stopthinkingman.kirok.ui.templates.TemplatesScreen(settings, back) }
             composable("folders") { FoldersScreen(settings, back, openIndex = { nav.navigate("index") { launchSingleTop = true } }) }
             // v3.1 §2: device audio index (live MediaStore listing, nothing stored).

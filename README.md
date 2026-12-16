@@ -11,10 +11,11 @@
 - **전사** — Google Gemini로 화자 분리·단어 타임스탬프가 있는 전사문을 만듭니다. 문장을 누르면 그 위치부터 재생됩니다.
 - **요약·마인드맵·AI 질문** (PC 브리지 연결 시) — 통화·회의·강의·메모 템플릿, 내 템플릿, 여러 녹음에 한꺼번에 질문.
 - **앱 안 녹음 · 공유로 가져오기 · 기기 녹음 찾아보기** — 권한을 주지 않아도 직접 녹음하거나 다른 앱에서 공유한 파일은 전사됩니다.
+- **화자 음성 지문** (v0.4.1, 기본 꺼짐) — 기기 안에서만 화자 음성 임베딩을 계산해 이름을 자동 제안·기억합니다(로컬 ONNX Runtime, 모델은 켤 때 1회 내려받아 SHA-256 검증, 오프라인 처리). 음성 지문과 프로필은 전사·요약 서버로 전송하지 않으며 설정에서 삭제할 수 있습니다.
 - **비용 관리** — 월 예산 상한, 셀룰러 한도, Wi‑Fi에서만 전사·요약 옵션.
 - **내보내기** — Markdown, PDF, SRT 자막.
-- **백업·복원** (v0.4.0, 기본 꺼짐) — 내 PC 브리지로 자동 백업하거나 `.kirokbackup` 파일(암호 선택)로 저장하고, 새 기기·재설치 후 복원합니다. 복원한 녹음은 다시 과금되지 않습니다.
-- **개인정보** — 녹음·전사문·요약은 휴대폰에만 영구 저장, API 키는 Android Keystore로 암호화(PC 브리지 실행 중 일부 CLI 임시 파일은 종료 즉시 삭제). 자세한 내용은 [개인정보처리방침](PRIVACY_POLICY.md).
+- **백업·복원** (v0.4.0, 기본 꺼짐) — 내 PC 브리지로 자동 백업하거나 `.kirokbackup` 파일(암호 선택)로 저장하고, 새 기기·재설치 후 복원합니다. 복원한 녹음은 다시 과금되지 않습니다. 화자 음성 프로필은 수동 백업 파일에 기본 포함(체크박스), PC 자동 백업은 별도 설정을 켠 경우에만 포함됩니다.
+- **개인정보** — 녹음·전사문·요약·화자 음성 지문은 휴대폰에만 저장, API 키는 Android Keystore로 암호화(PC 브리지 실행 중 일부 CLI 임시 파일은 종료 즉시 삭제). 자세한 내용은 [개인정보처리방침](PRIVACY_POLICY.md).
 
 ## 동작 구조
 
@@ -129,3 +130,14 @@ Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronic
 ## 라이선스
 
 [MIT](LICENSE) © 2026 Kirok Contributors
+
+### 서드파티 고지
+
+앱은 로컬 음성 지문 추론에 **ONNX Runtime**을 포함하며(MIT, Microsoft Corporation), 후보 모델 정보는 아래 라이선스를 따릅니다. 모델 파일은 앱에 포함되지 않고 사용자가 기능을 켤 때 별도로 내려받습니다.
+
+- ONNX Runtime (`com.microsoft.onnxruntime:onnxruntime-android`) — MIT
+- 3D-Speaker CAM++ zh-cn 16k common (`iic/speech_campplus_sv_zh-cn_16k-common`) — Apache-2.0
+- 3D-Speaker ERes2Net-Base 200k zh-cn 16k common — Apache-2.0
+- WeSpeaker VoxCeleb ResNet34-LM (`Wespeaker/wespeaker-voxceleb-resnet34-LM`) — CC BY 4.0
+
+전체 저작권·라이선스 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하세요.

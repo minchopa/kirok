@@ -313,7 +313,7 @@ data class CollectionEntity(
  * [KEPT] rows stay on purpose. A unit test fails when an entity with `recordingId` is in neither list.
  */
 object TombstoneTables {
-    val PURGED = listOf("speaker_aliases", "ask_messages", "highlights", "summaries", "moments", "transcript_edits", "polished_utterances")
+    val PURGED = listOf("speaker_aliases", "ask_messages", "highlights", "summaries", "moments", "transcript_edits", "polished_utterances", "speaker_voice")
 
     /** Deleted through their message (the question/answer pair whose excerpt included the recording). */
     const val ASK_THREAD_SOURCES = "ask_thread_sources"

@@ -15,6 +15,7 @@ class IdRemap {
     val templates = HashMap<Long, Long>()
     val collections = HashMap<Long, Long>()
     val sources = HashMap<Long, Long>()
+    val voiceProfiles = HashMap<Long, Long>()
 
     private val lenient = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
     private val strict = Json { ignoreUnknownKeys = true }
@@ -22,6 +23,7 @@ class IdRemap {
     fun recording(old: Long?): Long? = old?.let { recordings[it] }
     fun collection(old: Long?): Long? = old?.let { collections[it] }
     fun source(old: Long?): Long? = old?.let { sources[it] }
+    fun voiceProfile(old: Long?): Long? = old?.let { voiceProfiles[it] }
 
     /** `custom:<id>` → the restored template; built-ins unchanged; a custom key without a mapping → null (dropped). */
     fun templateKey(key: String?): String? {

@@ -127,14 +127,24 @@ fun FindReplaceSheet(eff: List<EffectiveUtterance>, vm: DetailViewModel, close: 
     }
 }
 
-/** 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. */
+/** 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. v0.4.1 voice registration + candidates. */
 @Composable
 fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
     val speakers = remember(eff) { EffectiveTranscript.speakers(eff) }
     val stats = remember(eff) { eff.groupBy { it.speaker }.mapValues { (_, us) -> us.size to us.sumOf { it.endMs - it.startMs } } }
     val initial = remember { aliases }
     val merged = remember { mutableSetOf<String>() }
+    val handled = remember { mutableSetOf<String>() }
     val names = remember { mutableStateMapOf<String, String>().apply { speakers.forEach { put(it, aliases[it].orEmpty()) } } }
+    val rememberVoice = remember { mutableStateMapOf<String, Boolean>() }
+    val speakerVoices by vm.speakerVoices.collectAsState()
+    val profiles by vm.voiceProfiles.collectAsState()
+    val profilesById = remember(profiles) { profiles.associateBy { it.id } }
+    val voiceFor = remember(speakerVoices) { speakerVoices.associateBy { it.speaker } }
+    fun usable(sp: String): Boolean {
+        val sv = voiceFor[sp] ?: return false
+        return sv.decision != io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_UNRELIABLE
+    }
     var presets by remember { mutableStateOf(listOfNotNull("나", counterpart)) }
     LaunchedEffect(Unit) { presets = (presets + vm.aliasPresets()).distinct().take(12) }
     var focus by remember { mutableStateOf(speakers.firstOrNull()) }
@@ -143,11 +153,26 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
             val (n, ms) = stats[sp] ?: (0 to 0L)
             Text("${SpeakerLabels.display(sp, defaults)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
             if (sp in ai && names[sp] == aliases[sp]) Text("AI 추정")
+            val sv = voiceFor[sp]
+            val candidate = if (sv?.decision == io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_CANDIDATE) {
+                sv.matchedProfileId?.let { profilesById[it] }
+            } else null
+            if (candidate != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    AssistChip({ vm.acceptVoiceCandidate(sp, candidate.id); names[sp] = candidate.name; handled += sp }, { Text("${candidate.name}일 수 있어요") })
+                    TextButton({ vm.rejectVoiceCandidate(sp) }) { Text("아니에요") }
+                }
+            }
             OutlinedTextField(
                 names[sp].orEmpty(), { names[sp] = it.take(30) }, Modifier.fillMaxWidth().let { m -> m },
                 singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
                 trailingIcon = { TextButton({ focus = sp }) { Text(if (focus == sp) "✓" else "선택") } },
             )
+            if (usable(sp)) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(rememberVoice[sp] ?: true, { rememberVoice[sp] = it })
+                Text("이 목소리 기억하기", Modifier.weight(1f))
+                TextButton({ vm.registerSelfVoice(sp); names[sp] = "나"; handled += sp }) { Text("내 목소리로 등록") }
+            }
             val others = speakers.filter { it != sp }
             if (others.isNotEmpty() && (stats[sp]?.first ?: 0) <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 others.forEach { o ->
@@ -161,7 +186,15 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             presets.forEach { p -> AssistChip({ focus?.let { names[it] = p } }, { Text(p) }) }
         }
-        Button({ vm.saveAliases(names.filter { (id, value) -> id in merged || initial[id].orEmpty() != value.trim() }); close() }, Modifier.fillMaxWidth()) { Text("저장") }
+        Text("음성 지문은 이 기기에만 저장되며, 이름을 저장할 때 켜 둔 화자의 목소리를 기억합니다.", style = MaterialTheme.typography.bodySmall)
+        Button({
+            val changed = names.filter { (id, value) ->
+                id !in handled && (id in merged || initial[id].orEmpty() != value.trim())
+            }
+            val remember = changed.keys.filter { usable(it) && (rememberVoice[it] ?: true) }.toSet()
+            vm.saveAliases(changed, remember)
+            close()
+        }, Modifier.fillMaxWidth()) { Text("저장") }
     }
 }
 

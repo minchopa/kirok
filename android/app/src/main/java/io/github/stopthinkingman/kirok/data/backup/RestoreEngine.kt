@@ -152,6 +152,7 @@ class RestoreEngine(
             m.globals.collections?.let { restoreCollections(rows(it), remap) }
             m.globals.glossary?.let { restoreGlossary(rows(it)) }
             m.globals.sources?.let { restoreSources(rows(it), remap, now, saf) }
+            m.globals.voice?.let { restoreVoice(it, remap) }
 
             // 2. recordings, one unit at a time (a unit is processed as a whole, §6.3)
             val seen = HashSet<String>()
@@ -268,6 +269,10 @@ class RestoreEngine(
                     o = RestoreNormalizer.summary(o)
                     o.str("templateKey")?.let { o = o.with("templateKey" to remapKey(it)) }
                 }
+                if (table == "speaker_aliases") {
+                    val pid = o.long("profileId")
+                    o = o.with("profileId" to pid?.let { currentRemap?.voiceProfile(it) })
+                }
                 var photo: String? = null
                 if (table == "moments") {
                     o = o.with("sessionId" to null, "photoPath" to null)
@@ -332,6 +337,56 @@ class RestoreEngine(
             )
             val id = insertRow("watch_sources", BackupRows.sourceJson(fixed))
             if (id > 0) remap.sources[s.id] = id
+        }
+    }
+
+    /** Voice profiles merged by name; samples deduplicated per (profile, model, vector hash). */
+    private fun restoreVoice(sha: String, remap: IdRemap) {
+        val obj = runCatching { BackupFormat.json.decodeFromString(VoiceObject.serializer(), readText(sha)) }.getOrNull() ?: return
+        for (o in obj.profiles) {
+            val old = o.long("id") ?: continue
+            val name = o.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val existing = sql.long("SELECT id FROM voice_profiles WHERE name = ? LIMIT 1", listOf(name))
+            if (existing != null) {
+                remap.voiceProfiles[old] = existing
+                continue
+            }
+            val id = insertRow("voice_profiles", o)
+            if (id > 0) remap.voiceProfiles[old] = id
+        }
+        val known = HashSet<String>()
+        for (row in sql.query("SELECT profileId, modelId, vector FROM voice_samples")) {
+            val pid = (row["profileId"] as Number).toLong()
+            val model = row["modelId"] as? String ?: ""
+            val bytes = row["vector"] as? ByteArray ?: ByteArray(0)
+            known += "$pid|$model|${BackupFormat.sha256(bytes)}"
+        }
+        for (o in obj.samples) {
+            val oldProfile = o.long("profileId") ?: continue
+            val profileId = remap.voiceProfile(oldProfile) ?: continue
+            val vectorB64 = o.str("vector") ?: continue
+            val bytes = runCatching { java.util.Base64.getDecoder().decode(vectorB64) }.getOrNull() ?: continue
+            val dim = (o.long("dim") ?: (bytes.size / 4).toLong()).toInt()
+            if (dim <= 0 || bytes.size != dim * 4) continue
+            val modelId = o.str("modelId")?.takeIf { it.isNotBlank() } ?: continue
+            val key = "$profileId|$modelId|${BackupFormat.sha256(bytes)}"
+            if (!known.add(key)) continue
+            val values = BackupRows.toSql(o.without(listOf("id")), columnsOf("voice_samples")).toMutableMap()
+            values["profileId"] = profileId
+            values["modelId"] = modelId
+            values["dim"] = dim.toLong()
+            values["vector"] = bytes
+            values["channel"] = o.str("channel")?.takeIf { it == "mic" || it == "call" } ?: "mic"
+            values["speechMs"] = o.long("speechMs") ?: 0L
+            values["createdAtMs"] = o.long("createdAtMs") ?: clock()
+            if (sql.insert("voice_samples", values) > 0) known += key
+        }
+        // Enforce the app's per-profile sample cap (newest 8) on restored data as well.
+        for (pid in remap.voiceProfiles.values.distinct()) {
+            val rows = sql.query("SELECT id FROM voice_samples WHERE profileId = ? ORDER BY createdAtMs, id", listOf(pid))
+            if (rows.size > 8) {
+                rows.take(rows.size - 8).forEach { sql.exec("DELETE FROM voice_samples WHERE id = ?", listOf((it["id"] as Number).toLong())) }
+            }
         }
     }
 

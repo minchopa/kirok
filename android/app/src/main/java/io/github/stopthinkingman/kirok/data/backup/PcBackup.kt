@@ -75,9 +75,14 @@ class PcBackup(
             val fresh = o.full || photosChanged || cached == null || id in dirty ||
                 (!exporter.includePhotos && cached.ref.photos.isNotEmpty()) ||
                 !staging.file(cached.ref.objectSha).isFile || cached.ref.photos.any { !staging.file(it).isFile }
-            val u = if (fresh) exporter.exportUnit(id)?.let { exported++; BackupState.UnitState(it.ref, it.audio) } else cached
+            val u = if (fresh) {
+                val e = exporter.exportUnit(id) ?: throw BackupException.ExportFailed()
+                exported++
+                BackupState.UnitState(e.ref, e.audio)
+            } else cached
             if (u != null) units[key(id)] = u
         }
+        if (exporter.failed.isNotEmpty()) throw BackupException.ExportFailed()
         val globals = exporter.exportGlobals(o.settings)
         var oversize = 0
         val kept = units.filterValues { u ->

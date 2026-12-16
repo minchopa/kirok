@@ -106,6 +106,10 @@ class SettingsRepository internal constructor(
         val BACKUP_FAIL_NOTIFIED = longPreferencesKey("backup_fail_notified_ms")
         val BACKUP_PC_INTRO = booleanPreferencesKey("backup_pc_intro_shown")
         val BACKUP_KEY = stringPreferencesKey("enc_backup_key")
+        // ---- v0.4.1 voice fingerprint
+        val VOICE_ID = booleanPreferencesKey("voice_id_enabled")
+        val VOICE_MODEL = stringPreferencesKey("voice_model_id")
+        val VOICE_BACKUP_PC = booleanPreferencesKey("voice_backup_pc")
     }
 
     /** Set by the app graph: a restorable setting changed → global backup mark (recordingId 0, §2.5). */
@@ -192,6 +196,9 @@ class SettingsRepository internal constructor(
             backupPcIntroShown = this[K.BACKUP_PC_INTRO] ?: false,
             backupKey = secret(K.BACKUP_KEY),
             backupKeyStored = !this[K.BACKUP_KEY].isNullOrEmpty(),
+            voiceIdEnabled = this[K.VOICE_ID] ?: false,
+            voiceModelId = this[K.VOICE_MODEL] ?: d.voiceModelId,
+            voiceBackupPc = this[K.VOICE_BACKUP_PC] ?: false,
         )
     }
 
@@ -358,6 +365,11 @@ class SettingsRepository internal constructor(
     suspend fun setRestoreInProgress(v: Boolean) = store.edit { it[K.RESTORE_IN_PROGRESS] = v }
     /** Derived file-backup key, wrapped with the device Keystore (never exported, §5.4). Blank = forget. */
     suspend fun setBackupKey(base64: String?) = store.edit { putSecret(it, K.BACKUP_KEY, base64.orEmpty()) }
+
+    // ---- v0.4.1 voice fingerprint
+    suspend fun setVoiceIdEnabled(v: Boolean) = store.edit { it[K.VOICE_ID] = v }
+    suspend fun setVoiceModelId(id: String) = store.edit { it[K.VOICE_MODEL] = id }
+    suspend fun setVoiceBackupPc(v: Boolean) = store.edit { it[K.VOICE_BACKUP_PC] = v }
 
     /** Restorable settings only (allow-list, [io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.RESTORABLE]). */
     suspend fun exportRestorable(): Map<String, kotlinx.serialization.json.JsonPrimitive> {

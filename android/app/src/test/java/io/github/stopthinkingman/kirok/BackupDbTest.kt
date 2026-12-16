@@ -194,6 +194,7 @@ class BackupDbTest {
             DbMigrations.V1_TO_V2.forEach(st::execute)
             DbMigrations.V2_TO_V3.forEach(st::execute)
             st.execute(AppDatabase.ADD_ORIGIN)
+            io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS.forEach(st::execute)
             repeat(2) { DbGuards.ON_OPEN.forEach(st::execute) }
         }
         raw.close()
@@ -227,7 +228,7 @@ class BackupDbTest {
         val d = BackupTestDb()
         recording(d, 1)
         recording(d, 2, sha = sha(2))
-        assertEquals("trigger targets = purge list", TombstoneTables.PURGED, BackupTables.UNIT_CHILDREN)
+        assertEquals("trigger targets = purge list minus speaker_voice", TombstoneTables.PURGED, BackupTables.UNIT_CHILDREN + "speaker_voice")
         val ins = mapOf(
             "speaker_aliases" to "(recordingId, speaker, alias, origin) VALUES (1, 's', 'a', 'user')",
             "ask_messages" to "(id, recordingId, role, text, createdAtMs) VALUES (50, 1, 'user', 'q', 1)",
@@ -237,7 +238,7 @@ class BackupDbTest {
             "transcript_edits" to "(recordingId, wordStart, text, updatedAtMs) VALUES (1, 3, 't', 1)",
             "polished_utterances" to "(recordingId, wordStart, text, sourceHash, createdAtMs) VALUES (1, 3, 't', 'h', 1)",
         )
-        assertEquals(TombstoneTables.PURGED.toSet(), ins.keys)
+        assertEquals(BackupTables.UNIT_CHILDREN.toSet(), ins.keys)
         for ((t, values) in ins) {
             for (form in listOf("INSERT OR ABORT", "INSERT OR REPLACE", "INSERT OR IGNORE")) {
                 d.exec("DELETE FROM `$t` WHERE recordingId = 1")
@@ -276,6 +277,8 @@ class BackupDbTest {
             "INSERT INTO ask_threads (id, title, scopeJson, createdAtMs, updatedAtMs) VALUES (5, 't', '{}', 1, 1)",
             "INSERT INTO ask_thread_messages (id, threadId, role, text, createdAtMs) VALUES (5, 5, 'user', 'q', 1)",
             "INSERT OR REPLACE INTO ask_thread_sources (messageId, recordingId, cited) VALUES (5, 1, 0)",
+            "INSERT INTO voice_profiles (name, isSelf, createdAtMs, updatedAtMs) VALUES ('v', 0, 1, 1)",
+            "INSERT INTO voice_samples (profileId, modelId, dim, vector, channel, speechMs, createdAtMs) VALUES ((SELECT id FROM voice_profiles WHERE name = 'v'), 'm', 1, X'00', 'mic', 1, 1)",
         )) {
             clear(d); d.exec(sql)
             assertEquals(sql, listOf(BackupTables.GLOBAL_MARK), marks(d))

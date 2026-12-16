@@ -5,3 +5,6 @@ bridge/bin/
 bridge/dist/
 *.jks
 *.keystore
+
+*.onnx
+.kotlin/

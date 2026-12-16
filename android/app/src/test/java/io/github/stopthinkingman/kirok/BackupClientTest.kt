@@ -1,11 +1,15 @@
 package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.BackupSamples.recording
+import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.BackupExporter
 import io.github.stopthinkingman.kirok.data.backup.BackupFormat
+import io.github.stopthinkingman.kirok.data.backup.BackupSnapshots
+import io.github.stopthinkingman.kirok.data.backup.BackupSql
 import io.github.stopthinkingman.kirok.data.backup.DeviceInfo
 import io.github.stopthinkingman.kirok.data.backup.ObjectStaging
 import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.data.backup.SqlRow
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
 import kotlinx.coroutines.runBlocking
@@ -21,6 +25,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -318,4 +323,46 @@ class BackupClientTest {
         assertArrayEquals(audio, dest.readBytes())
         assertEquals(2, requests.size)
     }
+    /** Simulates a recording row that cannot be read even column-by-column. */
+    private class FailingRecordingSql(private val db: BackupTestDb, private val failId: Long) : BackupSql by db {
+        override fun query(sql: String, args: List<Any?>): List<SqlRow> {
+            if (args == listOf(failId) && "FROM recordings WHERE id = ?" in sql) throw IllegalStateException("simulated read failure")
+            return db.query(sql, args)
+        }
+    }
+
+    @Test
+    fun failedRecordingExportAbortsBackupAndKeepsDirtyMark() {
+        val a1 = byteArrayOf(1, 2, 3)
+        val db = db(a1)
+        db.exec("UPDATE recordings SET userNote = 'dirty' WHERE id = 1")
+        assertEquals(1L, db.count("SELECT COUNT(*) FROM backup_dirty"))
+
+        val failing = FailingRecordingSql(db, 1L)
+        val port = object : PcBackup.AudioPort {
+            override suspend fun allowed(sizeBytes: Long) = true
+            override fun open(uri: String) = ByteArrayInputStream(a1)
+        }
+        val pc = PcBackup(
+            failing, BackupExporter(failing, staging, { null }, emptyList(), false), staging, client(), stateFile, port,
+        )
+        val error = runCatching { runBlocking { pc.run(PcBackup.Options(DeviceInfo("a".repeat(32)), null, null)) } }.exceptionOrNull()
+        assertTrue("got $error", error is BackupException.ExportFailed)
+        assertEquals(0, commits)
+        assertTrue(requests.isEmpty())
+        assertEquals("dirty mark must survive a failed export", 1L, db.count("SELECT COUNT(*) FROM backup_dirty"))
+        assertFalse("no state is saved after a failed export", stateFile.exists())
+
+        // File/folder export shares the same rule: never silently drop the unreadable recording.
+        val exp = BackupExporter(failing, ObjectStaging(tmp.newFolder("stage-fail")), { null }, emptyList(), false)
+        val all = runCatching { BackupSnapshots.exportAll(exp, null) }.exceptionOrNull()
+        assertTrue("got $all", all is BackupException.ExportFailed)
+
+        // Once the row is readable again, the still-dirty recording is exported and the mark is cleared.
+        val (out, _) = run(db, client(), listOf(a1)) { true }
+        out as PcBackup.Outcome.Done
+        assertEquals(0L, db.count("SELECT COUNT(*) FROM backup_dirty"))
+        db.close()
+    }
+
 }

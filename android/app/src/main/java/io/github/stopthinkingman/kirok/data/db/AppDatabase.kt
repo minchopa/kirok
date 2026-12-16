@@ -16,8 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MomentEntity::class, RecorderSessionEntity::class, TranscriptEditEntity::class, PolishedUtteranceEntity::class,
         GlossaryTermEntity::class, AskThreadEntity::class, AskThreadMessageEntity::class, AskThreadSourceEntity::class,
         CollectionEntity::class,
+        // v5
+        VoiceProfileEntity::class, VoiceSampleEntity::class, SpeakerVoiceEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -37,6 +39,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun askThreads(): AskThreadDao
     abstract fun polished(): PolishDao
     abstract fun collections(): CollectionDao
+    abstract fun voiceProfiles(): VoiceProfileDao
+    abstract fun voiceSamples(): VoiceSampleDao
+    abstract fun speakerVoices(): SpeakerVoiceDao
 
     companion object {
         /**
@@ -45,7 +50,7 @@ abstract class AppDatabase : RoomDatabase() {
          */
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "kirok.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.ON_OPEN.forEach(db::execSQL)
                 })
@@ -65,6 +70,12 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_2_3: Migration = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 DbMigrations.V2_TO_V3.forEach(db::execSQL)
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                DbMigrationsV5.STATEMENTS.forEach(db::execSQL)
             }
         }
     }
@@ -133,7 +144,7 @@ object DbGuards {
 
     /**
      * Everything Room's onOpen (re)creates: [STATEMENTS] + the v0.4.0 backup change marks (BACKUP_PLAN §2.5) — aux
-     * tables and triggers outside the Room schema (schemas/…/4.json unchanged). Needs the full v4 schema.
+     * tables and triggers outside the Room schema (schemas/…/5.json unchanged). Needs the full v5 schema.
      */
     val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS
 }

@@ -65,15 +65,17 @@ class MaiTranscribeClient(
                 call.await().use {
                     val code = it.code
                     if (!it.isSuccessful) {
-                        if (code in listOf(400,401,402,403,404,413,429) || (!azure && code == 502)) {
+                        if (code in listOf(400,401,402,403,404,413,429)) {
                             val message = when (code) {
                                 401,403 -> "MAI API 키와 권한을 확인해 주세요."
                                 402 -> "OpenRouter 크레딧을 충전해 주세요."
                                 413 -> "오디오 파일이 너무 큽니다."
                                 else -> "MAI 전사 요청 실패 ($code)"
                             }
-                            throw EngineException(message, code == 429 || code == 502)
+                            throw EngineException(message, code == 429)
                         }
+                        // 5xx (including OpenRouter 502): the request may already have been billed. Keep the
+                        // confirmed charge (Billing.UNKNOWN) for manual review instead of refunding and retrying.
                         lost()
                     }
                     parseStt(Json.parseToJsonElement(it.body!!.string()).jsonObject, id, azure, modelSpec.id)

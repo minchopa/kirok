@@ -13,7 +13,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 
 /**
- * A real SQLite database (sqlite-jdbc) created from Room's exported `schemas/…/4.json` (tables, indices, FTS content
+ * A real SQLite database (sqlite-jdbc) created from Room's exported `schemas/…/5.json` (tables, indices, FTS content
  * sync triggers) plus [DbGuards.ON_OPEN], exactly what the app has after Room opens it. [BackupSql] over JDBC so
  * the backup code under test runs the same SQL as on the device.
  */
@@ -22,12 +22,12 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
 
     init {
         exec("PRAGMA foreign_keys = ON")
-        if (file == null || query("SELECT name FROM sqlite_master WHERE name = 'recordings'").isEmpty()) create(this, 4)
+        if (file == null || query("SELECT name FROM sqlite_master WHERE name = 'recordings'").isEmpty()) create(this, 5)
         if (guards) DbGuards.ON_OPEN.forEach { exec(it) }
     }
 
     override fun query(sql: String, args: List<Any?>): List<SqlRow> = c.prepareStatement(sql).use { st ->
-        args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
+        args.forEachIndexed { i, a -> if (a is ByteArray) st.setBytes(i + 1, a) else st.setObject(i + 1, a) }
         st.executeQuery().use { rs ->
             val md = rs.metaData
             buildList {
@@ -47,7 +47,7 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
     }
 
     override fun exec(sql: String, args: List<Any?>) {
-        c.prepareStatement(sql).use { st -> args.forEachIndexed { i, a -> st.setObject(i + 1, a) }; st.execute() }
+        c.prepareStatement(sql).use { st -> args.forEachIndexed { i, a -> if (a is ByteArray) st.setBytes(i + 1, a) else st.setObject(i + 1, a) }; st.execute() }
     }
 
     fun exec(sql: String) = exec(sql, emptyList())
@@ -55,7 +55,7 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
     override fun insert(table: String, values: SqlRow): Long {
         val cols = values.keys.toList()
         val sql = "INSERT INTO `$table` (${cols.joinToString(",") { "`$it`" }}) VALUES (${cols.joinToString(",") { "?" }})"
-        val changed = c.prepareStatement(sql).use { st -> cols.forEachIndexed { i, k -> st.setObject(i + 1, values[k]) }; st.executeUpdate() }
+        val changed = c.prepareStatement(sql).use { st -> cols.forEachIndexed { i, k -> val v = values[k]; if (v is ByteArray) st.setBytes(i + 1, v) else st.setObject(i + 1, v) }; st.executeUpdate() }
         if (changed == 0) return -1
         return (query("SELECT last_insert_rowid() AS id").single()["id"] as Number).toLong()
     }
@@ -94,7 +94,7 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
         }
 
         /** Every table → its columns, from the Room schema. */
-        fun columns(v: Int = 4): Map<String, List<String>> = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        fun columns(v: Int = 5): Map<String, List<String>> = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
             .associate { e -> e["tableName"]!!.jsonPrimitive.content to e["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content } }
     }
 }

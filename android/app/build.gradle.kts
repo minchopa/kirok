@@ -18,6 +18,9 @@ android {
         versionCode = 9
         versionName = "0.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     flavorDimensions += "distribution"
@@ -114,8 +117,12 @@ dependencies {
     implementation(libs.code.scanner)
     // On-device photo text recognition (V3 §6.3, decision 11-2: Play services downloads the model).
     implementation(libs.mlkit.text.korean)
+    // Local voice fingerprint runtime (models are downloaded on demand, not bundled).
+    implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit)
+    // JVM native runtime for ONNX inference tests; the Android AAR only ships Android JNI libs.
+    testImplementation(libs.onnxruntime.jvm)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlinx.coroutines.test)
     // Executes the Room migrations on a real SQLite engine in JVM tests.

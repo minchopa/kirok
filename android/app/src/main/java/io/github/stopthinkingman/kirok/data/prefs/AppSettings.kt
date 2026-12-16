@@ -8,6 +8,7 @@ import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.folders.FolderRules
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
+import io.github.stopthinkingman.kirok.voice.VoiceModels
 
 enum class ThemeMode(val labelKo: String) { SYSTEM("시스템 설정"), LIGHT("라이트"), DARK("다크") }
 
@@ -108,6 +109,11 @@ data class AppSettings(
     val backupKey: String = "",
     /** An encrypted folder-backup key is saved (the user chose a password), whether or not it still decrypts. */
     val backupKeyStored: Boolean = false,
+    // ---- v0.4.1 local voice fingerprint (VOICE_FINGERPRINT_PLAN)
+    val voiceIdEnabled: Boolean = false,
+    val voiceModelId: String = VoiceModels.DEFAULT_ID,
+    /** Include local voice profiles/samples in PC automatic backups (default off). */
+    val voiceBackupPc: Boolean = false,
 ) {
     /** PC backup is on and the connected bridge can store it. */
     val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup

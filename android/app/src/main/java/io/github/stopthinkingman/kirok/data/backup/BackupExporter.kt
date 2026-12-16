@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.backup
 
+import io.github.stopthinkingman.kirok.data.backup.BackupRows.with
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.without
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
@@ -52,6 +53,7 @@ class BackupExporter(
     private val photoFile: (String) -> File?,
     private val secrets: List<String>,
     val includePhotos: Boolean,
+    val includeVoice: Boolean = false,
 ) {
     /** Recordings that could not be read even column by column (reported, never silently dropped). */
     val failed = mutableListOf<Long>()
@@ -121,7 +123,21 @@ class BackupExporter(
                 stage(BackupFormat.json.encodeToString(SettingsObject.serializer(), SettingsObject(values = JsonObject(it)))).first
             },
             askThreads = threads,
+            voice = if (includeVoice) exportVoice() else null,
         )
+    }
+
+    /** Global voice profiles + samples (base64 vector blobs) as one compressed object. */
+    private fun exportVoice(): String? {
+        val profiles = sql.query("SELECT * FROM voice_profiles ORDER BY id").map(BackupRows::toJson)
+        val samples = sql.query("SELECT * FROM voice_samples ORDER BY id").map { row ->
+            val vector = row["vector"] as? ByteArray ?: ByteArray(0)
+            BackupRows.toJson(row).with("vector" to java.util.Base64.getEncoder().encodeToString(vector))
+        }
+        if (profiles.isEmpty() && samples.isEmpty()) return null
+        return stage(
+            BackupFormat.json.encodeToString(VoiceObject.serializer(), VoiceObject(profiles = profiles, samples = samples)),
+        ).first
     }
 
     private fun stage(text: String): Pair<String, Long> {

@@ -11,6 +11,7 @@ import io.github.stopthinkingman.kirok.recorder.Adts
 import io.github.stopthinkingman.kirok.recorder.InterruptionPolicy
 import io.github.stopthinkingman.kirok.recorder.InterruptionPolicy.Action
 import io.github.stopthinkingman.kirok.recorder.RecorderClock
+import io.github.stopthinkingman.kirok.recorder.RecorderStopFlow
 import io.github.stopthinkingman.kirok.recorder.RecorderStorage
 import io.github.stopthinkingman.kirok.util.MediaUris
 import io.github.stopthinkingman.kirok.worker.IngestEngine
@@ -180,4 +181,39 @@ class RecorderTest {
         assertEquals(0, r.queued)
         assertEquals("content://media/external/audio/media/42", MediaUris.canonical(inserted))
     }
+    @Test fun stopFlowNeverFinalizesWhileRecordingThreadHasNotStopped() = runBlocking {
+        var awaited = false
+        var finalized = false
+        val timedOut = RecorderStopFlow.run(
+            awaitStart = { awaited = true },
+            joinWorker = { false },
+            hasSession = { true },
+            finalize = { finalized = true; RecorderStopFlow.Finalize.Saved(1L) },
+        )
+        assertTrue(awaited)
+        assertFalse("finalizer must not touch a still-writing .part file", finalized)
+        assertNull(timedOut.recordingId)
+        assertEquals(RecorderStopFlow.STOP_TIMED_OUT, timedOut.message)
+
+        val saved = RecorderStopFlow.run(
+            awaitStart = {},
+            joinWorker = { true },
+            hasSession = { true },
+            finalize = { RecorderStopFlow.Finalize.Saved(42L) },
+        )
+        assertEquals(42L, saved.recordingId)
+        assertNull(saved.message)
+
+        val empty = RecorderStopFlow.run({}, { true }, { true }) { RecorderStopFlow.Finalize.Saved(null) }
+        assertNull(empty.recordingId)
+        assertEquals(RecorderStopFlow.NOTHING_RECORDED, empty.message)
+
+        val failed = RecorderStopFlow.run({}, { true }, { true }) { RecorderStopFlow.Finalize.Failed }
+        assertNull(failed.recordingId)
+        assertEquals(RecorderStopFlow.SAVE_FAILED, failed.message)
+
+        val noSession = RecorderStopFlow.run({}, { true }, { false }) { error("must not finalize without a session") }
+        assertEquals(RecorderStopFlow.SAVE_FAILED, noSession.message)
+    }
+
 }

@@ -31,15 +31,17 @@ import io.github.stopthinkingman.kirok.R
 import io.github.stopthinkingman.kirok.data.db.MomentEntity
 import io.github.stopthinkingman.kirok.data.db.RecorderSessionEntity
 import io.github.stopthinkingman.kirok.graph
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
@@ -49,7 +51,7 @@ import java.io.FileOutputStream
  * (flushed + fsync'd every 2 s). Pause = PCM is read but not encoded, so positions = encoded samples (§5.3).
  */
 class RecorderService : Service() {
-    enum class Status { IDLE, RECORDING, PAUSED, SAVING }
+    enum class Status { IDLE, STARTING, RECORDING, PAUSED, SAVING }
 
     data class Ui(
         val status: Status = Status.IDLE,
@@ -64,6 +66,8 @@ class RecorderService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val policy = InterruptionPolicy()
     private var thread: Thread? = null
+    private var startJob: Job? = null
+    private var callbacksRegistered = false
     @Volatile private var stopRequested = false
     @Volatile private var audioSessionId = 0
     private var wakeLock: PowerManager.WakeLock? = null
@@ -122,25 +126,49 @@ class RecorderService : Service() {
         if (problem != null) { _state.value = Ui(message = problem); shutdown(); return }
 
         running = true
-        val dir = File(filesDir, "recorder").apply { mkdirs() }
-        val s = runBlocking {
-            val dao = graph.db.recorderSessions()
-            val now = System.currentTimeMillis()
-            val id = dao.insert(RecorderSessionEntity(state = RecorderSessionEntity.STATE_RECORDING, partPath = "", startedAtMs = now, title = title))
-            RecorderSessionEntity(id = id, state = RecorderSessionEntity.STATE_RECORDING, partPath = File(dir, "$id.aac.part").path, startedAtMs = now, title = title)
-                .also { dao.update(it) }
-        }
-        session = s
-        currentSessionId = s.id
-        policy.onMode(audio.mode, now())
-        audio.addOnModeChangedListener(mainExecutor, modeListener)
-        audio.registerAudioRecordingCallback(recordingCallback, main)
-        wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kirok:recorder").apply {
-            setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)
-        }
         stopRequested = false
-        _state.value = Ui(Status.RECORDING, sessionId = s.id)
-        thread = Thread({ loop(File(s.partPath)) }, "recorder").apply { start() }
+        _state.value = Ui(Status.STARTING)
+        startJob = scope.launch {
+            val s = try {
+                createSession(title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    _state.update { it.copy(message = "녹음을 시작하지 못했어요 (${e.javaClass.simpleName})") }
+                    if (!stopRequested) shutdown()
+                }
+                return@launch
+            }
+            withContext(Dispatchers.Main.immediate) {
+                session = s
+                currentSessionId = s.id
+                if (stopRequested || !running) return@withContext
+                policy.onMode(audio.mode, now())
+                audio.addOnModeChangedListener(mainExecutor, modeListener)
+                audio.registerAudioRecordingCallback(recordingCallback, main)
+                callbacksRegistered = true
+                wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kirok:recorder").apply {
+                    setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)
+                }
+                val paused = synchronized(policy) { policy.paused }
+                _state.value = Ui(if (paused) Status.PAUSED else Status.RECORDING, sessionId = s.id)
+                updateNotification()
+                val t = Thread({ loop(File(s.partPath)) }, "recorder")
+                thread = t
+                t.start()
+            }
+        }
+    }
+
+    private suspend fun createSession(title: String?): RecorderSessionEntity {
+        val dir = File(filesDir, "recorder").apply { mkdirs() }
+        val dao = graph.db.recorderSessions()
+        val now = System.currentTimeMillis()
+        val id = dao.insert(RecorderSessionEntity(state = RecorderSessionEntity.STATE_RECORDING, partPath = "", startedAtMs = now, title = title))
+        if (id <= 0) error("recorder session insert failed")
+        return RecorderSessionEntity(id = id, state = RecorderSessionEntity.STATE_RECORDING, partPath = File(dir, "$id.aac.part").path, startedAtMs = now, title = title)
+            .also { dao.update(it) }
     }
 
     private fun stop() {
@@ -149,28 +177,54 @@ class RecorderService : Service() {
         _state.update { it.copy(status = Status.SAVING) }
         updateNotification()
         scope.launch {
-            thread?.join(10_000)
-            val s = session
-            val result = s?.let { cur ->
-                val latest = graph.db.recorderSessions().get(cur.id) ?: cur
-                runCatching { M4aFinalizer(this@RecorderService).finalize(latest, recovered = false) }.getOrNull()
-            }
-            _state.value = Ui(
-                lastRecordingId = result?.recordingId,
-                message = when {
-                    result == null -> "녹음을 저장하지 못했어요. 다음에 앱을 열 때 복구를 시도합니다"
-                    result.recordingId == null -> "녹음된 내용이 없어 저장하지 않았어요"
-                    else -> null
+            val outcome = RecorderStopFlow.run(
+                awaitStart = { startJob?.join() },
+                joinWorker = {
+                    val t = thread
+                    if (t == null) true else {
+                        runCatching { t.join(10_000) }
+                        !t.isAlive
+                    }
+                },
+                hasSession = { session != null },
+                finalize = finalize@{
+                    val s = session ?: return@finalize RecorderStopFlow.Finalize.Failed
+                    val latest = try {
+                        graph.db.recorderSessions().get(s.id) ?: s
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        s
+                    }
+                    try {
+                        RecorderStopFlow.Finalize.Saved(M4aFinalizer(this@RecorderService).finalize(latest, recovered = false).recordingId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        RecorderStopFlow.Finalize.Failed
+                    }
                 },
             )
-            shutdown()
+            withContext(Dispatchers.Main.immediate) {
+                _state.value = Ui(lastRecordingId = outcome.recordingId, message = outcome.message)
+                shutdown()
+            }
         }
     }
 
+    private fun releaseResources() {
+        if (callbacksRegistered) {
+            runCatching { audio.removeOnModeChangedListener(modeListener) }
+            runCatching { audio.unregisterAudioRecordingCallback(recordingCallback) }
+            callbacksRegistered = false
+        }
+        wakeLock?.let { lock -> if (lock.isHeld) runCatching { lock.release() } }
+        wakeLock = null
+        audioSessionId = 0
+    }
+
     private fun shutdown() {
-        runCatching { audio.removeOnModeChangedListener(modeListener) }
-        runCatching { audio.unregisterAudioRecordingCallback(recordingCallback) }
-        runCatching { wakeLock?.release() }
+        releaseResources()
         running = false
         currentSessionId = null
         session = null
@@ -180,6 +234,11 @@ class RecorderService : Service() {
 
     override fun onDestroy() {
         stopRequested = true
+        startJob?.cancel()
+        releaseResources()
+        running = false
+        currentSessionId = null
+        session = null
         scope.cancel()
         super.onDestroy()
     }
@@ -256,8 +315,10 @@ class RecorderService : Service() {
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         var rec: AudioRecord? = null
         var codec: MediaCodec? = null
-        val out = FileOutputStream(part, true)
+        var out: FileOutputStream? = null
         try {
+            val output = FileOutputStream(part, true)
+            out = output
             rec = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 16384))
             audioSessionId = rec.audioSessionId
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, Adts.CHANNELS).apply {
@@ -277,7 +338,7 @@ class RecorderService : Service() {
                 if (n <= 0) { if (n < 0) SystemClock.sleep(20); continue }
                 val paused = synchronized(policy) { policy.paused }
                 if (!paused) feed(codec, pcm, n, false)
-                drain(codec, info, out, false)
+                drain(codec, info, output, false)
                 val t = SystemClock.elapsedRealtime()
                 if (t - lastUi >= 100) {
                     lastUi = t
@@ -286,7 +347,7 @@ class RecorderService : Service() {
                 synchronized(policy) { policy.tick(now()) }?.let { a -> main.post { handle(a) } }
                 if (t - lastFlush >= 2_000) {
                     lastFlush = t
-                    out.flush(); runCatching { out.fd.sync() }
+                    output.flush(); runCatching { output.fd.sync() }
                     persistState(if (paused) RecorderSessionEntity.STATE_PAUSED else RecorderSessionEntity.STATE_RECORDING)
                 }
                 if (t - lastStorage >= 30_000) {
@@ -297,12 +358,12 @@ class RecorderService : Service() {
                 }
             }
             feed(codec, ByteArray(0), 0, true)
-            drain(codec, info, out, true)
+            drain(codec, info, output, true)
         } catch (e: Exception) {
             main.post { _state.update { it.copy(message = "녹음 중 오류: ${e.javaClass.simpleName}") }; stop() }
         } finally {
-            runCatching { out.flush(); out.fd.sync() }
-            runCatching { out.close() }
+            runCatching { out?.flush(); out?.fd?.sync() }
+            runCatching { out?.close() }
             runCatching { rec?.stop() }
             runCatching { rec?.release() }
             runCatching { codec?.stop() }
@@ -375,7 +436,9 @@ class RecorderService : Service() {
         // Lock screen: only "녹음 중"/"일시정지" and the time — never the title or memo text.
         return NotificationCompat.Builder(this, CH_RECORDING)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(when (ui.status) { Status.SAVING -> "녹음 저장 중"; Status.PAUSED -> "녹음 일시정지"; else -> "녹음 중" })
+            .setContentTitle(when (ui.status) {
+                Status.SAVING -> "녹음 저장 중"; Status.STARTING -> "녹음 준비 중"; Status.PAUSED -> "녹음 일시정지"; else -> "녹음 중"
+            })
             .setContentText(ui.pausedReason ?: if (paused) "재개를 누르면 이어서 녹음합니다" else "앱에서 표시·메모·사진을 남길 수 있어요")
             .setOngoing(true).setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -384,7 +447,7 @@ class RecorderService : Service() {
             .setUsesChronometer(ui.status == Status.RECORDING)
             .setWhen(System.currentTimeMillis() - ui.positionMs)
             .apply {
-                if (ui.status != Status.SAVING) {
+                if (ui.status != Status.SAVING && ui.status != Status.STARTING) {
                     addAction(0, "⚑ 표시", action(ACTION_MARK, 1))
                     if (paused) addAction(0, "재개", action(ACTION_RESUME, 2)) else addAction(0, "일시정지", action(ACTION_PAUSE, 3))
                     addAction(0, "종료", action(ACTION_STOP, 4))
@@ -441,5 +504,37 @@ class RecorderService : Service() {
 
         fun clearMessage() { _state.update { it.copy(message = null) } }
         fun consumeLastRecording() { _state.update { it.copy(lastRecordingId = null) } }
+    }
+}
+
+/**
+ * Pure stop/finalize ordering: wait for startup, never run the finalizer concurrently with a still-writing
+ * recording thread, and turn the outcome into the existing user-facing messages.
+ */
+internal object RecorderStopFlow {
+    sealed interface Finalize {
+        data class Saved(val recordingId: Long?) : Finalize
+        data object Failed : Finalize
+    }
+
+    data class Outcome(val recordingId: Long?, val message: String?)
+
+    const val SAVE_FAILED = "녹음을 저장하지 못했어요. 다음에 앱을 열 때 복구를 시도합니다"
+    const val STOP_TIMED_OUT = "녹음 파일을 마무리하지 못했어요. 다음에 앱을 열 때 복구를 시도합니다"
+    const val NOTHING_RECORDED = "녹음된 내용이 없어 저장하지 않았어요"
+
+    suspend fun run(
+        awaitStart: suspend () -> Unit,
+        joinWorker: suspend () -> Boolean,
+        hasSession: () -> Boolean,
+        finalize: suspend () -> Finalize,
+    ): Outcome {
+        awaitStart()
+        if (!joinWorker()) return Outcome(null, STOP_TIMED_OUT)
+        if (!hasSession()) return Outcome(null, SAVE_FAILED)
+        return when (val r = finalize()) {
+            is Finalize.Saved -> Outcome(r.recordingId, if (r.recordingId == null) NOTHING_RECORDED else null)
+            Finalize.Failed -> Outcome(null, SAVE_FAILED)
+        }
     }
 }

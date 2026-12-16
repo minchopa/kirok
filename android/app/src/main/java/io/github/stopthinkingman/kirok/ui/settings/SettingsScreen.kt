@@ -160,6 +160,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
             GtListGroup(title = "정리") {
                 GtListRow("태그 관리", subtitle = "이름 바꾸기·합치기·삭제", chevron = true, onClick = { open("tags") })
             }
+            VoiceSettingsGroup(settings, messages = messages, open = open)
             GtListGroup(title = "백업") {
                 GtListRow("백업 및 복원", subtitle = when {
                     settings.backupPcEnabled && settings.backupLastOkMs > 0 -> "PC 백업 켜짐"

@@ -102,6 +102,9 @@ interface RecordingDao {
 
     @Query("SELECT tags FROM recordings WHERE tags IS NOT NULL AND deletedAtMs IS NULL")
     fun observeAllTags(): Flow<List<String>>
+
+    @Query("UPDATE recordings SET transcriptRev = transcriptRev + 1, updatedAtMs = :now WHERE id IN (:ids)")
+    suspend fun bumpTranscriptRev(ids: List<Long>, now: Long)
 }
 
 @Dao
@@ -157,6 +160,21 @@ interface SpeakerAliasDao {
     /** Name presets for the speaker sheet: most used aliases across recordings (§6.4, no extra storage). */
     @Query("SELECT alias FROM speaker_aliases WHERE origin='user' AND alias != '' GROUP BY alias ORDER BY COUNT(*) DESC, alias LIMIT :limit")
     suspend fun topAliases(limit: Int = 12): List<String>
+
+    @Query("SELECT DISTINCT recordingId FROM speaker_aliases WHERE profileId = :profileId")
+    suspend fun recordingIdsForProfile(profileId: Long): List<Long>
+
+    @Query("UPDATE speaker_aliases SET alias = :alias WHERE profileId = :profileId AND origin = 'voice'")
+    suspend fun renameVoiceAliases(profileId: Long, alias: String)
+
+    @Query("UPDATE speaker_aliases SET profileId = NULL WHERE profileId = :profileId")
+    suspend fun clearProfileLinks(profileId: Long)
+
+    @Query("UPDATE speaker_aliases SET profileId = :to WHERE profileId = :from")
+    suspend fun reassignProfile(from: Long, to: Long)
+
+    @Query("SELECT * FROM speaker_aliases WHERE profileId = :profileId")
+    suspend fun listForProfile(profileId: Long): List<SpeakerAliasEntity>
 }
 
 @Dao

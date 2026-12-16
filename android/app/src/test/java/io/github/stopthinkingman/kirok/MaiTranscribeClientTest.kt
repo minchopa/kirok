@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.network.gemini.*
 import io.github.stopthinkingman.kirok.network.stt.*
+import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
@@ -77,8 +78,8 @@ class MaiTranscribeClientTest {
             for (code in listOf(400,401,402,403,404,413,429,502,500)) {
                 server.enqueue(MockResponse().setResponseCode(code))
                 val e = runCatching { client.transcribe(sampleAudio, TranscriptionOptions(5000), Submission()) }.exceptionOrNull() as EngineException
-                assertEquals(if (code == 500) Billing.UNKNOWN else Billing.NOT_BILLED, e.billing)
-                assertEquals(code == 429 || code == 502, e.retryable)
+                assertEquals(if (code == 500 || code == 502) Billing.UNKNOWN else Billing.NOT_BILLED, e.billing)
+                assertEquals(code == 429, e.retryable)
             }
             val e = runCatching { client.resume("mai:x", null, Submission()) }.exceptionOrNull() as EngineException
             assertEquals(Billing.UNKNOWN, e.billing)
@@ -106,6 +107,29 @@ class MaiTranscribeClientTest {
             assertEquals(1667L, store.rows.single().costMicros)
         }
     }
+    @Test fun ambiguous502KeepsConfirmedChargeForManualReview() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(502))
+            val store = BudgetLedgerTest.FakeStore()
+            val ledger = io.github.stopthinkingman.kirok.data.budget.BudgetLedger(store)
+            ledger.reserve(1, 60000, 10000, 1, 1667)
+            val listener = object : TranscribeListener {
+                override suspend fun onInteractionCreated(interactionId: String) {
+                    ledger.confirm(1, interactionId, 60000, 1667, 1)
+                }
+            }
+            val failure = runCatching { server.client().transcribe(sampleAudio, TranscriptionOptions(60000), listener) }
+                .exceptionOrNull() as EngineException
+            assertEquals(Billing.UNKNOWN, failure.billing)
+            assertFalse(failure.retryable)
+            assertEquals(TranscribeQueue.LOST_RESPONSE, failure.message)
+            assertEquals(1, server.requestCount)
+            val row = store.rows.single()
+            assertTrue(row.interactionId!!.startsWith("mai:"))
+            assertEquals(1667L, row.costMicros)
+        }
+    }
+
 }
 
 internal fun assertPrivateUpload(request: RecordedRequest, body: String) {

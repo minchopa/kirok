@@ -21,6 +21,11 @@
 # ---- WorkManager workers are instantiated reflectively ----
 -keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
 
+# ---- ONNX Runtime (JNI classes accessed natively) ----
+-keep class ai.onnxruntime.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-dontwarn ai.onnxruntime.**
+
 # Never log secrets: strip verbose/debug logging in release.
 -assumenosideeffects class android.util.Log {
     public static int v(...);

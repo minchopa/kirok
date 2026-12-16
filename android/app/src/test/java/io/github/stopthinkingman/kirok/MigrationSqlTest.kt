@@ -27,6 +27,7 @@ class MigrationSqlTest {
 
     @Test
     fun schemaVersionsExported() {
+        assertEquals(5, schema(5)["version"]!!.jsonPrimitive.content.toInt())
         assertEquals(4, schema(4)["version"]!!.jsonPrimitive.content.toInt())
         assertTrue(sql(entity(4, "speaker_aliases"), "speaker_aliases").contains("`origin` TEXT NOT NULL DEFAULT 'user'"))
         assertEquals(2, schema(2)["version"]!!.jsonPrimitive.content.toInt())
@@ -107,5 +108,38 @@ class MigrationSqlV3Test {
         newIdx.forEach { assertTrue(it, it in DbMigrations.V2_TO_V3) }
         assertEquals(sql(entities(3).getValue("recordings_fts")["createSql"]!!.jsonPrimitive.content, "recordings_fts"), io.github.stopthinkingman.kirok.data.db.DbMigrationsV3.FTS_V3_CREATE)
         assertEquals(3, schema(3)["version"]!!.jsonPrimitive.content.toInt())
+    }
+}
+
+
+/** MIGRATION_4_5 statements against `schemas/…/5.json` (voice profiles/samples, speaker_voice, speaker_aliases.profileId). */
+class MigrationSqlV5Test {
+    private fun schema(v: Int) = Json.parseToJsonElement(
+        File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/$v.json").readText(),
+    ).jsonObject["database"]!!.jsonObject
+
+    private fun entities(v: Int) = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        .associateBy { it["tableName"]!!.jsonPrimitive.content }
+
+    private fun sql(raw: String, table: String) = raw.replace("\${TABLE_NAME}", table)
+
+    @Test
+    fun newTablesIndicesAndColumnMatchExportedSchema() {
+        val v4 = entities(4)
+        val v5 = entities(5)
+        val created = v5.keys - v4.keys
+        assertEquals(setOf("voice_profiles", "voice_samples", "speaker_voice"), created)
+        for (t in created) {
+            val e = v5.getValue(t)
+            assertTrue("$t table", sql(e["createSql"]!!.jsonPrimitive.content, t) in io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS)
+            e["indices"]?.jsonArray?.forEach { idx ->
+                assertTrue("$t index", sql(idx.jsonObject["createSql"]!!.jsonPrimitive.content, t) in io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS)
+            }
+        }
+        val v4Cols = v4.getValue("speaker_aliases")["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content }.toSet()
+        val v5Cols = v5.getValue("speaker_aliases")["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("profileId"), v5Cols - v4Cols)
+        assertTrue(io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS.any { it.startsWith("ALTER TABLE `speaker_aliases` ADD COLUMN `profileId`") })
+        assertEquals(5, schema(5)["version"]!!.jsonPrimitive.content.toInt())
     }
 }

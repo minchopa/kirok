@@ -61,8 +61,8 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         return f.takeIf { it.path.startsWith(root.path + File.separator) && it.isFile }
     }
 
-    private fun exporter(s: AppSettings, stage: ObjectStaging) =
-        BackupExporter(sql, stage, ::photoFile, BackupSettingsPolicy.secretsOf(s), s.backupPhotos)
+    private fun exporter(s: AppSettings, stage: ObjectStaging, includeVoice: Boolean = s.voiceBackupPc) =
+        BackupExporter(sql, stage, ::photoFile, BackupSettingsPolicy.secretsOf(s), s.backupPhotos, includeVoice)
 
     private suspend fun device(s: AppSettings): DeviceInfo {
         val id = graph.settings.ensureBackupDeviceId(::newDeviceId)
@@ -137,14 +137,16 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
      * staging directory is used (never the PC state), deleted afterwards. [encrypt] without a key throws
      * [BackupException.KeyLost] before a single byte is written (never a silent plaintext fallback).
      */
-    suspend fun writeArchive(out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean): Int = withContext(Dispatchers.IO) {
+    suspend fun writeArchive(
+        out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean, includeVoice: Boolean = true,
+    ): Int = withContext(Dispatchers.IO) {
         val target = BackupEncryption.sink(out, encrypt, key)
         LOCK.withLock {
             val s = graph.settings.current()
             if (s.restoreInProgress) throw BackupException.Busy()
             val stage = ObjectStaging(File(context.cacheDir, "backup-file-${UUID.randomUUID()}"))
             try {
-                val (units, globals) = BackupSnapshots.exportAll(exporter(s, stage), graph.settings.exportRestorable())
+                val (units, globals) = BackupSnapshots.exportAll(exporter(s, stage, includeVoice), graph.settings.exportRestorable())
                 val entries = mutableListOf<BackupArchive.AudioEntry>()
                 val refs = units.map { u ->
                     val a = u.audio?.takeIf { includeAudio && !u.ref.tombstone && !RestoredAudio.isPlaceholder(it.mediaUri) }

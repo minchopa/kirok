@@ -150,11 +150,22 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
         if (primaryFlow && requested.isNotEmpty() && rec.transcriptRev == inputRev) {
             val aliases = db.speakerAliases()
             val existing = aliases.list(rec.id)
-            val users = existing.filter { it.origin == "user" }.map { it.speaker }.toSet()
+            val locked = VoiceLabelPolicy.locked(existing)
             val names = requested.entries.associate { it.value to it.key } +
                 existing.associate { it.speaker to it.alias }
-            SpeakerLabels.accepted(r.speakerLabels, requested, users, names).forEach { (id, name) ->
-                aliases.upsert(SpeakerAliasEntity(rec.id, id, name, "ai"))
+            val candidates = db.speakerVoices().list(rec.id)
+                .filter { it.decision == io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_CANDIDATE && it.matchedProfileId != null }
+                .associateBy { it.speaker }
+            val profiles = if (candidates.isNotEmpty()) db.voiceProfiles().all().associateBy { it.id } else emptyMap()
+            SpeakerLabels.accepted(r.speakerLabels, requested, locked.keys, names).forEach { (id, name) ->
+                val sv = candidates[id]
+                val candidate = sv?.matchedProfileId?.let { profiles[it] }
+                    ?.let { VoiceLabelPolicy.Candidate(it.id, it.name) }
+                val decision = VoiceLabelPolicy.decide(name, candidate)
+                aliases.upsert(SpeakerAliasEntity(rec.id, id, decision.name, decision.origin, decision.profileId))
+                if (decision.promote && sv != null) {
+                    db.speakerVoices().setDecision(rec.id, id, io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO)
+                }
             }
         }
         val projected = project(rec, r, now)

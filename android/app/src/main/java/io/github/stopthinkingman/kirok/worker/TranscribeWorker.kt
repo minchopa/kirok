@@ -29,6 +29,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
 /**
@@ -231,6 +232,13 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 interactionId = null,
                 attempts = 0,
             )
+        }
+        // v0.4.1 local voice fingerprint: after transcript save, before summary dispatch. No-op on failure/timeout.
+        try {
+            withTimeoutOrNull(30_000L) { g.voiceIdentifier.run(id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
         // §6.9: automatic extra summaries are decided here only (never on retry / re-summary paths), so a rule never
         // reaches recordings transcribed before it was saved.

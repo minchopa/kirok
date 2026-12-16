@@ -55,7 +55,7 @@ class BackupCoverageTest {
 
     @Test
     fun everyTableAndColumnIsClassified() {
-        val cols = BackupTestDb.columns(4)
+        val cols = BackupTestDb.columns(5)
         val known = setOf("recordings") + BackupTables.UNIT_CHILDREN + BackupTables.GLOBAL + BackupTables.EXCLUDED_TABLES.keys
         assertEquals("unclassified tables", emptySet<String>(), cols.keys - known)
         assertEquals("stale tables", emptySet<String>(), known - cols.keys)
@@ -76,7 +76,7 @@ class BackupCoverageTest {
         val stage = ObjectStaging(tmp.newFolder())
         val ex = BackupExporter(db, stage, { null }, emptyList(), includePhotos = false)
         val unit = BackupFormat.json.decodeFromString(UnitObject.serializer(), BackupFormat.gunzip(stage.file(ex.exportUnit(1)!!.ref.objectSha).inputStream()))
-        val cols = BackupTestDb.columns(4)
+        val cols = BackupTestDb.columns(5)
         fun expected(t: String) = cols.getValue(t).toSet() - BackupTables.EXCLUDED_COLUMNS[t].orEmpty() - BackupTables.RENAMED_COLUMNS[t].orEmpty().keys
         assertEquals(expected("recordings"), unit.recording.keys)
         for (t in BackupTables.UNIT_CHILDREN) unit.children.getValue(t).forEach { assertEquals(t, expected(t), it.keys - "photo") }

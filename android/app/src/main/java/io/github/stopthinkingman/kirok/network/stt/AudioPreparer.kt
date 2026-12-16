@@ -2,35 +2,13 @@ package io.github.stopthinkingman.kirok.network.stt
 
 import android.media.*
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
+import io.github.stopthinkingman.kirok.util.MonoResampler
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteOrder
 import java.nio.ShortBuffer
-
-/** Integrate PCM over each 16 kHz output interval, retaining fractional frames across decoder buffers. */
-internal class MonoResampler(private val rate: Int, private val channels: Int) {
-    private var phase = 0
-    private var sum = 0L
-
-    fun accept(pcm: ShortBuffer, emit: (Short) -> Unit) {
-        while (pcm.remaining() >= channels) {
-            var sample = 0L
-            repeat(channels) { sample += pcm.get() }
-            var left = 16000
-            while (left > 0) {
-                val part = minOf(rate - phase, left)
-                sum += sample * part
-                phase += part
-                left -= part
-                if (phase == rate) {
-                    emit((sum / channels / rate).toShort())
-                    phase = 0
-                    sum = 0
-                }
-            }
-        }
-    }
-}
 
 class AudioPreparer(private val cache: File) {
     suspend fun <T> withAudio(source: AudioSource, send: suspend (AudioSource) -> T): T = withContext(Dispatchers.IO) {
@@ -46,15 +24,19 @@ class AudioPreparer(private val cache: File) {
             }
             if (supported) return@withContext send(source.anonymous())
         }
+        if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE)
         val output = File.createTempFile("stt", ".ogg", cache)
         try {
             try {
                 val input = File.createTempFile("stt", ".audio", cache)
                 try {
-                    source.open().use { from -> input.outputStream().use { from.copyTo(it) } }
+                    source.open().use { from ->
+                        input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { cache.usableSpace }) }
+                    }
                     convert(input, output)
                 } finally { input.delete() }
             } catch (e: CancellationException) { throw e }
+            catch (e: EngineException) { throw e }
             catch (_: Exception) { throw EngineException("오디오 변환에 실패했습니다. 저장 공간을 확인하거나 Gemini를 선택해 주세요.") }
             if (output.length() !in 1..LIMIT) throw EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
             send(AudioSource("audio.ogg", "audio/ogg", output.length()) { output.inputStream() })
@@ -166,5 +148,42 @@ class AudioPreparer(private val cache: File) {
     companion object {
         private const val EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM
         private const val LIMIT = 25_000_000L
+    }
+}
+
+/** Copies the source into cache with the same size/free-space guard as shared imports. */
+internal object AudioCopy {
+    const val MAX_BYTES = 500L * 1024 * 1024
+    const val MIN_FREE_BYTES = 200L * 1024 * 1024
+    const val CHECK_EVERY = 8L * 1024 * 1024
+    const val TOO_LARGE = "오디오 파일이 너무 커서 변환할 수 없습니다. Gemini를 선택해 주세요."
+    const val NO_SPACE = "저장 공간이 부족해 오디오를 변환할 수 없어요. 저장 공간을 확인하거나 Gemini를 선택해 주세요."
+
+    fun copy(
+        input: InputStream,
+        output: OutputStream,
+        maxBytes: Long = MAX_BYTES,
+        minFree: Long = MIN_FREE_BYTES,
+        freeBytes: () -> Long = { Long.MAX_VALUE },
+        checkEvery: Long = CHECK_EVERY,
+    ): Long {
+        if (freeBytes() < minFree) throw EngineException(NO_SPACE)
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        var sinceCheck = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw EngineException(TOO_LARGE)
+            output.write(buf, 0, n)
+            sinceCheck += n
+            if (sinceCheck >= checkEvery) {
+                sinceCheck = 0
+                if (freeBytes() < minFree) throw EngineException(NO_SPACE)
+            }
+        }
+        output.flush()
+        return total
     }
 }
