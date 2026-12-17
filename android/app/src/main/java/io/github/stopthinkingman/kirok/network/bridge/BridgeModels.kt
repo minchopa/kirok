@@ -40,6 +40,8 @@ data class ProviderStatus(
     val loggedIn: Boolean? = null,
     val version: String? = null,
     val message: String? = null,
+    val lastOkAt: String? = null,
+    val lastError: String? = null,
 )
 
 data class BridgeHealth(
@@ -76,6 +78,8 @@ data class BridgeCapabilities(
     /** `limits.backup_object_mb` / `limits.backup_audio_mb` (0 = not advertised). */
     val backupObjectMb: Int = 0,
     val backupAudioMb: Int = 0,
+    // ---- bridge v0.6.0 automatic save sinks
+    val sinks: List<String> = emptyList(),
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 
@@ -114,6 +118,9 @@ data class SummaryRequest(
     @SerialName("include_evidence") val includeEvidence: Boolean? = null,
     @SerialName("speaker_ids") val speakerIds: List<String>? = null,
     @SerialName("auto_include_interview") val autoIncludeInterview: Boolean? = null,
+    // ---- v0.5.0/bridge 0.6.0 sinks (M4)
+    @SerialName("recording_id") val recordingId: String? = null,
+    @SerialName("no_sink") val noSink: Boolean = false,
 )
 
 @Serializable

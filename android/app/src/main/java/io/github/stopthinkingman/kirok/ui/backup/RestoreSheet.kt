@@ -113,6 +113,7 @@ private fun engineLabel(key: String?): String? = when (SttEngineId.entries.first
     SttEngineId.GEMINI -> "Gemini (Google)"
     SttEngineId.MAI_2_5 -> "MAI-Transcribe 2.5"
     SttEngineId.LOCAL_COHERE -> "PC 로컬 전사"
+    SttEngineId.ON_DEVICE -> "이 폰에서 전사(무료)"
     SttEngineId.AUTO -> "자동 선택"
     null -> null
 }

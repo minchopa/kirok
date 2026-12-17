@@ -39,7 +39,7 @@ class AudioPreparer(private val cache: File) {
             catch (e: EngineException) { throw e }
             catch (_: Exception) { throw EngineException("오디오 변환에 실패했습니다. 저장 공간을 확인하거나 Gemini를 선택해 주세요.") }
             if (output.length() !in 1..LIMIT) throw EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
-            send(AudioSource("audio.ogg", "audio/ogg", output.length()) { output.inputStream() })
+            send(AudioSource("audio.ogg", "audio/ogg", output.length(), open = { output.inputStream() }))
         } finally { output.delete() }
     }
 

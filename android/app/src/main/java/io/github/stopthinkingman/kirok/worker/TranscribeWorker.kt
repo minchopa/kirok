@@ -3,7 +3,6 @@ package io.github.stopthinkingman.kirok.worker
 import io.github.stopthinkingman.kirok.network.stt.*
 
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.net.Uri
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -45,7 +44,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private val g = context.graph
 
     private class FolderDisabled : Exception()
-    private enum class Outcome { DONE, RETRY, DEFERRED }
+    private enum class Outcome { DONE, RETRY, DEFERRED, DEFERRED_NETWORK, DEFERRED_CHARGE }
 
     override suspend fun doWork(): Result = RUN_LOCK.withLock {
         val s = g.settings.current()
@@ -55,6 +54,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
         val attempted = mutableSetOf<Long>()
         var waitingForWifi = false
+        var waitingForNetwork = false
+        var waitingForCharge = false
         while (true) {
             val candidates = g.recordings.inStates(*TranscribeQueue.RUNNABLE.toTypedArray())
             val rec = TranscribeQueue.next(candidates, attempted, System.currentTimeMillis()) ?: break
@@ -69,6 +70,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 handleUnexpected(rec, settings, e)
             }
             if (outcome == Outcome.DEFERRED) waitingForWifi = true
+            if (outcome == Outcome.DEFERRED_NETWORK) waitingForNetwork = true
+            if (outcome == Outcome.DEFERRED_CHARGE) waitingForCharge = true
         }
         // Computed after the pass: due RETRYING rows held for Wi-Fi are QUEUED now and arm no timer (W4).
         val retryDelay = TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis())
@@ -77,15 +80,23 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             NetworkHold.Wake.TRANSCRIBE_WIFI -> WorkScheduler.scheduleTranscribeOnUnmetered(applicationContext)
             else -> Unit
         }
+        if (waitingForNetwork) WorkScheduler.scheduleTranscribeOnConnected(applicationContext)
+        if (waitingForCharge) WorkScheduler.scheduleTranscribeOnCharging(applicationContext)
         Result.success()
     }
 
     private suspend fun processOne(rec: RecordingEntity, s: AppSettings): Outcome {
         val id = rec.id
         if (TranscribeQueue.submissionUnknown(rec)) return needsAction(rec, s, TranscribeQueue.LOST_RESPONSE)
-        if (!s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
         val engine = rec.interactionId?.let(EngineRef::engineOf) ?: s.resolveEngine(rec.durationMs)
             ?: return needsAction(rec, s, requireNotNull(s.transcribeNotReadyReason))
+        if (engine != SttEngineId.ON_DEVICE && !s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
+        // Remote engines need a network before any upload/budget reservation; on-device is network-independent.
+        if (engine != SttEngineId.ON_DEVICE && !NetworkGate.isConnected(applicationContext)) return Outcome.DEFERRED_NETWORK
+        if (engine == SttEngineId.ON_DEVICE && s.onDeviceChargeOnly && !io.github.stopthinkingman.kirok.util.BatteryState.isCharging(applicationContext)) {
+            g.recordings.transition(rec.id, rec.state, "충전 중 대기 중")
+            return Outcome.DEFERRED_CHARGE
+        }
         val client = g.engine(engine, s)
         val resuming = rec.interactionId != null
         if (engine == SttEngineId.MAI_2_5 && resuming) {
@@ -103,25 +114,31 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 return needsAction(rec, s, io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)
             }
             if (!uploadAllowed(rec, s)) return holdForFolder(rec, s)
-            // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
-            // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs
-            // (resuming) are never held.
-            val metered = NetworkGate.isMetered(applicationContext)
-            val upload = UploadPolicy.decide(rec.sizeBytes, metered, s.cellularLimitBytes, s.wifiOnly)
-            if (upload is UploadDecision.WaitForUnmetered) {
-                g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
-                return Outcome.DEFERRED
+            if (engine == SttEngineId.ON_DEVICE) {
+                // On-device transcription is free and network-independent: no Wi-Fi/cellular gate, 0-cost claim.
+                val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, 0L) ?: return Outcome.DONE
+                if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
+            } else {
+                // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
+                // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs
+                // (resuming) are never held.
+                val metered = NetworkGate.isMetered(applicationContext)
+                val upload = UploadPolicy.decide(rec.sizeBytes, metered, s.cellularLimitBytes, s.wifiOnly)
+                if (upload is UploadDecision.WaitForUnmetered) {
+                    g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
+                    return Outcome.DEFERRED
+                }
+                // New transcription confirmed: check the budget and book the estimate atomically, before any upload.
+                val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, rate) ?: return Outcome.DONE
+                if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
             }
-            // New transcription confirmed: check the budget and book the estimate atomically, before any upload.
-            val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, rate) ?: return Outcome.DONE
-            if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
         } else {
             // Idempotent backfill: an interaction from an older run must be on the ledger exactly once.
             g.recordings.confirmCharge(id, rec.interactionId!!, rec.durationMs, estimate)
         }
 
         try {
-            setForeground(foregroundInfo(rec.displayName))
+            setForeground(foregroundInfo(rec.displayName, engine == SttEngineId.ON_DEVICE))
         } catch (_: Exception) {
             // ForegroundServiceStartNotAllowedException etc.: continue as a normal background job.
         }
@@ -135,6 +152,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 // A long upload may outlive the folder selection.
                 val latest = g.settings.current()
                 if (!uploadAllowed(g.recordings.get(id) ?: rec, latest)) throw FolderDisabled()
+                if (engine == SttEngineId.ON_DEVICE) return
                 if (engine != SttEngineId.GEMINI) {
                     if (!latest.consentGiven || engine.key !in latest.consentedEngines)
                         throw EngineException("데이터 전송 동의가 필요합니다.")
@@ -168,6 +186,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 applicationContext.contentResolver.openInputStream(Uri.parse(rec.mediaUri))
                     ?: throw java.io.FileNotFoundException(rec.mediaUri)
             },
+            uri = rec.mediaUri,
         )
         val options = TranscriptionOptions(
             durationMs = rec.durationMs,
@@ -182,7 +201,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val transcript: Transcript = if (resuming) {
                 g.recordings.transition(id, RecordingState.TRANSCRIBING, null) ?: return Outcome.DONE
                 try {
-                    client.resume(rec.interactionId!!, rec.remoteFileName, listener)
+                    client.resume(rec.interactionId!!, rec.remoteFileName, listener, audio)
                 } catch (_: BridgeLocalSttClient.MissingJob) {
                     if (UploadPolicy.decide(rec.sizeBytes, NetworkGate.isMetered(applicationContext), s.cellularLimitBytes, s.wifiOnly)
                         is UploadDecision.WaitForUnmetered) {
@@ -333,8 +352,12 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
     private suspend fun needsAction(rec: RecordingEntity, s: AppSettings, reason: String): Outcome {
         val moved = withContext(NonCancellable) {
-            if (g.recordings.get(rec.id)?.interactionId?.startsWith("br:") == true)
+            val ref = g.recordings.get(rec.id)?.interactionId
+            if (ref?.startsWith("br:") == true) g.recordings.clearSubmission(rec.id, false)
+            if (ref?.startsWith("dev:") == true) {
+                runCatching { g.engine(SttEngineId.ON_DEVICE, s).deleteRemote(ref) }
                 g.recordings.clearSubmission(rec.id, false)
+            }
             val moved = g.recordings.transition(rec.id, RecordingState.NEEDS_ACTION, reason)
             val cur = g.recordings.get(rec.id)
             if (cur?.interactionId == null) g.recordings.releaseBudget(rec.id)
@@ -366,10 +389,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             .forEach { r -> r.remoteFileName?.let { deleteRemote(r.id, it, s) } }
     }
 
-    private fun foregroundInfo(name: String) = ForegroundInfo(
+    private fun foregroundInfo(name: String, onDevice: Boolean = false) = ForegroundInfo(
         Notifications.PROGRESS_ID,
         Notifications.progress(applicationContext, "녹음 전사 중", name),
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        if (onDevice && android.os.Build.VERSION.SDK_INT >= 35) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        else android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
     )
 
     companion object {

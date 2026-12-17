@@ -87,6 +87,8 @@ func TestHindsightRetryAndPrivacy(t *testing.T) {
 	var c Config
 	c.Hindsight.Enabled = true
 	c.Hindsight.URL = srv.URL
+	off := false
+	c.Hindsight.IncludeCall = &off
 	d := New(c)
 	r := sample()
 	r.Meta.FolderType = "Call"
@@ -150,6 +152,8 @@ func TestCallFolderAutoPrivacy(t *testing.T) {
 	var c Config
 	c.Markdown.Enabled = true
 	c.Markdown.Dir = t.TempDir()
+	off := false
+	c.Markdown.IncludeCall = &off
 	d := New(c)
 	defer d.Close()
 	r := sample()
@@ -159,5 +163,41 @@ func TestCallFolderAutoPrivacy(t *testing.T) {
 		if d.Dispatch(r) != 0 {
 			t.Fatal(typ)
 		}
+	}
+}
+
+// Red-team P1: call recordings must never reach a sink that did not opt in explicitly.
+func TestCallsExcludedUnlessExplicitlyTrue(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	var c Config
+	c.Markdown.Enabled = true
+	c.Markdown.Dir = t.TempDir()
+	c.Hindsight.Enabled = true
+	c.Hindsight.URL = srv.URL
+	on := true
+	c.Hindsight.IncludeCall = &on // only hindsight opted in; markdown is unspecified
+	d := New(c)
+	calls := []Record{sample(), sample(), sample()}
+	calls[0].Meta.FolderType = "call"
+	calls[1].Result = json.RawMessage(`{"type":"call"}`)
+	calls[2].Variant = "call"
+	for i, r := range calls {
+		if n := d.Dispatch(r); n != 1 {
+			t.Fatalf("call signal %d dispatched to %d sinks, want 1 (explicit true only)", i, n)
+		}
+	}
+	d.Close()
+	if entries, _ := os.ReadDir(c.Markdown.Dir); len(entries) != 0 {
+		t.Fatalf("unspecified markdown sink wrote %d call files", len(entries))
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("explicit-true hindsight got %d calls, want 3", hits.Load())
+	}
+	// Calls alias behaves the same, and explicit false still excludes.
+	yes, no := true, false
+	if !(Options{Calls: &yes}).CallsEnabled() || (Options{Calls: &no}).CallsEnabled() || (Options{}).CallsEnabled() {
+		t.Fatal("calls alias / default")
 	}
 }

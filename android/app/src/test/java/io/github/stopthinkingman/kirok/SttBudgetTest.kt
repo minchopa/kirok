@@ -11,7 +11,7 @@ import java.nio.ShortBuffer
 
 class SttBudgetTest {
     @Test fun ratesAndCards() {
-        val engines = SttEngineId.entries.filterNot { it == SttEngineId.AUTO }
+        val engines = SttEngineId.entries.filterNot { it == SttEngineId.AUTO || it == SttEngineId.ON_DEVICE }
         assertEquals(SttEngineId.AUTO, EngineCards.cards.keys.first())
         assertEquals(listOf(3200L,1667L,0L), engines.map { BudgetGuard(it.microsPerMinute).estimateMicros(60000) })
         for (id in engines) {

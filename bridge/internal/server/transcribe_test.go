@@ -105,3 +105,71 @@ func TestTranscribe(t *testing.T) {
 		}
 	}
 }
+
+func TestTranscribeSlowUploadOutlivesServerDeadlines(t *testing.T) {
+	cfg := config.Default()
+	cfg.Token = "tok-123"
+	c := &cfg.Transcribe
+	c.Enabled = true
+	c.MaxBodyMB = 1
+	c.TimeoutSec = 2
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Longer than the HTTP server's global WriteTimeout: the handler must extend it.
+		time.Sleep(250 * time.Millisecond)
+		io.WriteString(w, `{"text":"ok","words":[]}`)
+	}))
+	defer runner.Close()
+	c.URL = runner.URL
+
+	s := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
+	defer s.Close()
+	srv := httptest.NewUnstartedServer(s.Handler())
+	srv.Config.ReadTimeout = 150 * time.Millisecond
+	srv.Config.WriteTimeout = 150 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	m := multipart.NewWriter(pw)
+	req, err := http.NewRequest("POST", srv.URL+"/v1/transcribe", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok-123")
+	req.Header.Set("Content-Type", m.FormDataContentType())
+	go func() {
+		if err := m.WriteField("language", "ko"); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		fw, err := m.CreateFormFile("file", "slow.wav")
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		if _, err := fw.Write([]byte("audio")); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		// Total upload time (~400ms) exceeds the server ReadTimeout (150ms).
+		for i := 0; i < 10; i++ {
+			time.Sleep(40 * time.Millisecond)
+			if _, err := fw.Write([]byte("x")); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}
+		pw.CloseWithError(m.Close())
+	}()
+
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"text":"ok"`) {
+		t.Fatalf("slow upload failed: status=%d body=%s", resp.StatusCode, body)
+	}
+}

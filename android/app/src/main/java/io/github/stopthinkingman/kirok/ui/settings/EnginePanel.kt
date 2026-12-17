@@ -39,7 +39,10 @@ internal object EngineCards {
             "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
         SttEngineId.LOCAL_COHERE to Card("로컬 Cohere Transcribe 2.0 Nano", "무료 · PC 브리지",
             "$0 무료 · 완전 로컬", "화자 분리 미지원", "단어 타임스탬프",
-            "API 요금 없이 내 PC에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지")
+            "API 요금 없이 내 PC에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지"),
+        SttEngineId.ON_DEVICE to Card("이 폰에서 전사(무료)", "무료 · 온디바이스",
+            "$0 무료 · 인터넷 불필요", "화자 분리 베타", "모델 선택·내려받기",
+            "API 키 없이 이 폰에서 모델을 골라 내려받아 직접 전사합니다. 요약은 PC가 있어야 합니다.", "이 기기 안"),
     )
 
     private fun hourlyUsd(microsPerMinute: Long): String =
@@ -92,10 +95,11 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             "동의하고 선택", { select(id); pending = null }, { pending = null }, icon = GtIcons.graphicEq, destructive = false)
     }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+        ZeroCostModeCard(s, messages, onboarding)
         EngineCards.cards.keys.forEach { id ->
             val card = EngineCards.cardFor(id, s)
             GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) {
-                if (id.key in s.consentedEngines) select(id) else pending = id
+                if (s.engineConsented(id)) select(id) else pending = id
             }
         }
     }
@@ -138,9 +142,13 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             }
         }
     }
-    if (!onboarding && s.sttEngine != SttEngineId.LOCAL_COHERE) {
+    if (!onboarding && s.sttEngine != SttEngineId.LOCAL_COHERE && s.sttEngine != SttEngineId.ON_DEVICE) {
         Spacer(Modifier.height(GtSpace.sm))
         ModelAdvancedSection(s, messages)
+    }
+    if (s.sttEngine == SttEngineId.ON_DEVICE) {
+        Spacer(Modifier.height(GtSpace.sm))
+        OnDeviceModelPanel(s, messages, onboarding)
     }
     if (s.sttEngine == SttEngineId.LOCAL_COHERE) {
         val ready = s.bridgeConfigured && s.bridgeCapabilities.transcribe

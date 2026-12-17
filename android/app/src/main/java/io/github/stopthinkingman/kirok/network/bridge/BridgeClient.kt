@@ -71,7 +71,9 @@ class BridgeClient(
                 enabled = o?.bool("enabled") ?: true,
                 loggedIn = o?.bool("logged_in"),
                 version = o?.str("version"),
-                message = o?.str("error") ?: o?.str("message"),
+                message = o?.str("last_error") ?: o?.str("error") ?: o?.str("message"),
+                lastOkAt = o?.str("last_ok_at"),
+                lastError = o?.str("last_error") ?: o?.str("error"),
             )
         }
         val providers = when (val p = obj["providers"]) {
@@ -118,6 +120,15 @@ class BridgeClient(
             providerUsed = obj.str("provider_used"),
             elapsedMs = (obj["elapsed_ms"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull(),
         )
+    }
+
+    /** Re-deliver an existing summary to the PC automatic-save sinks (`POST /v1/sinks/deliver`). */
+    suspend fun deliverToSinks(request: SummaryRequest, result: JsonElement) {
+        val base = json.encodeToJsonElement(SummaryRequest.serializer(), request).jsonObject
+        val bodyObj = JsonObject(base + ("result" to result))
+        val url = requireBase().newBuilder().addPathSegments("v1/sinks/deliver").build()
+        gateSend()
+        execute(Request.Builder().url(url).post(bodyObj.toString().toRequestBody(JSON)).build())
     }
 
     suspend fun submit(request: SummaryRequest): SummaryJob {
@@ -241,7 +252,8 @@ class BridgeClient(
                 }
                 // Reverse proxy (tailscale serve) up but the bridge process is down.
                 if (code == null && resp.code in setOf(502, 503, 504)) throw BridgeException.Offline(IOException("HTTP ${resp.code}"))
-                throw BridgeException.Api(resp.code, code ?: "http_${resp.code}", message)
+                val retryAfter = resp.header("Retry-After")?.toLongOrNull()
+                throw BridgeException.Api(resp.code, code ?: "http_${resp.code}", message, retryAfterSec = retryAfter)
             }
             return obj ?: throw BridgeException.Protocol("브리지 응답이 JSON 객체가 아닙니다")
         }
@@ -307,6 +319,8 @@ class BridgeClient(
                 backupFormat = int(o["backup_format"]),
                 backupObjectMb = int((o["limits"] as? JsonObject)?.get("backup_object_mb")),
                 backupAudioMb = int((o["limits"] as? JsonObject)?.get("backup_audio_mb")),
+                sinks = (o["sinks"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
             )
         }
     }

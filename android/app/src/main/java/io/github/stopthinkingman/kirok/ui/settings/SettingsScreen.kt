@@ -150,7 +150,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, templates: () -> U
                     BridgeConnectSection(settings.bridgeUrl, settings.bridgeToken) {
                         WorkScheduler.enqueueSummarizePending(context)
                     }
-                    ProviderOrder(settings.providerPriority) { save { repo.setProviderPriority(it) } }
+                    PcSubscriptionStatus(settings)
                 }
             }
             GtListGroup(title = "용어집") {
@@ -230,22 +230,6 @@ internal fun SecretField(label: String, value: String, onSave: (String) -> Unit)
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f),
         )
         TextButton(onClick = { onSave(text) }, enabled = text != value) { Text("저장") }
-    }
-}
-
-@Composable
-private fun ProviderOrder(order: List<String>, onChange: (List<String>) -> Unit) {
-    Text("요약 모델 우선순위 (앞에서부터 시도)", style = MaterialTheme.typography.bodySmall)
-    val full = order + AppSettings.ALL_PROVIDERS.filter { it !in order }
-    full.forEachIndexed { i, p ->
-        val enabled = p in order
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${i + 1}. $p", Modifier.weight(1f))
-            TextButton(onClick = {
-                val l = full.toMutableList(); l.removeAt(i); l.add(i - 1, p); onChange(l.filter { it in order || it == p })
-            }, enabled = i > 0 && enabled) { Text("위로") }
-            Switch(enabled, { on -> onChange(if (on) order + p else (order - p).ifEmpty { order }) })
-        }
     }
 }
 

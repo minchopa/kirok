@@ -65,6 +65,26 @@ class KirokApp : Application() {
                 WorkScheduler.scheduleBackground(this@KirokApp)
                 runCatching { graph.refreshModelCatalog(force = false) }
             }
+            // Resume anything an interrupted process left runnable (on-device decode continues from its checkpoint).
+            val runnableRows = graph.recordings.inStates(*io.github.stopthinkingman.kirok.worker.TranscribeQueue.RUNNABLE.toTypedArray())
+                .filter(io.github.stopthinkingman.kirok.worker.TranscribeQueue::isRunnable)
+            val hasOnDeviceJob = runnableRows.any { it.interactionId?.startsWith("dev:") == true }
+            if (runnableRows.isNotEmpty() && (hasOnDeviceJob || s.sttEngine == io.github.stopthinkingman.kirok.network.stt.SttEngineId.ON_DEVICE || (s.consentGiven && s.onboardingDone))) {
+                WorkScheduler.enqueueTranscribe(this@KirokApp, androidx.work.ExistingWorkPolicy.KEEP)
+            }
+            // Delete on-device checkpoints whose recording is no longer runnable (deleted/finished) or are stale.
+            runCatching {
+                val activeIds = runnableRows.mapNotNull { row ->
+                    row.interactionId?.takeIf { it.startsWith("dev:") }?.removePrefix("dev:")
+                }.toSet()
+                val jobsDir = java.io.File(filesDir, "stt-jobs")
+                val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+                jobsDir.listFiles()?.forEach { f ->
+                    val id = f.name.removeSuffix(".json").removeSuffix(".json.tmp")
+                    if (!f.name.endsWith(".json") && !f.name.endsWith(".json.tmp")) return@forEach
+                    if (id !in activeIds || f.lastModified() < cutoff) f.delete()
+                }
+            }
         }
         registerNetworkRecovery()
     }
@@ -96,6 +116,8 @@ class KirokApp : Application() {
                         if (s.consentGiven && s.wifiOnly) WorkScheduler.onNetworkPolicyChanged(this@KirokApp)
                         // §6.1: a backup held by Wi-Fi only (or with audio waiting) runs now.
                         if (s.pcBackupActive && (graph.backup.dirtyCount() > 0 || s.backupAudio)) WorkScheduler.enqueueBackup(this@KirokApp)
+                        // On-device model downloads waiting for Wi-Fi continue now.
+                        runCatching { graph.sttModels.rekickWaiting() }
                     }
                 }
             })

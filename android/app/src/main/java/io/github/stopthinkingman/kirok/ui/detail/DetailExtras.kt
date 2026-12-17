@@ -177,7 +177,8 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
             if (others.isNotEmpty() && (stats[sp]?.first ?: 0) <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 others.forEach { o ->
                     TextButton({ merged.addAll(listOf(sp, o)); names[sp] = names[o].orEmpty().ifBlank { SpeakerLabels.display(o, defaults) }; if (names[o].isNullOrBlank()) names[o] = SpeakerLabels.display(o, defaults) }) {
-                        Text("${names[o]?.takeIf { it.isNotBlank() } ?: defaults[o]}와 합치기")
+                        val mergeLabel = (names[o]?.takeIf { it.isNotBlank() } ?: defaults[o]).orEmpty()
+                        Text("$mergeLabel${waGwa(mergeLabel)} 합치기")
                     }
                 }
             }
@@ -257,4 +258,17 @@ fun PolishedView(
         }
         item { Spacer(Modifier.height(80.dp)) }
     }
+}
+
+
+/** Korean pair particle 와/과 after the last character (Hangul final consonant, or Korean digit reading). */
+internal fun waGwa(word: String): String {
+    val last = word.trimEnd().lastOrNull() ?: return "와"
+    val hasFinal = when (last) {
+        in '가'..'힣' -> (last.code - 0xAC00) % 28 != 0
+        '0', '1', '3', '6', '7', '8' -> true // 영 일 삼 육 칠 팔
+        '2', '4', '5', '9' -> false // 이 사 오 구
+        else -> false
+    }
+    return if (hasFinal) "과" else "와"
 }

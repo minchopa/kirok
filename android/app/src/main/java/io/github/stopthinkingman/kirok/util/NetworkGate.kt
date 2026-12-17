@@ -17,6 +17,14 @@ import io.github.stopthinkingman.kirok.data.budget.NetworkPolicy
  * A VPN (Tailscale) on top of an unmetered Wi-Fi counts as Wi-Fi ([NetworkPolicy.isMetered]).
  */
 object NetworkGate {
+    /** True when an active network reports internet capability (used to avoid running uploads offline). */
+    fun isConnected(context: Context): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val n = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(n) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     fun isMetered(context: Context): Boolean {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
         val activeMetered = cm.isActiveNetworkMetered

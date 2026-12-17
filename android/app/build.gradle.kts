@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -15,8 +17,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.4.1"
+        versionCode = 10
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -82,12 +84,36 @@ android {
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/previous-compilation-data.bin")
+        // The static-link sherpa AAR carries an x86 libonnxruntime.so too; x86 is not a shipped ABI.
+        jniLibs.pickFirsts += "lib/x86/libonnxruntime.so"
     }
 }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+val sherpaAar = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
+val sherpaAarSha256 = "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+tasks.register("verifySherpaAar") {
+    inputs.file(sherpaAar)
+    doLast {
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = sherpaAar.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+        if (digest != sherpaAarSha256) {
+            throw GradleException("sherpa-onnx AAR SHA-256 mismatch: expected $sherpaAarSha256, got $digest")
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn("verifySherpaAar") }
 
 // MigrationTestHelper reads the exported schemas from the androidTest assets.
 android.sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
@@ -119,6 +145,10 @@ dependencies {
     implementation(libs.mlkit.text.korean)
     // Local voice fingerprint runtime (models are downloaded on demand, not bundled).
     implementation(libs.onnxruntime.android)
+    // Safe tar.bz2 extraction for downloaded on-device transcription models.
+    implementation(libs.commons.compress)
+    // sherpa-onnx on-device transcription runtime (static-linked ONNX Runtime, no Maven coordinates).
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 
     testImplementation(libs.junit)
     // JVM native runtime for ONNX inference tests; the Android AAR only ships Android JNI libs.

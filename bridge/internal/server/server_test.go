@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -304,7 +305,8 @@ func TestSinkDeliveryIsolation(t *testing.T) {
 	cfg.Token = token
 	cfg.Sinks.Hindsight.URL = sink.URL
 	cfg.Sinks.Hindsight.Enabled = true
-	cfg.Sinks.Hindsight.IncludeCall = true
+	on := true
+	cfg.Sinks.Hindsight.IncludeCall = &on
 	m := jobs.New(func(name string) provider.Provider {
 		return fakeProvider{name: name, fn: func(provider.Request) (json.RawMessage, error) { return json.RawMessage(callJSON), nil }}
 	}, 8, time.Second, time.Hour)
@@ -351,7 +353,8 @@ func TestAutoCallFolderDelivery(t *testing.T) {
 		cfg.Token = "tok-123"
 		cfg.Sinks.Hindsight.URL = sink.URL
 		cfg.Sinks.Hindsight.Enabled = true
-		cfg.Sinks.Hindsight.IncludeCall = include
+		inc := include
+		cfg.Sinks.Hindsight.IncludeCall = &inc
 		api := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
 		ts := httptest.NewServer(api.Handler())
 		auth := "Bearer " + cfg.Token
@@ -379,5 +382,47 @@ func TestAutoCallFolderDelivery(t *testing.T) {
 		if calls.Load() != map[bool]int32{false: 0, true: 4}[include] {
 			t.Fatal(include, calls.Load())
 		}
+	}
+}
+
+// Red-team P1: a per-recording opt-out (no_sink) keeps a call away from every sink, even
+// sinks that explicitly include calls, on both the job completion and manual deliver paths.
+func TestNoSinkCallReachesNoSink(t *testing.T) {
+	var hits atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer sink.Close()
+	cfg := config.Default()
+	cfg.Token = token
+	on := true
+	cfg.Sinks.Markdown.Enabled = true
+	cfg.Sinks.Markdown.Dir = t.TempDir()
+	cfg.Sinks.Markdown.IncludeCall = &on
+	cfg.Sinks.Hindsight.Enabled = true
+	cfg.Sinks.Hindsight.URL = sink.URL
+	cfg.Sinks.Hindsight.IncludeCall = &on
+	api := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
+	ts := httptest.NewServer(api.Handler())
+	defer ts.Close()
+	auth := "Bearer " + token
+	meta := map[string]any{"folder_type": "call"}
+	skip := body("skip", map[string]any{"no_sink": true, "meta": meta, "result": json.RawMessage(callJSON)})
+	var req submitRequest
+	if err := json.Unmarshal(skip, &req); err != nil {
+		t.Fatal(err)
+	}
+	if done := api.onDone(req); done != nil {
+		done("test", json.RawMessage(callJSON))
+		t.Fatal("no_sink job still has a sink callback")
+	}
+	if resp, v := do(t, "POST", ts.URL+"/v1/sinks/deliver", auth, skip); resp.StatusCode != 202 || v["queued"] != float64(0) {
+		t.Fatal(v)
+	}
+	// Control: the same call without no_sink reaches both explicit-true sinks.
+	if resp, v := do(t, "POST", ts.URL+"/v1/sinks/deliver", auth, body("keep", map[string]any{"meta": meta, "result": json.RawMessage(callJSON)})); resp.StatusCode != 202 || v["queued"] != float64(2) {
+		t.Fatal(v)
+	}
+	api.Close()
+	if entries, _ := os.ReadDir(cfg.Sinks.Markdown.Dir); len(entries) != 1 || hits.Load() != 1 {
+		t.Fatalf("markdown %d hindsight %d, want only the control delivery", len(entries), hits.Load())
 	}
 }

@@ -39,7 +39,7 @@ commands:
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.5.1"
+var Version = "0.6.0"
 
 func main() {
 	if Version != "" {
@@ -101,6 +101,7 @@ func cmdServe(args []string) error {
 		return provider.New(name, cfg.Providers[name])
 	}
 	m := jobs.New(factory, cfg.QueueSize, cfg.Timeout(), 24*time.Hour)
+	m.SetHourlyLimit(cfg.Summary.MaxJobsPerHour)
 	asker := ask.New(factory, cfg.AskTimeout())
 	if cfg.AskOverallSec > 0 {
 		asker.Overall = time.Duration(cfg.AskOverallSec) * time.Second
@@ -108,6 +109,18 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Startup CLI self-check (version + login, via the CLIs' own status commands only).
+	checkCtx, checkCancel := context.WithTimeout(ctx, 20*time.Second)
+	health := provider.Check(checkCtx, cfg)
+	checkCancel()
+	provider.UpdateHealth(health)
+	for _, hp := range health {
+		if hp.Error != "" {
+			log.Printf("provider %s unavailable: %s", hp.Name, hp.Error)
+		} else {
+			log.Printf("provider %s ready (%s)", hp.Name, hp.Version)
+		}
+	}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); m.Run(ctx) }()
 

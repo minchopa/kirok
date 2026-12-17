@@ -1,10 +1,47 @@
+# Build output and local IDE/tool state
 .gradle/
+build/
 android/app/build/
-android/local.properties
 bridge/bin/
 bridge/dist/
+.kotlin/
+.idea/
+*.iml
+captures/
+
+# Secrets, credentials and local signing material
+.env
+.env.*
+secrets*
+*.pem
+*.p12
 *.jks
 *.keystore
+keystore.properties
+local.properties
+android/local.properties
+google-services.json
 
+# Audio recordings (any letter case; Git matches ignore patterns case-sensitively on Linux)
+*.[mM]4[aA]
+*.[mM][pP]3
+*.[wW][aA][vV]
+*.[oO][gG][gG]
+*.[oO][gG][aA]
+*.[aA][mM][rR]
+*.[aA][wW][bB]
+*.[aA][aA][cC]
+*.[fF][lL][aA][cC]
+*.[oO][pP][uU][sS]
+*.3[gG][pP]
+*.3[gG][aA]
+*.[pP][cC][mM]
+*.[wW][mM][aA]
+*.[aA][iI][fF][fF]
+*.[aA][iI][fF]
+*.[cC][aA][fF]
+*.[mM][kK][aA]
+*.[wW][eE][bB][aA]
+
+# Voice fingerprint / STT models (downloaded on demand, never committed)
 *.onnx
-.kotlin/

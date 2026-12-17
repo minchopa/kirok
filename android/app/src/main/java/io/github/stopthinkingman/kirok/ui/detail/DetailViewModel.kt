@@ -214,7 +214,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             val client = g.bridge(s)
             val runner = io.github.stopthinkingman.kirok.data.polish.PolishRunner(g.db, { client.polish(it) }, mayBridge = { bridgeAllowedNow() })
             try {
-                val r = runner.run(id, rec.audioSha256 ?: io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(rec.transcriptText.orEmpty()), list, s.providerPriority) {
+                val r = runner.run(id, rec.audioSha256 ?: io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(rec.transcriptText.orEmpty()), list, emptyList()) {
                     polishProgress.value = it
                 }
                 _events.tryEmit(DetailEvent.Message(
@@ -379,6 +379,22 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     fun moveToCollection(collectionId: Long?) = viewModelScope.launch { g.organize.move(listOf(id), collectionId) }
 
     /** §6.7: never send this recording in a multi-recording question. */
+    fun setNoSink(excluded: Boolean) = viewModelScope.launch {
+        g.settings.setSummaryNoSink(id, excluded)
+        _events.tryEmit(DetailEvent.Message(if (excluded) "이 녹음은 PC 자동 저장에서 제외합니다" else "이 녹음은 PC 자동 저장에 포함합니다"))
+    }
+
+    fun deliverToSinks() = viewModelScope.launch {
+        try {
+            val n = io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.deliverOne(g, id)
+            _events.tryEmit(DetailEvent.Message(if (n > 0) "PC에 다시 저장을 요청했습니다 (요약 ${n}개)" else "PC에 저장할 요약이 없습니다"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.errorMessage(e)))
+        }
+    }
+
     fun setAskExcluded(excluded: Boolean) = viewModelScope.launch {
         g.db.recordings().setAskExcluded(id, excluded, System.currentTimeMillis())
         _events.tryEmit(DetailEvent.Message(if (excluded) "전체 질문에서 제외했습니다" else "전체 질문에 다시 포함합니다"))
@@ -439,7 +455,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                         recordedAt = d.rec.recordedAtMs?.let { Instant.ofEpochMilli(it).toString() },
                         speakers = d.transcript?.speakers?.map { SpeakerLabels.display(it, aliases) }.orEmpty(),
                     ),
-                    fallbackOrder = s.providerPriority,
+                    fallbackOrder = emptyList(),
                     glossary = if (s.bridgeCapabilities.glossary) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.forBridge(g.glossary.all(), transcript).takeIf { it.isNotEmpty() } else null,
                 )
                 val r = g.bridgeAsk(s).ask(req)

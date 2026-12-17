@@ -26,6 +26,10 @@
 -keepclasseswithmembernames class * { native <methods>; }
 -dontwarn ai.onnxruntime.**
 
+# ---- sherpa-onnx (JNI classes accessed natively) ----
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+
 # Never log secrets: strip verbose/debug logging in release.
 -assumenosideeffects class android.util.Log {
     public static int v(...);

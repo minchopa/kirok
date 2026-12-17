@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 
 const val CONSENT_TEXT =
     "Kirok은 휴대폰의 녹음 파일을 자동으로 전사·정리합니다.\n\n" +
+        "• '이 폰에서 전사(무료)' 선택 시 녹음 오디오는 이 기기 안에서만 전사되며 밖으로 전송되지 않습니다. 전사 모델 파일만 처음 한 번 내려받습니다.\n" +
         "• Gemini 선택 시 녹음 오디오는 전사를 위해 사용자 본인의 Google Gemini API 키로 Google에 전송됩니다. 전사가 끝나면 업로드한 원격 파일은 즉시 삭제를 요청합니다.\n" +
         "• MAI 선택 시 오디오와 용어는 OpenRouter와 Microsoft Azure 또는 Azure로 직접 전송되며 보관은 제공자 정책을 따릅니다.\n" +
         "• 로컬 Cohere 선택 시 오디오는 본인 PC 브리지로 전송됩니다.\n" +
@@ -107,7 +108,7 @@ fun OnboardingScreen(settings: AppSettings) {
                     EnginePanel(settings, onboarding = true)
                     GtButton("다음", {
                         page = if (settings.sttEngine == SttEngineId.GEMINI) Page.KEY_WHY else Page.BRIDGE
-                    }, Modifier.fillMaxWidth(), enabled = settings.sttEngine.key in settings.consentedEngines &&
+                    }, Modifier.fillMaxWidth(), enabled = settings.engineConsented(settings.sttEngine) &&
                         (settings.sttEngine !in setOf(SttEngineId.MAI_2_5, SttEngineId.AUTO) || settings.transcribeNotReadyReason == null))
                 }
                 Page.KEY_WHY -> KeyWhyStep(onHowTo = { page = Page.KEY_GET }, onHaveKey = { page = Page.KEY_PASTE })

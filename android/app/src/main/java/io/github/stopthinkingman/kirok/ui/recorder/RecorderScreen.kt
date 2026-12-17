@@ -215,7 +215,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
         title = { Text("녹음 전에 확인해 주세요") },
         text = {
             Text(
-                "녹음 파일은 이 기기에 저장되고, 전사할 때만 선택한 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송됩니다.\n\n" +
+                "녹음 파일은 이 기기에 저장됩니다. '이 폰에서 전사(무료)'는 기기 안에서 전사하고, 다른 엔진은 전사할 때만 선택한 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송합니다.\n\n" +
                     "대화에 참여하지 않은 다른 사람들 사이의 대화를 녹음하는 것은 법으로 금지될 수 있습니다.\n\n" +
                     "녹음 중에는 알림과 시스템 마이크 표시가 항상 보입니다.",
             )

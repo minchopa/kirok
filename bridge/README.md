@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.5.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.5.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.6.0 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.6.0" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -278,7 +278,7 @@ providers:
 | 요청 | `auto_include_interview` | true이면 auto가 기존 4종과 interview 중 내용에 맞는 유형을 선택합니다. 통화 폴더에서 애매하면 call을 선택합니다. |
 | 결과 | `speaker_labels` | 유효한 화자 목록을 요청한 경우에만 `[{id,name,confidence}]`를 반환합니다. 이름은 최대 30자이고 high와 medium만 남습니다. 앱은 high만 적용합니다. |
 
-통화 폴더 녹음은 분류 결과와 관계없이 `include_call=false`인 싱크에서 제외됩니다.
+통화 폴더 녹음은 분류 결과와 관계없이 `include_call: true`(또는 `calls: true`)를 명시한 싱크에만 저장됩니다. 기본값은 `false`라 값이 없는 싱크(기존 설정 파일 포함)에는 통화 녹음이 저장되지 않습니다.
 
 ## CLI 실행 방식 (이 PC 버전에서 `--help`로 확인)
 
@@ -298,25 +298,25 @@ providers:
 
 ## 자동 저장 (v0.4.0)
 
-PC의 `~/.config/kirok-bridge/config.yaml`에서 사용하는 목적지만 `enabled: true`로 바꾸고 브리지를 다시 시작합니다. 설정이 없으면 모두 꺼집니다. 각 싱크의 `include_call` 기본값은 false입니다. 폴더나 결과가 통화인 녹음은 명시적으로 허용한 목적지에만 저장합니다.
+PC의 `~/.config/kirok-bridge/config.yaml`에서 사용하는 목적지만 `enabled: true`로 바꾸고 브리지를 다시 시작합니다. 설정이 없으면 모두 꺼집니다. 각 싱크의 통화 포함 기본값은 false입니다. 통화 녹음은 `include_call: true`(또는 `calls: true`)를 명시한 싱크에만 저장되며, 값이 없으면 통화는 저장하지 않습니다. 녹음별 "PC 자동 저장 제외"(`no_sink`)를 켜면 이 값과 관계없이 어떤 싱크에도 저장하지 않습니다.
 
 ```yaml
 sinks:
   markdown:
     enabled: false
     dir: "~/Notes/Kirok"
-    include_call: false
+    include_call: false   # 통화 녹음도 저장하려면 true (기본 false)
     include_transcript: true
   hindsight:
     enabled: false
     url: "http://127.0.0.1:8888"
     bank: shared
-    include_call: false
+    include_call: false   # 통화 녹음도 저장하려면 true (기본 false)
     include_transcript: false
   notion:
     enabled: false
     data_source_id: "YOUR_DATA_SOURCE_ID"
-    include_call: false
+    include_call: false   # 통화 녹음도 저장하려면 true (기본 false)
     include_transcript: false
 ```
 
@@ -329,7 +329,7 @@ sinks:
 
 ### API
 
-인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환합니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
+인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환하고, `providers`에는 각 CLI의 설치·로그인·`last_ok_at`·`last_error`가 실립니다. 브리지 시작 시 공식 CLI의 버전과 로그인 상태를 CLI 자체의 상태 명령으로 자가 진단하고(인증 파일을 읽지 않음), 실패한 CLI는 요약에서 건너뜁니다. `summary.max_jobs_per_hour`(기본 30)로 시간당 새 요약 요청을 제한하며 초과 시 429 `rate_limited`와 `Retry-After`를 돌려줍니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
 
 수동 재전달은 같은 Bearer 인증으로 `POST /v1/sinks/deliver`에 아래 형식의 JSON을 보냅니다. 원래의 템플릿, 녹음 식별자, 메타데이터와 완료된 `result`를 사용하세요. 사용자 템플릿은 `custom_template.name`도 필요합니다. 식별자는 `recording_id`, `idempotency_key`의 첫 콜론 앞 부분, 전사문 해시 순으로 선택하며 앞 16자를 사용합니다.
 

@@ -91,6 +91,6 @@ class MaiTranscribeClient(
     }
 
     private fun lost(): Nothing = throw EngineException(TranscribeQueue.LOST_RESPONSE, billing = Billing.UNKNOWN)
-    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener): Transcript = lost()
+    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript = lost()
     override suspend fun deleteRemote(remoteRef: String) = Unit
 }

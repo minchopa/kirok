@@ -58,6 +58,11 @@ class SettingsRepository internal constructor(
         val LAST_PERIODIC = longPreferencesKey("last_periodic")
         val LAST_SCAN = longPreferencesKey("last_scan")
         val ENGINE = stringPreferencesKey("stt_engine")
+        val STT_ONDEVICE_MODEL = stringPreferencesKey("stt_ondevice_model")
+        val ONDEVICE_CHARGE_ONLY = booleanPreferencesKey("v50_charge_only")
+        val DIARIZE_ENABLED = booleanPreferencesKey("v50_diarize")
+        val DIARIZE_SPEAKERS = intPreferencesKey("v50_diarize_speakers")
+        val NO_SINK_IDS = stringSetPreferencesKey("v50_no_sink_ids")
         val PREFER_COST = booleanPreferencesKey("stt_prefer_cost")
         val PROVIDER = stringPreferencesKey("stt_mai_provider")
         val GEMINI_MODEL = stringPreferencesKey("stt_gemini_model")
@@ -148,6 +153,11 @@ class SettingsRepository internal constructor(
             lastScanMs = this[K.LAST_SCAN] ?: 0,
             sttEngine = SttEngineId.entries.find { it.key == this[K.ENGINE] } ?: SttEngineId.GEMINI,
             sttPreferCost = this[K.PREFER_COST] ?: false,
+            sttOnDeviceModel = this[K.STT_ONDEVICE_MODEL]?.takeIf { it.isNotBlank() }.orEmpty(),
+            onDeviceChargeOnly = this[K.ONDEVICE_CHARGE_ONLY] ?: false,
+            diarizeEnabled = this[K.DIARIZE_ENABLED] ?: d.diarizeEnabled,
+            diarizeSpeakers = (this[K.DIARIZE_SPEAKERS] ?: 0).let { if (it in 2..6) it else 0 },
+            noSinkIds = this[K.NO_SINK_IDS] ?: emptySet(),
             maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
             geminiModelOverride = this[K.GEMINI_MODEL].orEmpty(),
             maiModelOverride = this[K.MAI_MODEL].orEmpty(),
@@ -297,6 +307,20 @@ class SettingsRepository internal constructor(
             it[K.TARGETS] = it.toSettings().consentedEngines + targets
             it[K.ENGINE] = id.key
         }
+    }
+
+    suspend fun setOnDeviceChargeOnly(v: Boolean) = editRestorable { it[K.ONDEVICE_CHARGE_ONLY] = v }
+    suspend fun setOnDeviceDiarize(v: Boolean) = editRestorable { it[K.DIARIZE_ENABLED] = v }
+    suspend fun setOnDeviceDiarizeSpeakers(n: Int) = editRestorable { it[K.DIARIZE_SPEAKERS] = if (n in 2..6) n else 0 }
+    suspend fun setSummaryNoSink(recordingId: Long, excluded: Boolean) = store.edit { p ->
+        val ids = (p[K.NO_SINK_IDS] ?: emptySet()).toMutableSet()
+        if (excluded) ids.add(recordingId.toString()) else ids.remove(recordingId.toString())
+        p[K.NO_SINK_IDS] = ids
+    }
+
+    suspend fun setSttOnDeviceModel(id: String) = editRestorable {
+        val clean = id.trim()
+        if (clean.isNotEmpty() && clean.matches(Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"))) it[K.STT_ONDEVICE_MODEL] = clean
     }
 
     suspend fun setSttPreferCost(enabled: Boolean) = withTranscriptionTarget { current ->

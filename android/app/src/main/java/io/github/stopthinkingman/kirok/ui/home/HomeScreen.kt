@@ -212,6 +212,7 @@ fun HomeScreen(
                 },
                 onDelete = { requestDelete(lists.all.filter { it.id in selection }) },
                 onAsk = openAsk?.let { f -> { f(selection.toList()); vm.clearSelection() } },
+                onDeliver = if (settings.bridgeConfigured) ({ vm.deliverSinks(selection) }) else null,
             )
         },
     ) { padding ->
@@ -570,7 +571,7 @@ private fun SelectionBar(count: Int, onClose: () -> Unit, onSelectAll: () -> Uni
 }
 
 @Composable
-private fun SelectionActions(onStar: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onAsk: (() -> Unit)? = null) {
+private fun SelectionActions(onStar: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onAsk: (() -> Unit)? = null, onDeliver: (() -> Unit)? = null) {
     val c = Gt.colors
     Row(
         Modifier.fillMaxWidth().background(c.bgSurface).navigationBarsPadding().padding(horizontal = GtSpace.lg, vertical = GtSpace.sm),
@@ -579,6 +580,7 @@ private fun SelectionActions(onStar: () -> Unit, onShare: () -> Unit, onDelete: 
         GtButton("고정", onStar, Modifier.weight(1f), variant = ButtonVariant.Secondary, leadingIcon = GtIcons.star)
         GtButton("공유", onShare, Modifier.weight(1f), variant = ButtonVariant.Secondary, leadingIcon = GtIcons.share)
         if (onAsk != null) GtButton("질문", onAsk, Modifier.weight(1f), variant = ButtonVariant.Secondary, leadingIcon = GtIcons.autoAwesome)
+        if (onDeliver != null) GtButton("PC 저장", onDeliver, Modifier.weight(1f), variant = ButtonVariant.Secondary)
         GtButton("삭제", onDelete, Modifier.weight(1f), variant = ButtonVariant.Destructive, leadingIcon = GtIcons.delete)
     }
 }

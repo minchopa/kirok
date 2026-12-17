@@ -14,7 +14,21 @@ class AudioSource(
     val mimeType: String,
     val sizeBytes: Long,
     val open: () -> InputStream,
-)
+) {
+    /** Local content/file URI for on-device decoding; null for remote-only sources. */
+    var uri: String? = null
+        private set
+
+    constructor(
+        displayName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        open: () -> InputStream,
+        uri: String?,
+    ) : this(displayName, mimeType, sizeBytes, open) {
+        this.uri = uri
+    }
+}
 
 data class RemoteFile(val name: String, val uri: String?, val mimeType: String?, val state: String?)
 

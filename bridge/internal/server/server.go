@@ -9,7 +9,9 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.5.1"
+var Version = "0.6.0"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -63,7 +65,14 @@ type Server struct {
 // nil, which disables /v1/ask (and advertises ask=false).
 func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc) *Server {
 	if health == nil {
-		health = func(ctx context.Context) []provider.Status { return provider.Check(ctx, cfg) }
+		health = func(ctx context.Context) []provider.Status {
+			st := provider.Check(ctx, cfg)
+			provider.UpdateHealth(st)
+			return st
+		}
+	}
+	if m != nil {
+		m.SetHourlyLimit(cfg.Summary.MaxJobsPerHour)
 	}
 	s := &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health,
 		backupSem:    make(chan struct{}, backupMaxUploads),
@@ -155,7 +164,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		s.hcache = s.health(r.Context())
 		s.hcachedAt = time.Now()
 	}
-	st := s.hcache
+	st := provider.Decorate(s.hcache)
 	s.hmu.Unlock()
 	providers := map[string]provider.Status{}
 	for _, p := range st {
@@ -263,7 +272,16 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Language:        opts.Language,
 		IncludeEvidence: opts.IncludeEvidence,
 	})
+	var rateLimited *jobs.RateLimitedError
 	switch {
+	case errors.As(err, &rateLimited):
+		secs := int(math.Ceil(rateLimited.RetryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "summary hourly limit reached")
+		return
 	case errors.Is(err, jobs.ErrQueueFull):
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusServiceUnavailable, "queue_full", err.Error())
@@ -328,7 +346,16 @@ func (s *Server) handlePolish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, existing, err := s.jobs.SubmitPolish(jobs.PolishSubmission{IdempotencyKey: req.IdempotencyKey, Request: pr, Order: order})
+	var rateLimited *jobs.RateLimitedError
 	switch {
+	case errors.As(err, &rateLimited):
+		secs := int(math.Ceil(rateLimited.RetryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "summary hourly limit reached")
+		return
 	case errors.Is(err, jobs.ErrQueueFull):
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusServiceUnavailable, "queue_full", err.Error())

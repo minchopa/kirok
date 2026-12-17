@@ -162,6 +162,9 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                     DropdownMenuItem({ Text("화자 관리") }, { menu = false; sheet = "speakers" })
                 }
                 DropdownMenuItem({ Text("내 메모") }, { menu = false; sheet = "note" })
+                val noSink = r.id.toString() in settings.noSinkIds
+                DropdownMenuItem({ Text((if (noSink) "✓ " else "") + "이 녹음은 PC 자동 저장 제외") }, { menu = false; vm.setNoSink(!noSink) })
+                if (settings.bridgeConfigured && d.summary != null) DropdownMenuItem({ Text("PC에 다시 저장") }, { menu = false; vm.deliverToSinks() })
                 DropdownMenuItem({ Text(if (r.askExcluded) "전체 질문에 다시 포함" else "전체 질문에서 제외") }, { menu = false; vm.setAskExcluded(!r.askExcluded) })
                 DropdownMenuItem({ Text("내보내기") }, { menu = false; sheet = "export" })
                 DropdownMenuItem({ Text("복사") }, { menu = false; copy(ExportFormatter.plainText(export)) })

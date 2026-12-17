@@ -1,0 +1,381 @@
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "github": "sense-voice-2024-07-17",
+    "play": "nemotron-3.5-asr-streaming-0.6b"
+  },
+  "models": [
+    {
+      "id": "sense-voice-2024-07-17",
+      "label": "SenseVoice",
+      "family": "sense_voice",
+      "engineType": "sense_voice",
+      "languages": [
+        "ko",
+        "en",
+        "ja",
+        "zh",
+        "yue"
+      ],
+      "korean": true,
+      "recommended": true,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2",
+      "sha256": "f6b2a72ebcb1ac7a764d4cfccd886e6bcb2a95c4657c2199d0ba95ed4b9ea71a",
+      "downloadBytes": 1047870769,
+      "installedBytes": 239549735,
+      "files": {
+        "model": "model.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "timestamps": "token",
+      "streamingOnly": false,
+      "license": "FunASR Model License",
+      "licenseUrl": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+      "attribution": "FunAudioLLM/SenseVoiceSmall (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [
+        "play"
+      ],
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "estimatedRtf": 0.15,
+      "maxSegmentMs": 28000
+    },
+    {
+      "id": "whisper-tiny",
+      "label": "Whisper Tiny",
+      "family": "whisper",
+      "engineType": "whisper",
+      "languages": [
+        "ko",
+        "en",
+        "multilingual"
+      ],
+      "korean": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
+      "sha256": "c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1",
+      "downloadBytes": 116204861,
+      "installedBytes": 103609903,
+      "files": {
+        "encoder": "tiny-encoder.int8.onnx",
+        "decoder": "tiny-decoder.int8.onnx",
+        "tokens": "tiny-tokens.txt"
+      },
+      "timestamps": "none",
+      "streamingOnly": false,
+      "license": "Apache-2.0 (Hugging Face model card) · MIT (openai/whisper upstream)",
+      "licenseUrl": "https://huggingface.co/openai/whisper-tiny",
+      "attribution": "openai/whisper-tiny (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "estimatedRtf": 0.29,
+      "maxSegmentMs": 28000
+    },
+    {
+      "id": "whisper-large-v3-turbo",
+      "label": "Whisper Large v3 Turbo",
+      "family": "whisper",
+      "engineType": "whisper",
+      "languages": [
+        "ko",
+        "en",
+        "multilingual"
+      ],
+      "korean": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
+      "sha256": "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
+      "downloadBytes": 563790207,
+      "installedBytes": 1036613791,
+      "files": {
+        "encoder": "turbo-encoder.int8.onnx",
+        "decoder": "turbo-decoder.int8.onnx",
+        "tokens": "turbo-tokens.txt"
+      },
+      "timestamps": "none",
+      "streamingOnly": false,
+      "license": "MIT (model card and openai/whisper upstream)",
+      "licenseUrl": "https://huggingface.co/openai/whisper-large-v3-turbo",
+      "attribution": "openai/whisper-large-v3-turbo (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "slowWarning": true,
+      "estimatedRtf": 0.51,
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "maxSegmentMs": 28000
+    },
+    {
+      "id": "nemotron-3.5-asr-streaming-0.6b",
+      "label": "Nemotron 3.5 ASR",
+      "family": "nemotron",
+      "engineType": "nemotron_online",
+      "languages": [
+        "ko",
+        "en",
+        "ja",
+        "de",
+        "es",
+        "fr",
+        "uk",
+        "vi",
+        "ar",
+        "zh"
+      ],
+      "korean": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2",
+      "sha256": "c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a",
+      "downloadBytes": 475271763,
+      "installedBytes": 682215356,
+      "files": {
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "joiner": "joiner.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "timestamps": "token",
+      "streamingOnly": true,
+      "license": "OpenMDW-1.1",
+      "licenseUrl": "https://openmdw.ai/license/1-1/",
+      "attribution": "NVIDIA Nemotron 3.5 ASR Streaming 0.6B (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "slowWarning": true,
+      "estimatedRtf": 0.62,
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "maxSegmentMs": 20000,
+      "minSegmentMs": 1600
+    },
+    {
+      "id": "parakeet-tdt-0.6b-v3",
+      "label": "Parakeet TDT 0.6B v3",
+      "family": "parakeet",
+      "engineType": "nemo_transducer",
+      "languages": [
+        "en",
+        "bg",
+        "hr",
+        "cs",
+        "da",
+        "nl",
+        "et",
+        "fi",
+        "fr",
+        "de",
+        "el",
+        "hu",
+        "it",
+        "lv",
+        "lt",
+        "mt",
+        "pl",
+        "pt",
+        "ro",
+        "sk",
+        "sl",
+        "es",
+        "sv",
+        "ru",
+        "uk"
+      ],
+      "korean": false,
+      "englishOnly": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+      "sha256": "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+      "downloadBytes": 488251891,
+      "installedBytes": 671607391,
+      "files": {
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "joiner": "joiner.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "timestamps": "token",
+      "streamingOnly": false,
+      "license": "CC-BY-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "NVIDIA parakeet-tdt-0.6b-v3 (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": true,
+      "hiddenFlavors": [],
+      "hiddenReason": "sherpa-onnx #4509 int8 drops speech (open)",
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "maxSegmentMs": 20000
+    },
+    {
+      "id": "parakeet-tdt-0.6b-v2",
+      "label": "Parakeet TDT 0.6B v2",
+      "family": "parakeet",
+      "engineType": "nemo_transducer",
+      "languages": [
+        "en"
+      ],
+      "korean": false,
+      "englishOnly": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+      "sha256": "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+      "downloadBytes": 482440461,
+      "installedBytes": 661288526,
+      "files": {
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "joiner": "joiner.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "timestamps": "token",
+      "streamingOnly": false,
+      "license": "CC-BY-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "NVIDIA parakeet-tdt-0.6b-v2 (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "maxSegmentMs": 20000
+    },
+    {
+      "id": "parakeet-unified-en-0.6b",
+      "label": "Parakeet Unified EN 0.6B",
+      "family": "parakeet",
+      "engineType": "nemo_transducer",
+      "languages": [
+        "en"
+      ],
+      "korean": false,
+      "englishOnly": true,
+      "recommended": false,
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
+      "sha256": "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150",
+      "downloadBytes": 501350460,
+      "installedBytes": 663051401,
+      "files": {
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "joiner": "joiner.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "timestamps": "token",
+      "streamingOnly": false,
+      "license": "NVIDIA Open Model License",
+      "licenseUrl": "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
+      "attribution": "NVIDIA parakeet-unified-en-0.6b (ONNX export: k2-fsa/sherpa-onnx)",
+      "targets": [
+        "android",
+        "pc"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "requires": [
+        "silero-vad",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "notices": [
+        "bias.md",
+        "explainability.md",
+        "privacy.md",
+        "safety.md"
+      ],
+      "maxSegmentMs": 20000
+    }
+  ],
+  "support": [
+    {
+      "id": "silero-vad",
+      "label": "Silero VAD",
+      "family": "vad",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "downloadBytes": 643854,
+      "installedBytes": 643854,
+      "files": {
+        "model": "silero_vad.onnx"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/snakers4/silero-vad",
+      "attribution": "snakers4/silero-vad",
+      "requires": []
+    },
+    {
+      "id": "pyannote-segmentation-3.0",
+      "label": "pyannote segmentation 3.0",
+      "family": "diarization_segmentation",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+      "sha256": "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+      "downloadBytes": 6958444,
+      "installedBytes": 1540506,
+      "files": {
+        "model": "model.int8.onnx"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://huggingface.co/pyannote/segmentation-3.0",
+      "attribution": "pyannote/segmentation-3.0 (CNRS)",
+      "requires": []
+    },
+    {
+      "id": "campplus-zh-cn-16k-common",
+      "label": "3D-Speaker CAM++",
+      "family": "speaker_embedding",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+      "sha256": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
+      "downloadBytes": 28281139,
+      "installedBytes": 28281139,
+      "files": {
+        "model": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common",
+      "attribution": "3D-Speaker CAM++ (iic/speech_campplus_sv_zh-cn_16k-common)",
+      "requires": []
+    }
+  ]
+}

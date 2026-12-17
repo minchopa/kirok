@@ -82,6 +82,17 @@ data class AppSettings(
     /** The home start-checklist card was hidden (설정 > 도움말 reopens it). */
     val sttEngine: SttEngineId = SttEngineId.GEMINI,
     val sttPreferCost: Boolean = false,
+    /** Catalog id of the model used by [SttEngineId.ON_DEVICE] (default resolved per distribution flavor). */
+    /** Empty = resolve the distribution default from the bundled stt-catalog.json defaults field. */
+    val sttOnDeviceModel: String = "",
+    /** v0.5.0 M2: run on-device transcription only while charging (default off). */
+    val onDeviceChargeOnly: Boolean = false,
+    /** v0.5.0 M3: on-device speaker diarization (beta, default on). */
+    val diarizeEnabled: Boolean = true,
+    /** 0 = auto, 2..6 = fixed speaker count. */
+    val diarizeSpeakers: Int = 0,
+    /** Recordings excluded from PC automatic-save sinks (recording id strings). */
+    val noSinkIds: Set<String> = emptySet(),
     val maiProvider: MaiProvider = MaiProvider.OPENROUTER,
     val geminiModelOverride: String = "",
     val maiModelOverride: String = "",
@@ -134,6 +145,7 @@ data class AppSettings(
         SttEngineId.GEMINI -> resolvedGeminiModel.microsPerMinute
         SttEngineId.MAI_2_5 -> resolvedMaiModel.microsPerMinute
         SttEngineId.LOCAL_COHERE -> 0L
+        SttEngineId.ON_DEVICE -> 0L
         SttEngineId.AUTO -> maxOf(resolvedGeminiModel.microsPerMinute, resolvedMaiModel.microsPerMinute)
     }
 
@@ -147,9 +159,16 @@ data class AppSettings(
     val sttBudget get() = BudgetGuard(effectiveMicrosPerMinute(sttEngine)) { duration ->
         effectiveMicrosPerMinute(resolveEngine(duration) ?: sttEngine)
     }
-    fun costLabel(cost: Long) = if (sttEngine == SttEngineId.LOCAL_COHERE) "무료(내 PC)" else io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
+    fun costLabel(cost: Long) = when (sttEngine) {
+        SttEngineId.LOCAL_COHERE -> "무료(내 PC)"
+        SttEngineId.ON_DEVICE -> "무료(이 폰)"
+        else -> io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
+    }
     val transcribeNotReadyReason get() = notReadyReason(sttEngine)
+    /** On-device transcription sends no audio anywhere, so it needs no per-engine transfer consent. */
+    fun engineConsented(id: SttEngineId): Boolean = id == SttEngineId.ON_DEVICE || id.key in consentedEngines
     fun notReadyReason(id: SttEngineId): String? = when {
+        id == SttEngineId.ON_DEVICE -> null
         !consentGiven || id.key !in consentedEngines -> "데이터 전송 동의가 필요합니다"
         id == SttEngineId.AUTO && !geminiConfigured && !maiConfigured -> "설정에서 Gemini 또는 MAI API 키를 입력해 주세요"
         id == SttEngineId.GEMINI && !geminiConfigured -> "설정에서 Gemini API 키를 입력해 주세요"

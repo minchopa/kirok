@@ -13,6 +13,8 @@ object TranscribeQueue {
     const val UNIQUE_NAME = "kirok_queue"
     const val RETRY_KICK_NAME = "kirok_retry_kick"
     const val WIFI_KICK_NAME = "kirok_wifi_kick"
+    const val CONNECTED_KICK_NAME = "kirok_connected_kick"
+    const val CHARGE_KICK_NAME = "kirok_charge_kick"
     const val MAX_ATTEMPTS = 6
     const val BASE_BACKOFF_MS = 60_000L
     const val MAX_BACKOFF_MS = 30 * 60_000L

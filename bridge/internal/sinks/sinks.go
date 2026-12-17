@@ -15,9 +15,23 @@ import (
 )
 
 type Options struct {
-	Enabled           bool  `yaml:"enabled"`
-	IncludeCall       bool  `yaml:"include_call"`
+	Enabled bool `yaml:"enabled"`
+	// IncludeCall / Calls (alias) default to false for every sink: call recordings are delivered
+	// only to sinks that explicitly set true, so upgrading an existing config never opts calls in.
+	IncludeCall       *bool `yaml:"include_call,omitempty"`
+	Calls             *bool `yaml:"calls,omitempty"`
 	IncludeTranscript *bool `yaml:"include_transcript,omitempty"`
+}
+
+// CallsEnabled reports whether call recordings are included (default false; only explicit true).
+func (o Options) CallsEnabled() bool {
+	if o.IncludeCall != nil {
+		return *o.IncludeCall
+	}
+	if o.Calls != nil {
+		return *o.Calls
+	}
+	return false
 }
 
 type Config struct {
@@ -97,7 +111,7 @@ func (d *Dispatcher) add(s Sink, o Options, transcript bool) {
 	if o.IncludeTranscript != nil {
 		transcript = *o.IncludeTranscript
 	}
-	w := &worker{s, o.IncludeCall, transcript, make(chan Record, 32)}
+	w := &worker{s, o.CallsEnabled(), transcript, make(chan Record, 32)}
 	d.workers = append(d.workers, w)
 	d.wg.Go(func() {
 		for r := range w.queue {

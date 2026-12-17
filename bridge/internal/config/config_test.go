@@ -1,10 +1,17 @@
 package config
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Stopthinkingman/kirok/bridge/internal/sinks"
+	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
 )
 
 func TestSaveLoadPermissions(t *testing.T) {
@@ -95,7 +102,91 @@ func TestSinksRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	md := loaded.Sinks.Markdown
-	if !md.Enabled || md.Dir != "~/Notes" || md.IncludeTranscript == nil || *md.IncludeTranscript || md.IncludeCall || loaded.Sinks.Notion.Enabled || loaded.Sinks.Hindsight.Enabled {
+	if !md.Enabled || md.Dir != "~/Notes" || md.IncludeTranscript == nil || *md.IncludeTranscript || md.IncludeCall != nil || md.CallsEnabled() || loaded.Sinks.Notion.Enabled || loaded.Sinks.Hindsight.Enabled {
 		t.Fatal("sink settings lost")
+	}
+}
+
+func TestSummaryHourlyDefaultAndOverride(t *testing.T) {
+	if Default().Summary.MaxJobsPerHour != DefaultMaxSummaryJobsPerHour || DefaultMaxSummaryJobsPerHour != 30 {
+		t.Fatal("default hourly limit")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("token: t\nsummary:\n  max_jobs_per_hour: 5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.Summary.MaxJobsPerHour != 5 {
+		t.Fatal(cfg, err)
+	}
+	if err := os.WriteFile(path, []byte("token: t\nsummary:\n  max_jobs_per_hour: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("negative hourly limit should be rejected")
+	}
+}
+
+func TestCallsAliasAndExplicitFalse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "token: t\nsinks:\n  markdown:\n    enabled: true\n    dir: ~/Notes\n    calls: false\n  hindsight:\n    enabled: true\n    calls: true\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sinks.Markdown.CallsEnabled() {
+		t.Fatal("explicit calls:false not preserved")
+	}
+	if !cfg.Sinks.Hindsight.CallsEnabled() {
+		t.Fatal("explicit calls:true not preserved")
+	}
+}
+
+// Red-team P1: an existing config without include_call/calls must not start saving call
+// recordings after an upgrade.
+func TestUpgradedConfigWithoutCallKeySavesNoCalls(t *testing.T) {
+	t.Setenv("KIROK_NOTION_TOKEN", "")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	dir := t.TempDir()
+	notes := filepath.Join(dir, "notes")
+	path := filepath.Join(dir, "config.yaml")
+	data := "token: t\nsinks:\n  markdown:\n    enabled: true\n    dir: " + notes + "\n  hindsight:\n    enabled: true\n    url: " + srv.URL + "\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sinks.Markdown.CallsEnabled() || cfg.Sinks.Hindsight.CallsEnabled() || cfg.Sinks.Notion.CallsEnabled() {
+		t.Fatal("unspecified include_call must default to false")
+	}
+	d := sinks.New(cfg.Sinks)
+	if len(d.Names()) != 2 {
+		t.Fatal(d.Names())
+	}
+	for i := 0; i < 3; i++ {
+		r := sinks.NewRecord("", "abcdef:v3:1", "auto", "transcript", summary.Meta{}, nil)
+		r.Result = json.RawMessage(`{"type":"memo","title":"t","summary":"s"}`)
+		switch i {
+		case 0:
+			r.Meta.FolderType = "call"
+		case 1:
+			r.Result = json.RawMessage(`{"type":"call","title":"t","summary":"s"}`)
+		case 2:
+			r.Variant = "call"
+		}
+		if n := d.Dispatch(r); n != 0 {
+			t.Fatalf("call signal %d dispatched to %d sinks", i, n)
+		}
+	}
+	d.Close()
+	if entries, _ := os.ReadDir(notes); len(entries) != 0 || hits.Load() != 0 {
+		t.Fatalf("calls saved: markdown %d, hindsight %d", len(entries), hits.Load())
 	}
 }

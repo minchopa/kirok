@@ -30,6 +30,9 @@ object WorkScheduler {
     const val BACKUP_FOLLOWUP = "kirok_backup_followup"
     const val RESTORE_AUDIO = "kirok_restore_audio"
     const val BACKUP_DELAY_MS = 2 * 60 * 1000L
+    const val KEY_MODEL_ID = "model_id"
+    const val MODEL_DOWNLOAD_PREFIX = "stt-model-download-"
+    const val MODEL_DOWNLOAD_TAG = "stt-model-download"
 
     private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -76,8 +79,9 @@ object WorkScheduler {
      * its last check still gets a follow-up pass (a redundant pass is a cheap no-op).
      */
     fun enqueueTranscribe(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE) {
+        // No network constraint: on-device transcription must run offline. Remote uploads re-check connectivity
+        // per item and arm [TranscribeQueue.CONNECTED_KICK_NAME] when offline.
         val req = OneTimeWorkRequestBuilder<TranscribeWorker>()
-            .setConstraints(connected)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .addTag("transcribe")
             .build()
@@ -93,6 +97,22 @@ object WorkScheduler {
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.RETRY_KICK_NAME, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Re-runs the queue once any network is available (remote uploads deferred while offline). */
+    fun scheduleTranscribeOnConnected(context: Context) {
+        val req = OneTimeWorkRequestBuilder<TranscribeKickWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.CONNECTED_KICK_NAME, ExistingWorkPolicy.KEEP, req)
+    }
+
+    /** Re-runs the queue once the device is charging (on-device charge-only setting). */
+    fun scheduleTranscribeOnCharging(context: Context) {
+        val req = OneTimeWorkRequestBuilder<TranscribeKickWorker>()
+            .setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.CHARGE_KICK_NAME, ExistingWorkPolicy.KEEP, req)
     }
 
     /** Re-runs the queue once an unmetered network is available (large files held back on cellular). */
@@ -184,6 +204,21 @@ object WorkScheduler {
             .setInitialDelay(1, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(RESTORE_AUDIO + "_next", ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** On-device transcription model install (supports + model, SHA-256 verified, safely extracted). */
+    fun enqueueModelDownload(context: Context, id: String) {
+        val req = OneTimeWorkRequestBuilder<io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelDownloadWorker>()
+            .setInputData(workDataOf(KEY_MODEL_ID to id))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .addTag(MODEL_DOWNLOAD_TAG)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(MODEL_DOWNLOAD_PREFIX + id, ExistingWorkPolicy.KEEP, req)
+    }
+
+    fun cancelModelDownload(context: Context, id: String) {
+        WorkManager.getInstance(context).cancelUniqueWork(MODEL_DOWNLOAD_PREFIX + id)
     }
 
     /** §6.4 ①: nothing transcribes, summarizes, scans or backs up while a restore writes the DB. */

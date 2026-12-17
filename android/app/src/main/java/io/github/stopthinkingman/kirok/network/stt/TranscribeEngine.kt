@@ -15,7 +15,8 @@ enum class SttEngineId(val key: String, val wire: String, val microsPerMinute: L
     AUTO("auto", "auto", 3200, EngineCaps(MAI_MAX_MS, 1000, null, false)),
     GEMINI("gemini", TRANSCRIBE_MODEL, 3200, EngineCaps(DIARIZATION_MAX_MS, 1000, null, true)),
     MAI_2_5("mai", "mai-transcribe-2.5", 1667, EngineCaps(MAI_MAX_MS, 1000, MAI_MAX_MS, false)),
-    LOCAL_COHERE("local", "cohere-transcribe-2.0-nano", 0, EngineCaps(null, 0, null, true))
+    LOCAL_COHERE("local", "cohere-transcribe-2.0-nano", 0, EngineCaps(null, 0, null, true)),
+    ON_DEVICE("ondevice", "ondevice", 0, EngineCaps(null, 0, null, true))
 }
 
 enum class MaiProvider { OPENROUTER, AZURE }
@@ -27,6 +28,7 @@ object EngineRef {
     fun engineOf(ref: String) = when {
         ref.startsWith("mai:") -> SttEngineId.MAI_2_5
         ref.startsWith("br:") -> SttEngineId.LOCAL_COHERE
+        ref.startsWith("dev:") -> SttEngineId.ON_DEVICE
         else -> SttEngineId.GEMINI
     }
 }
@@ -41,7 +43,7 @@ interface TranscribeEngine {
     val modelWire: String get() = id.wire
     fun notReadyReason(s: AppSettings) = s.notReadyReason(id)
     suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript
-    suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener): Transcript
+    suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource? = null): Transcript
     suspend fun deleteRemote(remoteRef: String)
 }
 
@@ -62,7 +64,7 @@ class GeminiEngineAdapter(
     override val id = SttEngineId.GEMINI
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
         client.transcribe(audio.anonymous(), options, listener)
-    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener) =
+    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?) =
         client.resume(jobRef, remoteRef, listener)
     override suspend fun deleteRemote(remoteRef: String) = client.deleteFile(remoteRef)
 }

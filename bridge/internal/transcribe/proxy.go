@@ -32,6 +32,65 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+const (
+	uploadIdle  = 60 * time.Second
+	uploadChunk = 1 << 20
+)
+
+// uploadDeadlines extends the connection deadlines while a (possibly slow) upload makes progress.
+// The server-wide ReadTimeout is only 60s, while a large audio upload may take longer on a slow link.
+type uploadDeadlines struct {
+	rc        *http.ResponseController
+	readIdle  time.Duration
+	writeIdle time.Duration
+	since     int64
+	lastAt    time.Time
+}
+
+func newUploadDeadlines(w http.ResponseWriter, timeout time.Duration) *uploadDeadlines {
+	d := &uploadDeadlines{rc: http.NewResponseController(w), readIdle: uploadIdle, writeIdle: timeout + 30*time.Second}
+	d.extend()
+	return d
+}
+
+func (d *uploadDeadlines) extend() {
+	now := time.Now()
+	_ = d.rc.SetReadDeadline(now.Add(d.readIdle))
+	_ = d.rc.SetWriteDeadline(now.Add(d.writeIdle))
+	d.since, d.lastAt = 0, now
+}
+
+func (d *uploadDeadlines) progress(n int) {
+	if n <= 0 {
+		return
+	}
+	d.since += int64(n)
+	if d.since >= uploadChunk || time.Since(d.lastAt) >= d.readIdle/4 {
+		d.extend()
+	}
+}
+
+type uploadReader struct {
+	r io.Reader
+	d *uploadDeadlines
+}
+
+func (r *uploadReader) Read(p []byte) (int, error) {
+	if int64(len(p)) > uploadChunk {
+		p = p[:uploadChunk]
+	}
+	n, err := r.r.Read(p)
+	r.d.progress(n)
+	return n, err
+}
+
+func (r *uploadReader) Close() error {
+	if c, ok := r.r.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
 // Run returns only fixed public error codes. Never forward runner diagnostics.
 func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Result, int, string) {
 	if !c.Enabled || c.Validate() != nil {
@@ -42,7 +101,8 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	if r.ContentLength > limit {
 		return nil, 413, "body_too_large"
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dl := newUploadDeadlines(w, timeout)
+	r.Body = http.MaxBytesReader(w, &uploadReader{r: r.Body, d: dl}, limit)
 	// Spill large files to temporary storage so fields can arrive in any order.
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		var large *http.MaxBytesError
@@ -75,7 +135,7 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	if len(language) > 64 || len(r.PostForm.Get("mode")) > 64 {
 		return nil, 400, "bad_request"
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 30*time.Second))
+	dl.extend()
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	result, err := forward(ctx, c, file, files[0], language)

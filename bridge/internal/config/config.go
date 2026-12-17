@@ -52,6 +52,7 @@ type ProviderConfig struct {
 
 // Config is the on-disk bridge configuration.
 type Config struct {
+	Summary       SummaryConfig    `yaml:"summary,omitempty"`
 	Updates       UpdatesConfig    `yaml:"updates"`
 	Transcribe    TranscribeConfig `yaml:"transcribe"`
 	Backup        BackupConfig     `yaml:"backup"`
@@ -69,9 +70,18 @@ type Config struct {
 	Providers     map[string]ProviderConfig `yaml:"providers"`
 }
 
+// SummaryConfig bounds automatic subscription CLI usage.
+type SummaryConfig struct {
+	MaxJobsPerHour int `yaml:"max_jobs_per_hour"`
+}
+
+// DefaultMaxSummaryJobsPerHour is the default global hourly summary job cap.
+const DefaultMaxSummaryJobsPerHour = 30
+
 // Default returns a configuration with every default filled in and no token.
 func Default() *Config {
 	return &Config{
+		Summary:       SummaryConfig{MaxJobsPerHour: DefaultMaxSummaryJobsPerHour},
 		Updates:       UpdatesConfig{Repo: "Stopthinkingman/kirok", TimeoutSec: 120},
 		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", MaxBodyMB: 50, TimeoutSec: 600},
 		Backup:        DefaultBackup(),
@@ -133,6 +143,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	var onDisk Config
+	onDisk.Summary = cfg.Summary
 	onDisk.Updates = cfg.Updates
 	onDisk.Transcribe = cfg.Transcribe
 	onDisk.Backup = cfg.Backup
@@ -151,6 +162,7 @@ func merge(dst, src *Config) {
 		dst.Listen = src.Listen
 	}
 	dst.Token = src.Token
+	dst.Summary = src.Summary
 	dst.Updates = src.Updates
 	dst.Transcribe = src.Transcribe
 	dst.Backup = src.Backup
@@ -186,6 +198,9 @@ func merge(dst, src *Config) {
 
 // Validate checks provider names in the fallback order.
 func (c *Config) Validate() error {
+	if c.Summary.MaxJobsPerHour < 0 || c.Summary.MaxJobsPerHour > 10000 {
+		return errors.New("summary.max_jobs_per_hour must be 0–10000")
+	}
 	if err := c.Updates.Validate(); err != nil {
 		return err
 	}

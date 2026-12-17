@@ -296,6 +296,27 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         clearSelection()
     }
 
+    fun deliverSinks(ids: Collection<Long>) = viewModelScope.launch {
+        var ok = 0
+        var failed: String? = null
+        for (id in ids) {
+            try {
+                if (io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.deliverOne(g, id) > 0) ok++
+            } catch (e: Exception) {
+                failed = io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.errorMessage(e)
+            }
+        }
+        clearSelection()
+        _events.tryEmit(HomeEvent.Message(
+            when {
+                failed != null && ok == 0 -> failed!!
+                failed != null -> "${ok}개를 PC에 저장했고 일부는 실패했어요 · $failed"
+                ok == 0 -> "PC에 저장할 요약이 없습니다"
+                else -> "${ok}개 녹음의 요약을 PC에 다시 저장하도록 요청했습니다"
+            },
+        ))
+    }
+
     fun delete(ids: Collection<Long>, label: String) = viewModelScope.launch {
         g.deletes.delete(ids, label)
         clearSelection()

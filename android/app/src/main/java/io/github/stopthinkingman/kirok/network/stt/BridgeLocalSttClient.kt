@@ -69,7 +69,7 @@ class BridgeLocalSttClient(
         throw EngineException("PC에서 전사 중입니다. 잠시 후 다시 확인합니다.", true)
     }
 
-    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener): Transcript {
+    override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript {
         val uuid = jobRef.removePrefix("br:")
         return result(uuid, send("transcribe/$uuid"))
     }

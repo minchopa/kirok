@@ -39,6 +39,11 @@ const DefaultMaxCacheEntries = 500
 // ErrQueueFull is returned when the queue cannot accept more jobs.
 var ErrQueueFull = errors.New("job queue is full")
 
+// RateLimitedError is returned when the global hourly summary job cap is reached.
+type RateLimitedError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitedError) Error() string { return "summary hourly limit reached" }
+
 // Attempt records one provider try.
 type Attempt struct {
 	Provider     string `json:"provider"`
@@ -126,6 +131,9 @@ type Manager struct {
 	now     func() time.Time
 	// maxCacheEntries bounds finished jobs kept in memory (oldest evicted).
 	maxCacheEntries int
+	// hourlyLimit caps accepted summary jobs per rolling hour (0 = default/unlimited only if explicitly configured 0? default 30 in config).
+	hourlyLimit int
+	accepted    []time.Time
 
 	queue chan *job
 
@@ -150,6 +158,25 @@ func New(factory Factory, queueSize int, timeout, ttl time.Duration) *Manager {
 		queue:           make(chan *job, queueSize),
 		jobs:            map[string]*job{},
 		byKey:           map[string]*job{},
+	}
+}
+
+// SetHourlyLimit sets the rolling hourly summary job cap (0 disables the cap).
+func (m *Manager) SetHourlyLimit(n int) {
+	m.mu.Lock()
+	m.hourlyLimit = n
+	m.mu.Unlock()
+}
+
+// pruneRateLocked drops accepted timestamps older than one hour.
+func (m *Manager) pruneRateLocked(now time.Time) {
+	cut := now.Add(-time.Hour)
+	i := 0
+	for i < len(m.accepted) && !m.accepted[i].After(cut) {
+		i++
+	}
+	if i > 0 {
+		m.accepted = append(m.accepted[:0], m.accepted[i:]...)
 	}
 }
 
@@ -229,6 +256,17 @@ func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func
 	if j, ok := m.byKey[key]; ok && j.Status != StatusFailed {
 		return m.viewLocked(j), true, nil
 	}
+	now := m.now()
+	if kind == KindSummary && m.hourlyLimit > 0 {
+		m.pruneRateLocked(now)
+		if len(m.accepted) >= m.hourlyLimit {
+			retry := m.accepted[0].Add(time.Hour).Sub(now)
+			if retry < time.Second {
+				retry = time.Second
+			}
+			return View{}, false, &RateLimitedError{RetryAfter: retry}
+		}
+	}
 	j := &job{
 		View:     View{JobID: newID(), Status: StatusQueued},
 		key:      key,
@@ -243,6 +281,9 @@ func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func
 	case m.queue <- j:
 	default:
 		return View{}, false, ErrQueueFull
+	}
+	if kind == KindSummary {
+		m.accepted = append(m.accepted, now)
 	}
 	m.jobs[j.JobID] = j
 	m.byKey[j.key] = j
@@ -360,6 +401,11 @@ func (m *Manager) process(ctx context.Context, j *job) {
 			attempts = append(attempts, Attempt{Provider: name, ErrorCode: provider.CodeProviderUnavailable, ErrorMessage: provider.MsgShuttingDown})
 			break
 		}
+		if code, msg, skip := provider.SkipReason(name); skip {
+			log.Printf("job %s: skipping provider %s: %s", j.JobID, name, code)
+			attempts = append(attempts, Attempt{Provider: name, ErrorCode: code, ErrorMessage: msg})
+			continue
+		}
 		p := m.factory(name)
 		if p == nil {
 			attempts = append(attempts, Attempt{Provider: name, ErrorCode: provider.CodeProviderUnavailable, ErrorMessage: provider.MsgNotConfigured})
@@ -378,6 +424,7 @@ func (m *Manager) process(ctx context.Context, j *job) {
 		}
 		if err != nil {
 			code := provider.CodeOf(err)
+			provider.RecordError(name, provider.PublicMessage(err))
 			// Internal log: provider, code and (for provider errors) the
 			// CLI-output-free internal message only. Unknown error types
 			// are not printed since their text is not vetted.
@@ -392,6 +439,7 @@ func (m *Manager) process(ctx context.Context, j *job) {
 		}
 		attempts = append(attempts, Attempt{Provider: name})
 		result, used = raw, name
+		provider.RecordSuccess(name)
 		break
 	}
 

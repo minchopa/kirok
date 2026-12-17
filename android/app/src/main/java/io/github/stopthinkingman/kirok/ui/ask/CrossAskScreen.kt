@@ -130,7 +130,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
                 val glossary = if (s.bridgeCapabilities.glossary) GlossaryRules.forBridge(g.glossary.all(), plan.wire.joinToString("\n") { it.excerpt + it.summary }) else emptyList()
                 val req = AskRequest(
                     provider = provider.wire,
-                    question = q, transcript = "", history = history, fallbackOrder = s.providerPriority,
+                    question = q, transcript = "", history = history, fallbackOrder = emptyList(),
                     sources = plan.wire, glossary = glossary.takeIf { it.isNotEmpty() },
                 )
                 val r = g.bridgeAsk(s).ask(req)

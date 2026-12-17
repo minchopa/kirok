@@ -267,7 +267,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val base = SummaryRequest(
             idempotencyKey = "",
             provider = row.requestedProvider.orEmpty(),
-            fallbackOrder = s.providerPriority,
+            fallbackOrder = emptyList(),
             template = choice.wire,
             transcript = transcript,
             meta = rec.summaryMeta(speakers).copy(counterparty = rec.counterpart?.trim()?.takeIf {
@@ -281,6 +281,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             notes = notes.takeIf { it.isNotEmpty() },
             glossary = glossary.takeIf { it.isNotEmpty() },
             includeEvidence = if (numbered) true else null,
+            recordingId = rec.audioSha256?.takeIf { it.isNotBlank() } ?: rec.id.toString(),
+            noSink = rec.id.toString() in s.noSinkIds,
         )
         val audioSha = rec.audioSha256 ?: Hashing.sha256Hex(rec.transcriptText.orEmpty())
         val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))

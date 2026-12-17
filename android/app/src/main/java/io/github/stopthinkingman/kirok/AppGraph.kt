@@ -58,6 +58,9 @@ class AppGraph(context: Context) {
     val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(appContext, http) { settings.current().wifiOnly } }
     val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }
     val voiceIdentifier by lazy { io.github.stopthinkingman.kirok.voice.VoiceIdentifier(this) }
+    /** v0.5.0 on-device transcription catalog and model manager. */
+    val sttCatalog by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttCatalog.load(appContext) }
+    val sttModels by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelManager(appContext, http, sttCatalog) { settings.current().wifiOnly } }
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -99,6 +102,10 @@ class AppGraph(context: Context) {
         SttEngineId.LOCAL_COHERE -> BridgeLocalSttClient(http, s.bridgeUrl, s.bridgeToken) {
             settings.setBridgeCapabilities(s, BridgeClient.parseCapabilities(it))
         }
+        SttEngineId.ON_DEVICE -> io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine(
+            appContext, sttModels, s.sttOnDeviceModel, BuildConfig.FLAVOR,
+            diarizeEnabled = s.diarizeEnabled, diarizeSpeakers = s.diarizeSpeakers,
+        )
     }
 
     fun gemini(s: AppSettings): GeminiTranscribeClient =

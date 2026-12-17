@@ -107,7 +107,8 @@ class BridgeClientTest {
         assertEquals("", body["provider"]!!.jsonPrimitive.content) // "" = auto (bridge rejects unknown names)
         assertEquals(listOf("agy", "claude", "codex"), body["fallback_order"]!!.jsonArray.map { it.jsonPrimitive.content })
         val meta = body["meta"]!!.jsonObject
-        assertEquals(setOf("idempotency_key", "provider", "fallback_order", "template", "transcript", "meta"), body.keys)
+        assertEquals(false, body["no_sink"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(setOf("idempotency_key", "provider", "fallback_order", "template", "transcript", "meta", "no_sink"), body.keys)
         assertEquals(setOf("title_hint", "folder_type", "duration_sec", "speakers"), meta.keys)
         assertEquals("call", meta["folder_type"]!!.jsonPrimitive.content)
         assertEquals("180.0", meta["duration_sec"]!!.jsonPrimitive.content)
