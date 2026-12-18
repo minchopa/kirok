@@ -11,8 +11,8 @@ import (
 var v02Templates = []string{"auto", "call", "meeting", "lecture", "memo", "interview", "brief"}
 
 // TestV02ByteIdentical pins every v0.2 template (with and without mindmap)
-// to the output captured from the unmodified v0.2 code (testdata/v2):
-// a request without any v0.3 field must see exactly the v0.2 contract.
+// to testdata/v2: a request without any v0.3 field sees exactly the v0.2
+// schema, and the v0.2 prompt plus the v0.6.0 context-correction rules.
 func TestV02ByteIdentical(t *testing.T) {
 	for _, tpl := range v02Templates {
 		for _, mm := range []bool{false, true} {
@@ -251,5 +251,33 @@ func TestExtrasHash(t *testing.T) {
 	b := Options{Notes: []Note{{Kind: "note", Text: "b"}}}
 	if a.ExtrasHash() == b.ExtrasHash() || a.ExtrasHash() == "" {
 		t.Fatal("different notes must hash differently")
+	}
+}
+
+// TestContextCorrectionRules: every summary prompt asks the model to fix
+// obvious mis-hearings from context, to mark low-confidence names/numbers
+// as "추정표기(원문?)", and still keeps the no-fabrication rule; with a
+// glossary, the glossary spelling wins over context correction.
+func TestContextCorrectionRules(t *testing.T) {
+	for _, tpl := range v02Templates {
+		p, err := Prompt(tpl, goldenTranscript, goldenMeta, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"전사문에 없는 사실을 지어내지 마라", "앞뒤 문맥상 명백한 오인식·조사·띄어쓰기는 자연스럽게 바로잡아", `"추정표기(원문?)" 형식`} {
+			if !strings.Contains(p, want) {
+				t.Errorf("%s: prompt lacks %q", tpl, want)
+			}
+		}
+		if strings.Contains(p, "<glossary>") {
+			t.Errorf("%s: prompt without glossary must not mention <glossary>", tpl)
+		}
+	}
+	p, err := Prompt("memo", goldenTranscript, goldenMeta, Options{Glossary: []GlossaryTerm{{Term: "갤럭시"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p, "문맥 보정보다 <glossary> 표기를 우선한다") || !strings.Contains(p, "추정표기(원문?)") {
+		t.Error("glossary prompt must keep glossary priority and the estimate rule")
 	}
 }

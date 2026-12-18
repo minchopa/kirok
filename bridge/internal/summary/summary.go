@@ -283,6 +283,8 @@ func Prompt(template, transcript string, meta Meta, opts Options) (string, error
 		b.WriteString("- 전사문의 언어(대부분 한국어)로 작성한다.\n")
 	}
 	b.WriteString(`- 전사문에 없는 사실을 지어내지 마라. 모르는 값은 빈 문자열이나 빈 배열로 둔다.
+- 전사문에는 발음이 비슷해 잘못 인식된 단어나 불명확한 단어가 있을 수 있다. 앞뒤 문맥상 명백한 오인식·조사·띄어쓰기는 자연스럽게 바로잡아 정리한다(원문 발언을 그대로 옮기는 인용 항목은 고치지 않는다).
+- 확신이 낮은 고유명사(인명·회사명·제품명)·숫자·금액·날짜는 임의로 단정하지 말고 "추정표기(원문?)" 형식으로 적는다. 예: 김민수(김민서?), 300만 원(30만 원?).
 - title: 짧은 제목(meta.title_hint가 있으면 참고). summary: 3~5문장 핵심 요약. keywords: 핵심 키워드 3~8개.
 - meta.speakers가 있으면 전사문의 화자 라벨 대신 그 이름을 쓴다.
 `)
@@ -292,7 +294,7 @@ func Prompt(template, transcript string, meta Meta, opts Options) (string, error
 `)
 	}
 	if len(opts.Glossary) > 0 {
-		b.WriteString(`- <glossary>는 올바른 표기 목록이다. 전사문에 잘못 들린 표기가 나오면 올바른 표기로 적는다. glossary에 있다는 이유로 전사문에 없는 내용을 만들지 않는다.
+		b.WriteString(`- <glossary>는 올바른 표기 목록이다. 전사문에 잘못 들린 표기가 나오면 올바른 표기로 적는다. glossary에 있다는 이유로 전사문에 없는 내용을 만들지 않는다. 문맥 보정보다 <glossary> 표기를 우선한다.
 `)
 	}
 	if template == TemplateAuto {
