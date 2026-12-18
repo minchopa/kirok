@@ -6,9 +6,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import io.github.stopthinkingman.kirok.data.backup.BackupEncryption
 import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.BackupRunner
+import io.github.stopthinkingman.kirok.data.backup.DriveRestoreRules
 import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
@@ -120,6 +123,11 @@ class RestoreAudioWorker(context: Context, params: WorkerParameters) : Coroutine
         val deadline = System.currentTimeMillis() + BackupWorker.RUN_LIMIT_MS
         val devicePass = runner.hasReadAudioPermission()
         var waitingForWifi = false
+        val drive = DriveRestoreRules.downloadFromDrive(download, s.gdriveConnected)
+        val driveKey = runCatching { BackupEncryption.folderKey(s.backupKeyStored, s.backupKey) }.getOrNull()
+        val accepted = DriveRestoreRules.acceptedKeyIds(s.backupKeyStored, s.backupKey)
+        var driveFiles: List<DriveFile>? = null
+        var otherKeySkipped = 0
         for (p in runner.placeholders()) {
             if (System.currentTimeMillis() > deadline) {
                 // REPLACE on our own name would cancel this run: continue through a delayed follow-up instead.
@@ -128,6 +136,31 @@ class RestoreAudioWorker(context: Context, params: WorkerParameters) : Coroutine
             }
             if (runner.relinkFromStaged(p)) continue
             if (devicePass && runCatching { runner.relinkFromDevice(p) }.getOrDefault(false)) continue
+            // Drive source (before the PC source): works for restore-only connected devices (gdrive_enabled off).
+            if (drive) {
+                if (io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(applicationContext)) { waitingForWifi = true; break }
+                if (applicationContext.filesDir.usableSpace < io.github.stopthinkingman.kirok.data.imports.ImportRules.MIN_FREE_BYTES + p.size) break
+                val files = driveFiles ?: try {
+                    runner.driveAudioFiles().also { driveFiles = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return Result.retry()
+                }
+                val choice = DriveRestoreRules.selectAudio(files, p.sha, accepted)
+                if (choice.file != null) {
+                    val ok = try {
+                        runner.restoreDriveAudio(choice.file, p.sha, driveKey)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return Result.retry()
+                    }
+                    if (ok) runner.relinkFromStaged(p)
+                    continue
+                }
+                if (choice.otherKey) { otherKeySkipped++; continue }
+            }
             if (!download || !s.bridgeConfigured || !s.bridgeCapabilities.backupAudio) continue
             if (io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(applicationContext)) { waitingForWifi = true; break }
             if (applicationContext.filesDir.usableSpace < io.github.stopthinkingman.kirok.data.imports.ImportRules.MIN_FREE_BYTES + p.size) break
@@ -145,10 +178,14 @@ class RestoreAudioWorker(context: Context, params: WorkerParameters) : Coroutine
         }
         if (waitingForWifi) WorkScheduler.enqueueRestoreAudioLater(applicationContext, download, unmetered = true)
         runCatching { runner.pruneRestoreAudio() }
-        return Result.success()
+        return if (otherKeySkipped > 0) {
+            Result.success(workDataOf(KEY_OTHER_KEY_AUDIO to otherKeySkipped, KEY_MESSAGE to DriveRestoreRules.otherKeyMessage(otherKeySkipped)))
+        } else Result.success()
     }
 
     companion object {
         const val KEY_DOWNLOAD = "download"
+        const val KEY_OTHER_KEY_AUDIO = "other_key_audio"
+        const val KEY_MESSAGE = "message"
     }
 }

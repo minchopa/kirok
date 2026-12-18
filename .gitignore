@@ -21,6 +21,9 @@ keystore.properties
 local.properties
 android/local.properties
 google-services.json
+client_secret*.json
+credentials.json
+signing.env
 
 # Audio recordings (any letter case; Git matches ignore patterns case-sensitively on Linux)
 *.[mM]4[aA]

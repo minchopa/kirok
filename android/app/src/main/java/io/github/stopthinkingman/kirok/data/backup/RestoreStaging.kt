@@ -53,6 +53,16 @@ class RestoreStaging(
      * the referenced set is only known after a full read). Wanted audio is moved to [audioDest] only after everything
      * checked out.
      */
+    /** File-based staging (`open` lambda): used by the Drive restore overload and testable on the JVM. */
+    fun stageFile(open: () -> InputStream, password: CharArray?, wantAudio: Boolean, audioDest: File): Extracted =
+        stageArchive(
+            {
+                val raw = open()
+                try { BackupArchive.openPlain(raw) { password } } catch (e: Throwable) { raw.close(); throw e }
+            },
+            wantAudio, audioDest,
+        )
+
     fun stageArchive(open: () -> InputStream, wantAudio: Boolean, audioDest: File): Extracted {
         val first = open().use { BackupArchive.read(it) }
         val m = first.manifest

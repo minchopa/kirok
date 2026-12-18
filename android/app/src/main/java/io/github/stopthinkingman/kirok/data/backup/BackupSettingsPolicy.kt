@@ -33,10 +33,17 @@ object BackupSettingsPolicy {
         "voice_id_enabled", "voice_model_id", "voice_backup_pc",
         // On-device STT model selection/state is device-bound (models are not restored).
         "stt_ondevice_model", "v50_charge_only", "v50_diarize", "v50_diarize_speakers", "v50_no_sink_ids",
+        // Google Drive backup settings (GDRIVE_BACKUP_PLAN §4.1): device-bound, only the account email is a secret.
+        "gdrive_enabled", "gdrive_audio", "gdrive_voice", "gdrive_plain_ok", "gdrive_folder_id", "gdrive_last_seq",
+        "gdrive_last_ok_ms", "gdrive_last_try_ms", "gdrive_fail_notified_ms", "gdrive_needs_reconnect", "gdrive_intro_shown",
+        "gdrive_last_fp",
     )
 
     /** Never exported, never logged. */
-    val SECRET = setOf("enc_gemini_key", "enc_openrouter_key", "enc_azure_speech_key", "enc_bridge_url", "enc_bridge_token", "enc_backup_key")
+    val SECRET = setOf(
+        "enc_gemini_key", "enc_openrouter_key", "enc_azure_speech_key", "enc_bridge_url", "enc_bridge_token", "enc_backup_key",
+        "enc_gdrive_account",
+    )
 
     /** Value → JSON (only the scalar types the restorable keys use). */
     fun toJson(v: Any?): JsonPrimitive? = when (v) {
@@ -49,7 +56,7 @@ object BackupSettingsPolicy {
 
     /** Current device secrets that must never appear in an exported byte (2nd line of defence, §2.4). */
     fun secretsOf(s: AppSettings): List<String> =
-        listOf(s.geminiApiKey, s.openRouterKey, s.azureSpeechKey, s.bridgeToken, s.bridgeUrl, s.backupKey)
+        listOf(s.geminiApiKey, s.openRouterKey, s.azureSpeechKey, s.bridgeToken, s.bridgeUrl, s.backupKey, s.gdriveAccount)
             .map(String::trim).filter { it.length >= MIN_SECRET }
 
     private const val MIN_SECRET = 6

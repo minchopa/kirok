@@ -125,9 +125,29 @@ data class AppSettings(
     val voiceModelId: String = VoiceModels.DEFAULT_ID,
     /** Include local voice profiles/samples in PC automatic backups (default off). */
     val voiceBackupPc: Boolean = false,
+    // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.1; device-bound, account email is a secret)
+    val gdriveEnabled: Boolean = false,
+    val gdriveAudio: Boolean = false,
+    val gdriveVoice: Boolean = false,
+    val gdrivePlainOk: Boolean = false,
+    val gdriveFolderId: String? = null,
+    val gdriveLastSeq: Long = -1L,
+    val gdriveLastOkMs: Long = 0L,
+    val gdriveLastTryMs: Long = 0L,
+    val gdriveFailNotifiedMs: Long = 0L,
+    val gdriveNeedsReconnect: Boolean = false,
+    val gdriveIntroShown: Boolean = false,
+    val gdriveLastFp: String = "",
+    /** Secret: the connected Google account email (display + account pinning); never logged or exported. */
+    val gdriveAccount: String = "",
 ) {
     /** PC backup is on and the connected bridge can store it. */
     val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup
+
+    /** Consent given and a Google account connected: restore / listing / delete are available. */
+    val gdriveConnected: Boolean get() = consentGiven && gdriveAccount.isNotBlank()
+    /** Automatic Drive backup is on (connected + enabled). Restore-only devices are connected but not active. */
+    val gdriveBackupActive: Boolean get() = gdriveConnected && gdriveEnabled
 
     private val maiConfigured get() = when (maiProvider) {
         MaiProvider.OPENROUTER -> openRouterKey.isNotBlank()

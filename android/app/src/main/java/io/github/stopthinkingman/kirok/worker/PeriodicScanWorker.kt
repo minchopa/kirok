@@ -34,6 +34,9 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
             if (s.pcBackupActive && System.currentTimeMillis() - s.backupLastTryMs > BACKUP_IDLE_MS && g.backup.dirtyCount() > 0) {
                 WorkScheduler.enqueueBackup(applicationContext)
             }
+            if (s.gdriveBackupActive && System.currentTimeMillis() - s.gdriveLastTryMs > BACKUP_IDLE_MS && g.backup.driveDirty(s)) {
+                WorkScheduler.enqueueDriveBackup(applicationContext)
+            }
         }
         return Result.success()
     }

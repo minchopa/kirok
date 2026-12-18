@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val s = g.settings.current()
                 if (s.pcBackupActive && !s.restoreInProgress && g.backup.dirtyCount() > 0) WorkScheduler.enqueueBackup(applicationContext)
+                if (s.gdriveBackupActive && !s.restoreInProgress && g.backup.driveDirty(s)) WorkScheduler.enqueueDriveBackup(applicationContext)
             }
         }
     }

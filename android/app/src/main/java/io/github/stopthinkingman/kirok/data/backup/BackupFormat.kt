@@ -135,6 +135,7 @@ sealed class BackupException(val reason: String, message: String) : Exception(me
     class Busy : BackupException("busy", "다른 백업이나 복원이 진행 중입니다")
     class KeyLost : BackupException("key_lost", "암호 정보를 읽을 수 없어 저장하지 않았습니다. 암호를 다시 입력해 주세요")
     class FolderLost : BackupException("folder", "백업 폴더에 접근할 수 없습니다. 폴더를 다시 지정해 주세요")
+    class WifiOnly : BackupException("wifi_only", "Wi‑Fi에 연결되면 Google Drive에서 복원할 수 있습니다")
     class ExportFailed : BackupException("export_failed", "녹음 일부를 읽지 못해 백업을 중단했습니다. 다음에 다시 시도해 주세요")
 }
 

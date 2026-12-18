@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -67,6 +68,28 @@ object BackupCrypto {
     }
 
     fun isEncrypted(head: ByteArray): Boolean = head.size >= MAGIC.size && head.copyOf(MAGIC.size).contentEquals(MAGIC)
+
+    /** Key identifier (§3.2): first 16 hex chars of sha256(salt), or "plain" without a key. */
+    fun keyId(k: Keyed?): String {
+        if (k == null) return "plain"
+        val digest = MessageDigest.getInstance("SHA-256").digest(k.salt)
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /** Reads an encrypted file's header and derives its key from [password] (null for a plain ZIP). */
+    fun keyedFromHeader(input: InputStream, password: CharArray): Keyed? {
+        val din = DataInputStream(input)
+        val header = ByteArray(HEADER)
+        try { din.readFully(header) } catch (e: EOFException) { return null }
+        if (!isEncrypted(header)) return null
+        val b = ByteBuffer.wrap(header, MAGIC.size, HEADER - MAGIC.size)
+        val salt = ByteArray(SALT).also { b.get(it) }
+        val rounds = b.int
+        b.int
+        b.get(ByteArray(PREFIX))
+        if (rounds !in MIN_ITERATIONS..MAX_ITERATIONS) return null
+        return Keyed(salt, rounds, deriveKey(password, salt, rounds))
+    }
 
     /** Wraps [out]: everything written is encrypted; [OutputStream.close] seals the last chunk (required). */
     fun encrypt(out: OutputStream, k: Keyed, chunk: Int = CHUNK, random: SecureRandom = SecureRandom()): OutputStream {

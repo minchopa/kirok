@@ -1,0 +1,950 @@
+package io.github.stopthinkingman.kirok
+
+import io.github.stopthinkingman.kirok.BackupSamples.recording
+import io.github.stopthinkingman.kirok.data.backup.ArchiveResult
+import io.github.stopthinkingman.kirok.data.backup.AudioCandidate
+import io.github.stopthinkingman.kirok.data.backup.BackupArchive
+import io.github.stopthinkingman.kirok.data.backup.BackupCrypto
+import io.github.stopthinkingman.kirok.data.backup.BackupEncryption
+import io.github.stopthinkingman.kirok.data.backup.BackupException
+import io.github.stopthinkingman.kirok.data.backup.BackupExporter
+import io.github.stopthinkingman.kirok.data.backup.BackupFormat
+import io.github.stopthinkingman.kirok.data.backup.BackupRunner
+import io.github.stopthinkingman.kirok.data.backup.BackupSnapshots
+import io.github.stopthinkingman.kirok.data.backup.DeviceInfo
+import io.github.stopthinkingman.kirok.data.backup.DriveBackup
+import io.github.stopthinkingman.kirok.data.backup.DriveBackupState
+import io.github.stopthinkingman.kirok.data.backup.DriveConfig
+import io.github.stopthinkingman.kirok.data.backup.DriveUpdates
+import io.github.stopthinkingman.kirok.data.backup.ObjectStaging
+import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.data.gdrive.DriveAuth
+import io.github.stopthinkingman.kirok.data.gdrive.TokenResult
+import io.github.stopthinkingman.kirok.network.gdrive.DriveClient
+import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
+import io.github.stopthinkingman.kirok.network.gdrive.DriveStore
+import io.github.stopthinkingman.kirok.network.gdrive.UploadMeta
+import io.github.stopthinkingman.kirok.network.gdrive.UploadOutcome
+import io.github.stopthinkingman.kirok.network.gdrive.UploadStatus
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import okhttp3.OkHttpClient
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+
+/** M2: Drive backup engine (GDRIVE_BACKUP_PLAN §4.2) on real SQLite + a fake DriveStore. */
+class DriveBackupTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private class Stored(
+        val id: String, val name: String, val parents: List<String>, val props: Map<String, String>, val bytes: ByteArray?,
+        var trashed: Boolean = false,
+    )
+
+    private class FakeDriveStore : DriveStore {
+        val files = LinkedHashMap<String, Stored>()
+        val sessionMetas = HashMap<String, UploadMeta>()
+        var startUploads = 0
+        var uploads = 0
+        var archiveUploads = 0
+        var audioUploads = 0
+        var token: TokenResult = TokenResult.Ok("FAKE-TOKEN")
+        var folderCreates = 0
+        val getFileCalls = ArrayList<String>()
+        val listQueries = ArrayList<String>()
+        var uploadHandler: (suspend (String, UploadMeta, File, Long) -> UploadOutcome?)? = null
+        var statusHandler: ((String, Long) -> UploadStatus)? = null
+        private var ids = 0
+
+        private fun nextId(prefix: String) = "$prefix-${++ids}"
+
+        override suspend fun tokenState(): TokenResult = token
+        override suspend fun account(): String = "FAKE-account@example.com"
+
+        override suspend fun list(q: String, space: String): List<DriveFile> {
+            listQueries += q
+            val kind = when {
+                q.contains("value='root'") -> "root"
+                q.contains("value='archive'") -> "archive"
+                q.contains("value='audio-root'") -> "audio-root"
+                q.contains("value='audio'") -> "audio"
+                else -> null
+            }
+            // Like Drive (G-3): `trashed = false` hides a trashed item itself, not what is inside a trashed folder.
+            val live = q.contains("trashed = false")
+            return files.values.filter { (kind == null || it.props["kirokKind"] == kind) && !(live && it.trashed) }.map {
+                DriveFile(it.id, it.name, it.bytes?.size?.toString() ?: "0", "", it.parents, it.props, it.trashed)
+            }
+        }
+
+        override suspend fun getFile(id: String): DriveFile? {
+            getFileCalls += id
+            val f = files[id] ?: return null
+            return DriveFile(f.id, f.name, null, "", f.parents, f.props, f.trashed)
+        }
+
+        override suspend fun createFolder(name: String, parent: String?, props: Map<String, String>): String {
+            folderCreates++
+            val id = nextId("FAKE-folder")
+            files[id] = Stored(id, name, listOfNotNull(parent), props, null)
+            return id
+        }
+
+        fun rootFolders(): List<Stored> = files.values.filter { it.props["kirokKind"] == "root" }
+
+        override suspend fun startUpload(meta: UploadMeta, size: Long): String {
+            startUploads++
+            val session = "FAKE-session-${startUploads}"
+            sessionMetas[session] = meta
+            return session
+        }
+
+        fun complete(meta: UploadMeta, file: File): UploadOutcome.Done {
+            val id = nextId("FAKE-file")
+            files[id] = Stored(id, meta.name, meta.parents.orEmpty(), meta.appProperties, file.readBytes())
+            uploads++
+            when (meta.appProperties["kirokKind"]) {
+                "audio" -> audioUploads++
+                else -> archiveUploads++
+            }
+            return UploadOutcome.Done(id, file.length())
+        }
+
+        override suspend fun uploadFrom(
+            sessionUri: String, file: File, offset: Long, deadlineMs: Long, canContinue: suspend () -> Boolean,
+        ): UploadOutcome {
+            val meta = sessionMetas.getValue(sessionUri)
+            uploadHandler?.invoke(sessionUri, meta, file, offset)?.let { return it }
+            return complete(meta, file)
+        }
+
+        override suspend fun uploadStatus(sessionUri: String, size: Long): UploadStatus =
+            statusHandler?.invoke(sessionUri, size) ?: UploadStatus.Resume(0)
+
+        override suspend fun download(id: String, dest: File, have: Long): Long = error("unused")
+        override suspend fun delete(id: String) { files.remove(id) }
+
+        fun seedArchive(device: String, createdMs: Long, id: String = "seed-$device-$createdMs") {
+            files[id] = Stored(id, "Kirok-백업-$createdMs.kirokbackup", emptyList(), mapOf(
+                "kirokKind" to "archive", "device" to device, "createdMs" to createdMs.toString(), "recordings" to "1",
+            ), null)
+        }
+
+        fun seedAudio(
+            sha: String, keyId: String, parents: List<String> = emptyList(), id: String = "seed-audio-$sha-$keyId", trashed: Boolean = false,
+        ) {
+            files[id] = Stored(id, sha, parents, mapOf("kirokKind" to "audio", "sha" to sha, "keyId" to keyId), null, trashed)
+        }
+    }
+
+    private class Harness(val tmp: TemporaryFolder, val db: BackupTestDb, val store: FakeDriveStore = FakeDriveStore()) {
+        val workDir = File(tmp.root, "gdrive")
+        val stateFile = File(workDir, "state.json")
+        val stageRoot = File(tmp.root, "stages")
+        val device = DeviceInfo("a".repeat(32), "FAKE 기기")
+        var cfg = DriveConfig(device = device, plainOk = true)
+        var archivesWritten = 0
+        var clockNow = 1_000L
+        var rows: List<AudioCandidate> = emptyList()
+        var needsReconnect = false
+
+        val updates = object : DriveUpdates {
+            override suspend fun onTry(nowMs: Long) {}
+            override suspend fun onFolderId(id: String) { cfg = cfg.copy(folderId = id) }
+            override suspend fun onSeqOnly(seq: Long) { cfg = cfg.copy(lastSeq = seq) }
+            override suspend fun onUploaded(seq: Long, fingerprint: String, nowMs: Long) {
+                cfg = cfg.copy(lastSeq = seq, lastFp = fingerprint, lastOkMs = nowMs)
+            }
+            override suspend fun onNeedsReconnect(value: Boolean) { needsReconnect = value }
+        }
+
+        suspend fun writeArchive(file: File, key: BackupCrypto.Keyed?): ArchiveResult {
+            archivesWritten++
+            val stage = ObjectStaging(File(stageRoot, "s-${UUID.randomUUID()}"))
+            try {
+                val (units, globals) = BackupSnapshots.exportAll(
+                    BackupExporter(db, stage, { null }, emptyList(), includePhotos = false, includeVoice = cfg.includeVoice), null,
+                )
+                val m = BackupSnapshots.manifest(units.map { it.ref }, globals, device, clockNow, ByteArray(4))
+                file.outputStream().use { raw ->
+                    val out = BackupEncryption.sink(raw, key != null, key)
+                    BackupArchive.write(out, m, { sha -> stage.file(sha).takeIf(File::isFile)?.inputStream() }, emptyList())
+                    if (key != null) out.close() else out.flush()
+                }
+                return ArchiveResult(
+                    m.counts.recordings,
+                    DriveBackup.archiveFingerprint(units.map { it.ref.objectSha }, globals.all(), key != null, BackupCrypto.keyId(key)),
+                )
+            } finally {
+                stage.dir.deleteRecursively()
+            }
+        }
+
+        fun engine(
+            audioPort: PcBackup.AudioPort? = null,
+            metered: () -> Boolean = { false },
+            freeSpace: () -> Long = { Long.MAX_VALUE / 4 },
+            storeOverride: DriveStore? = null,
+        ) = DriveBackup(
+            store = storeOverride ?: store,
+            archive = { f, k -> writeArchive(f, k) },
+            audio = audioPort,
+            seq = { db.count("SELECT CAST(value AS INTEGER) FROM backup_meta WHERE key = 'dirty_seq'") },
+            stateFile = stateFile,
+            workDir = workDir,
+            config = { cfg },
+            updates = updates,
+            clock = { clockNow },
+            metered = metered,
+            freeSpace = freeSpace,
+            audioRows = { rows },
+        )
+
+        fun close() = db.close()
+    }
+
+    private fun db(vararg audio: ByteArray = emptyArray()): BackupTestDb {
+        val d = BackupTestDb()
+        audio.forEachIndexed { i, a -> recording(d, i + 1L, sha = BackupFormat.sha256(a), uri = "content://media/external/audio/media/${i + 1}") }
+        return d
+    }
+
+    private fun audioPort(byUri: Map<String, ByteArray>): PcBackup.AudioPort = object : PcBackup.AudioPort {
+        override suspend fun allowed(sizeBytes: Long) = true
+        override fun open(uri: String): InputStream? = byUri[uri]?.let { ByteArrayInputStream(it) }
+    }
+
+    private fun audioRows(db: BackupTestDb): List<AudioCandidate> = db.query(
+        "SELECT audioSha256, mediaUri, sizeBytes, mimeType FROM recordings WHERE deletedAtMs IS NULL AND audioSha256 IS NOT NULL AND mediaUri NOT LIKE 'kirok-restored:%'",
+    ).map {
+        AudioCandidate(it["audioSha256"] as String, it["mediaUri"] as String, (it["sizeBytes"] as Number).toLong(), "audio/mp4")
+    }
+
+    @Test
+    fun nothingChangedUploadsNothing() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val first = h.engine().run()
+        assertTrue(first is DriveBackup.Outcome.Done && first.archiveUploaded)
+        assertEquals(1, h.store.archiveUploads)
+        assertEquals(1, h.archivesWritten)
+        h.store.archiveUploads = 0
+        val second = h.engine().run()
+        second as DriveBackup.Outcome.Done
+        assertFalse(second.archiveUploaded)
+        assertEquals(0, h.store.archiveUploads)
+        assertEquals(1, h.archivesWritten)
+        h.close()
+    }
+
+    @Test
+    fun scanOnlyChangeAdvancesSeqWithoutUploading() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        d.exec("INSERT INTO watch_sources (id, kind, mode, volume, relativePath, displayName, recursive, enabled, cutoffMs, cutoffPreset, autoProcess, approvedListOnly, createdAtMs) VALUES (1, 'MEDIASTORE', 'WATCH', 'external_primary', 'Recordings/Voice Recorder/', '음성', 1, 1, 1, 'NOW', 1, 0, 1)")
+        val h = Harness(tmp, d)
+        h.engine().run()
+        assertEquals(1, h.store.archiveUploads)
+        val seqBefore = h.cfg.lastSeq
+        d.exec("UPDATE watch_sources SET lastScanMs = 123 WHERE id = 1")
+        val seqAfter = d.count("SELECT CAST(value AS INTEGER) FROM backup_meta WHERE key = 'dirty_seq'")
+        assertTrue(seqAfter != seqBefore)
+        h.store.archiveUploads = 0
+        val out = h.engine().run()
+        out as DriveBackup.Outcome.Done
+        assertFalse(out.archiveUploaded)
+        assertEquals("archive written and fingerprint checked", 2, h.archivesWritten)
+        assertEquals("same content fingerprint → not uploaded", 0, h.store.archiveUploads)
+        assertEquals("seq still advances", seqAfter, h.cfg.lastSeq)
+        h.close()
+    }
+
+    @Test
+    fun editUploadsOnceAndEditDuringUploadIsUploadedNextRun() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.engine().run()
+        assertEquals(1, h.store.archiveUploads)
+        d.exec("UPDATE recordings SET userNote = '바뀜' WHERE id = 1")
+        h.engine().run()
+        assertEquals(2, h.store.archiveUploads)
+
+        // an edit that lands while the archive is uploading stays dirty for the next run
+        var edited = false
+        h.store.uploadHandler = { _, meta, file, _ ->
+            if (!edited && meta.appProperties["kirokKind"] == "archive" && meta.appProperties["recordings"] == "1") {
+                edited = true
+                d.exec("UPDATE recordings SET userNote = '업로드 중' WHERE id = 1")
+            }
+            null
+        }
+        d.exec("UPDATE recordings SET userNote = '세 번째' WHERE id = 1")
+        h.engine().run()
+        assertTrue(edited)
+        val seqNow = d.count("SELECT CAST(value AS INTEGER) FROM backup_meta WHERE key = 'dirty_seq'")
+        assertTrue("lastSeq < dirty_seq after concurrent edit", h.cfg.lastSeq < seqNow)
+        val before = h.store.archiveUploads
+        h.engine().run()
+        assertEquals(before + 1, h.store.archiveUploads)
+        h.close()
+    }
+
+    @Test
+    fun emptySnapshotGuardBlocksUntilConfirmedManual() = runBlocking {
+        val d = db()
+        val h = Harness(tmp, d)
+        h.store.seedArchive("b".repeat(32), 50)
+        val blocked = h.engine().run()
+        assertEquals(DriveBackup.Outcome.EmptyGuard, blocked)
+        assertEquals(0, h.store.archiveUploads)
+        assertFalse("pending file cleaned up", File(h.workDir, DriveBackup.PENDING_PLAIN).exists())
+        val confirmed = h.engine().run(DriveBackup.Options(manual = true, confirmed = true))
+        assertTrue(confirmed is DriveBackup.Outcome.Done && confirmed.archiveUploaded)
+        assertEquals(1, h.store.archiveUploads)
+        h.close()
+    }
+
+    @Test
+    fun retentionKeepsNewestFivePerDeviceAndLeavesOtherDevices() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val mine = h.device.id
+        for (n in 1L..6L) h.store.seedArchive(mine, n, id = "mine-$n")
+        h.store.seedArchive("b".repeat(32), 1, id = "other-1")
+        val out = h.engine().run()
+        assertTrue(out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        val remaining = h.store.files.values.filter { it.props["kirokKind"] == "archive" && it.props["device"] == mine }
+        assertEquals(5, remaining.size)
+        assertEquals(setOf("3", "4", "5", "6", "1000"), remaining.map { it.props["createdMs"] }.toSet())
+        assertTrue("other device's archive is untouched", h.store.files.containsKey("other-1"))
+        h.close()
+    }
+
+    @Test
+    fun lostKeyNeverWritesPlaintext() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(backupKeyStored = true, backupKey = "", plainOk = true)
+        val e = runCatching { h.engine().run() }.exceptionOrNull()
+        assertTrue("got $e", e is BackupException.KeyLost)
+        assertEquals(0, h.archivesWritten)
+        assertEquals(0, h.store.archiveUploads)
+        assertFalse(h.workDir.exists() && h.workDir.listFiles().orEmpty().any { it.name.startsWith("pending") })
+        h.close()
+    }
+
+    @Test
+    fun pendingUploadResumesSameFileWithoutReEncrypting() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") {
+                first = false
+                UploadOutcome.Incomplete(0)
+            } else null
+        }
+        val r1 = h.engine().run()
+        r1 as DriveBackup.Outcome.Done
+        assertFalse(r1.archiveUploaded)
+        val pendingFile = File(h.workDir, DriveBackup.pendingFileName(false))
+        assertTrue("pending archive stays", pendingFile.isFile)
+        val pendingBytes = pendingFile.readBytes()
+        val sessionCount = h.store.startUploads
+        assertEquals(1, h.archivesWritten)
+        val saved = DriveBackupState.load(h.stateFile).pending
+        assertNotNull(saved)
+        assertNotNull("session URI saved right away", saved!!.sessionUri)
+
+        val r2 = h.engine().run()
+        r2 as DriveBackup.Outcome.Done
+        assertTrue(r2.archiveUploaded)
+        assertEquals("no second archive write/re-encryption", 1, h.archivesWritten)
+        assertEquals("same session continued", sessionCount, h.store.startUploads)
+        val uploaded = h.store.files.values.single { it.props["kirokKind"] == "archive" && it.name.startsWith("Kirok-") }
+        assertTrue(uploaded.bytes!!.contentEquals(pendingBytes))
+        assertNull(DriveBackupState.load(h.stateFile).pending)
+        assertFalse(pendingFile.exists())
+        h.close()
+    }
+
+    @Test
+    fun pendingSessionInATrashedRootStartsOverInTheNewRoot() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") {
+                first = false
+                UploadOutcome.Incomplete(0)
+            } else null
+        }
+        h.engine().run()
+        val oldRoot = h.cfg.folderId!!
+        assertEquals(oldRoot, DriveBackupState.load(h.stateFile).pending!!.parent)
+        // The user trashes the folder between runs; the old session would still finish (Complete) into it.
+        h.store.files.getValue(oldRoot).trashed = true
+        h.store.statusHandler = { _, _ -> UploadStatus.Complete("FAKE-into-trashed", 1L) }
+        val r2 = h.engine().run()
+        r2 as DriveBackup.Outcome.Done
+        assertTrue(r2.archiveUploaded)
+        val newRoot = h.cfg.folderId!!
+        assertTrue(newRoot != oldRoot)
+        assertEquals("a new session was started", 2, h.store.startUploads)
+        val archive = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(listOf(newRoot), archive.parents)
+        assertEquals(1, h.archivesWritten)
+        h.close()
+    }
+
+    @Test
+    fun legacyPendingSessionWithoutFolderStartsOver() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") {
+                first = false
+                UploadOutcome.Incomplete(0)
+            } else null
+        }
+        h.engine().run()
+        val st = DriveBackupState.load(h.stateFile)
+        DriveBackupState.save(h.stateFile, st.copy(pending = st.pending!!.copy(parent = null)))
+        val r2 = h.engine().run()
+        r2 as DriveBackup.Outcome.Done
+        assertTrue(r2.archiveUploaded)
+        assertEquals(2, h.store.startUploads)
+        assertEquals(1, h.archivesWritten)
+        h.close()
+    }
+
+    @Test
+    fun lostPendingFileStartsOverFromScratch() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") {
+                first = false
+                UploadOutcome.Incomplete(0)
+            } else null
+        }
+        h.engine().run()
+        val pendingFile = File(h.workDir, DriveBackup.pendingFileName(false))
+        assertTrue(pendingFile.isFile)
+        assertTrue(pendingFile.delete())
+        val r2 = h.engine().run()
+        r2 as DriveBackup.Outcome.Done
+        assertTrue(r2.archiveUploaded)
+        assertEquals("a fresh archive was written", 2, h.archivesWritten)
+        assertEquals(1, h.store.archiveUploads)
+        h.close()
+    }
+
+    @Test
+    fun audioAlreadyInCurrentAudioFolderIsSkipped() = runBlocking {
+        val a = ByteArray(1001) { 1 }
+        val sha = BackupFormat.sha256(a)
+        val d = db(a)
+        val h = Harness(tmp, d)
+        val root = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        val audioRoot = h.store.createFolder("audio", root, mapOf("kirokKind" to "audio-root"))
+        h.cfg = h.cfg.copy(includeAudio = true, folderId = root)
+        h.rows = audioRows(d)
+        h.store.seedAudio(sha, "plain", parents = listOf(audioRoot))
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a))).run()
+        out as DriveBackup.Outcome.Done
+        assertTrue(out.archiveUploaded)
+        assertEquals(0, out.audioUploaded)
+        assertEquals(0, out.audioPending)
+        assertEquals("only the archive session started", 1, h.store.startUploads)
+        assertEquals(0, h.store.audioUploads)
+        h.close()
+    }
+
+    @Test
+    fun audioInsideTrashedRootIsNotTreatedAsAlreadyUploaded() = runBlocking {
+        val a = ByteArray(1201) { 1 }
+        val sha = BackupFormat.sha256(a)
+        val d = db(a)
+        val h = Harness(tmp, d)
+        // The cached root was trashed; its audio-root and audio file are not trashed themselves (G-3) and still match
+        // `trashed = false` listings, but they must not count as uploaded.
+        val oldRoot = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        val oldAudioRoot = h.store.createFolder("audio", oldRoot, mapOf("kirokKind" to "audio-root"))
+        h.store.seedAudio(sha, "plain", parents = listOf(oldAudioRoot))
+        h.store.files.getValue(oldRoot).trashed = true
+        h.cfg = h.cfg.copy(includeAudio = true, folderId = oldRoot)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a))).run()
+        out as DriveBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        assertEquals(1, h.store.audioUploads)
+        val newRootId = h.cfg.folderId!!
+        assertTrue(newRootId != oldRoot)
+        val newAudioRoot = h.store.files.values.single { it.props["kirokKind"] == "audio-root" && it.id != oldAudioRoot }
+        assertEquals(listOf(newRootId), newAudioRoot.parents)
+        val newAudio = h.store.files.values.single { it.props["kirokKind"] == "audio" && it.id != "seed-audio-$sha-plain" }
+        assertEquals(listOf(newAudioRoot.id), newAudio.parents)
+        h.close()
+    }
+
+    @Test
+    fun trashedAudioFileInLiveFolderIsUploadedAgain() = runBlocking {
+        val a = ByteArray(1301) { 2 }
+        val sha = BackupFormat.sha256(a)
+        val d = db(a)
+        val h = Harness(tmp, d)
+        val root = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        val audioRoot = h.store.createFolder("audio", root, mapOf("kirokKind" to "audio-root"))
+        h.store.seedAudio(sha, "plain", parents = listOf(audioRoot), trashed = true)
+        h.cfg = h.cfg.copy(includeAudio = true, folderId = root)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a))).run()
+        out as DriveBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        assertEquals(1, h.store.audioUploads)
+        assertEquals(root, h.cfg.folderId)
+        val live = h.store.files.values.filter { it.props["kirokKind"] == "audio" && !it.trashed }
+        assertEquals(listOf(audioRoot), live.single().parents)
+        assertTrue(h.store.listQueries.filter { it.contains("value='audio'") }.all { it.contains("trashed = false") })
+        h.close()
+    }
+
+    @Test
+    fun uploadedAudioCountsOnlyLiveFilesInTheLiveAudioFolder() {
+        val sha = "b".repeat(64)
+        fun f(id: String, parents: List<String>, trashed: Boolean = false, keyId: String = "plain") =
+            DriveFile(id, sha, null, "", parents, mapOf("kirokKind" to "audio", "sha" to sha, "keyId" to keyId), trashed)
+        assertEquals(setOf(sha to "plain"), DriveBackup.uploadedAudio(listOf(f("1", listOf("A"))), "A"))
+        assertEquals(emptySet<Pair<String, String>>(), DriveBackup.uploadedAudio(listOf(f("1", listOf("A"), trashed = true)), "A"))
+        assertEquals(emptySet<Pair<String, String>>(), DriveBackup.uploadedAudio(listOf(f("1", listOf("OLD"))), "A"))
+        assertEquals(emptySet<Pair<String, String>>(), DriveBackup.uploadedAudio(listOf(f("1", listOf("A"))), null))
+        assertEquals(setOf(sha to "k1"), DriveBackup.uploadedAudio(listOf(f("1", listOf("A"), keyId = "k1")), "A"))
+        val roots = listOf(
+            DriveFile("trashed", "audio", null, "", listOf("R"), mapOf("kirokKind" to "audio-root"), trashed = true),
+            DriveFile("other", "audio", null, "", listOf("OLD"), mapOf("kirokKind" to "audio-root")),
+            DriveFile("live", "audio", null, "", listOf("R"), mapOf("kirokKind" to "audio-root")),
+        )
+        assertEquals("live", DriveBackup.liveAudioFolder(roots, "R"))
+        assertEquals(null, DriveBackup.liveAudioFolder(roots.take(2), "R"))
+    }
+
+    @Test
+    fun audioUploadsOnceAndRemovesTempFile() = runBlocking {
+        val a = ByteArray(2002) { 7 }
+        val sha = BackupFormat.sha256(a)
+        val d = db(a)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a))).run()
+        out as DriveBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        assertEquals(0, out.audioPending)
+        val stored = h.store.files.values.single { it.props["kirokKind"] == "audio" }
+        assertEquals(sha, stored.name)
+        assertEquals(sha, stored.props["sha"])
+        assertEquals("plain", stored.props["keyId"])
+        assertTrue(stored.bytes!!.contentEquals(a))
+        assertFalse(File(h.workDir, DriveBackup.AUDIO_PART).exists())
+        assertNull(DriveBackupState.load(h.stateFile).audioPending)
+        h.close()
+    }
+
+    @Test
+    fun audioHashMismatchIsNeverUploadedOrRetried() = runBlocking {
+        val a = ByteArray(500) { 2 }
+        val b = ByteArray(500) { 3 }
+        val sha = BackupFormat.sha256(a)
+        val d = db(a)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val port = audioPort(mapOf("content://media/external/audio/media/1" to b))
+        val out = h.engine(port).run()
+        out as DriveBackup.Outcome.Done
+        assertTrue(out.archiveUploaded)
+        assertEquals(0, out.audioUploaded)
+        assertEquals(0, h.store.audioUploads)
+        assertEquals("mismatch", DriveBackupState.load(h.stateFile).skip[sha])
+        assertFalse(File(h.workDir, DriveBackup.AUDIO_PART).exists())
+        assertEquals(1, h.store.startUploads)
+        // second run: still skipped, no upload attempt
+        h.engine(port).run()
+        assertEquals(0, h.store.audioUploads)
+        assertEquals(1, h.store.startUploads)
+        h.close()
+    }
+
+    @Test
+    fun audioPastDeadlineIsReportedPending() = runBlocking {
+        val a = ByteArray(300) { 4 }
+        val d = db(a)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a))).run(
+            DriveBackup.Options(deadlineMs = h.clockNow - 1),
+        )
+        out as DriveBackup.Outcome.Done
+        assertTrue(out.archiveUploaded)
+        assertEquals(0, out.audioUploaded)
+        assertEquals(1, out.audioPending)
+        assertEquals("audio session not started", 1, h.store.startUploads)
+        h.close()
+    }
+
+    @Test
+    fun audioHeldOnMeteredNetwork() = runBlocking {
+        val a = ByteArray(300) { 5 }
+        val d = db(a)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/1" to a)), metered = { true }).run()
+        out as DriveBackup.Outcome.Done
+        assertTrue(out.archiveUploaded)
+        assertEquals(0, out.audioUploaded)
+        assertEquals(1, out.audioPending)
+        assertEquals(1, h.store.startUploads)
+        assertEquals(0, h.store.audioUploads)
+        h.close()
+    }
+
+    @Test
+    fun needsUserMarksReconnectAndUploadsNothing() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val auth = object : DriveAuth {
+            override suspend fun token(): TokenResult = TokenResult.NeedsUser(null)
+            override suspend fun invalidate(token: String) {}
+            override suspend fun disconnect() {}
+        }
+        val out = h.engine(storeOverride = DriveClient(OkHttpClient(), auth)).run()
+        assertEquals(DriveBackup.Outcome.NeedsReconnect, out)
+        assertEquals(0, h.store.uploads)
+        assertEquals(0, h.archivesWritten)
+        assertTrue("gdrive_needs_reconnect flagged", h.needsReconnect)
+        h.close()
+    }
+
+
+    @Test
+    fun missingCachedRootFolderIsReplaced() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(folderId = "FAKE-deleted-root") // files.get → 404
+        val out = h.engine().run()
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertTrue("FAKE-deleted-root" in h.store.getFileCalls)
+        val root = h.store.rootFolders().single()
+        assertTrue(root.id != "FAKE-deleted-root")
+        assertEquals("new root id is cached", root.id, h.cfg.folderId)
+        val archive = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(listOf(root.id), archive.parents)
+        h.close()
+    }
+
+    @Test
+    fun trashedCachedRootFolderIsReplacedByANewFolder() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val old = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        h.store.files.getValue(old).trashed = true
+        h.cfg = h.cfg.copy(folderId = old)
+        val out = h.engine().run()
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals(listOf(old), h.store.getFileCalls)
+        assertEquals(2, h.store.folderCreates)
+        val fresh = h.cfg.folderId!!
+        assertTrue(fresh != old)
+        assertFalse(h.store.files.getValue(fresh).trashed)
+        val archive = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(listOf(fresh), archive.parents)
+        h.close()
+    }
+
+    @Test
+    fun trashedCachedRootFallsBackToAnotherLiveRoot() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val old = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        val other = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        h.store.files.getValue(old).trashed = true
+        h.cfg = h.cfg.copy(folderId = old)
+        val out = h.engine().run()
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals(2, h.store.folderCreates)
+        assertEquals(other, h.cfg.folderId)
+        val archive = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(listOf(other), archive.parents)
+        h.close()
+    }
+
+    @Test
+    fun liveCachedRootFolderIsVerifiedAndReused() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val rootId = h.store.createFolder("Kirok 백업", null, mapOf("kirokKind" to "root"))
+        h.cfg = h.cfg.copy(folderId = rootId)
+        val out = h.engine().run()
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals("verified once per run", listOf(rootId), h.store.getFileCalls)
+        assertEquals(1, h.store.folderCreates)
+        assertEquals(rootId, h.cfg.folderId)
+        val archive = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(listOf(rootId), archive.parents)
+        // The next run verifies again (the user may have trashed it in between).
+        recording(d, 2)
+        h.store.files.getValue(rootId).trashed = true
+        val out2 = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue("got $out2", out2 is DriveBackup.Outcome.Done && out2.archiveUploaded)
+        assertEquals(listOf(rootId, rootId), h.store.getFileCalls)
+        assertTrue(h.cfg.folderId != rootId)
+        h.close()
+    }
+
+    @Test
+    fun unavailableAuthCarriesReasonAndUploadsNothing() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.store.token = TokenResult.Unavailable("auth_10")
+        val out = h.engine().run()
+        assertEquals(DriveBackup.Outcome.Unavailable("auth_10"), out)
+        assertEquals(0, h.store.uploads)
+        assertEquals(0, h.archivesWritten)
+        h.close()
+    }
+
+    // ---- Red-team P1 #1: plaintext consent withdrawn (password set) while a plaintext archive is pending ----
+
+    private val newPassword = "FAKE-new-password"
+
+    private fun Harness.setPassword(): BackupCrypto.Keyed {
+        val k = BackupCrypto.newKey(newPassword.toCharArray(), iterations = 1_000)
+        cfg = cfg.copy(backupKeyStored = true, backupKey = k.encode(), plainOk = false)
+        return k
+    }
+
+    /** Recordings count after a full verified read with [password] (throws when it cannot be restored). */
+    private fun restoredRecordings(bytes: ByteArray, password: String?): Int =
+        BackupArchive.read(BackupArchive.openPlain(ByteArrayInputStream(bytes)) { password?.toCharArray() }).manifest.counts.recordings
+
+    private fun assertOnlyEncryptedArchiveFromNewKey(h: Harness, oldPlain: ByteArray, oldSession: String?, touched: List<String>) {
+        if (oldSession != null) assertFalse("old plaintext session never resumed/queried", oldSession in touched)
+        val archives = h.store.files.values.filter { it.props["kirokKind"] == "archive" }
+        assertEquals(1, archives.size)
+        val a = archives.single()
+        assertFalse("old plaintext bytes never uploaded", a.bytes!!.contentEquals(oldPlain))
+        assertTrue(BackupCrypto.isEncrypted(a.bytes))
+        assertEquals("1", a.props["encrypted"])
+        assertTrue(a.name.endsWith(".enc"))
+        assertEquals(1, restoredRecordings(a.bytes, newPassword))
+        assertTrue(runCatching { restoredRecordings(a.bytes, "FAKE-wrong") }.isFailure)
+        assertFalse("old plaintext pending file removed", File(h.workDir, DriveBackup.pendingFileName(false)).exists())
+        assertNull(DriveBackupState.load(h.stateFile).pending)
+    }
+
+    @Test
+    fun heldPlaintextArchiveIsDiscardedWhenPasswordIsSet() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(wifiOnly = true)
+        var metered = true
+        val held = h.engine(metered = { metered }).run(DriveBackup.Options(manual = true))
+        assertEquals(DriveBackup.Outcome.Held, held)
+        val plainFile = File(h.workDir, DriveBackup.pendingFileName(false))
+        val oldPlain = plainFile.readBytes()
+        val pending = DriveBackupState.load(h.stateFile).pending!!
+        assertEquals(false, pending.encrypted)
+        assertEquals(DriveBackup.PLAIN, pending.keyId)
+        assertEquals(0, h.store.startUploads)
+
+        h.setPassword()
+        metered = false
+        val touched = ArrayList<String>()
+        h.store.uploadHandler = { s, _, f, _ -> touched += s; assertFalse(f.readBytes().contentEquals(oldPlain)); null }
+        val out = h.engine(metered = { metered }).run(DriveBackup.Options(manual = true))
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals("rewritten with the new key", 2, h.archivesWritten)
+        assertEquals(1, h.store.startUploads)
+        assertOnlyEncryptedArchiveFromNewKey(h, oldPlain, null, touched)
+        h.close()
+    }
+
+    @Test
+    fun plaintextResumableSessionIsNotResumedWhenPasswordIsSet() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") { first = false; UploadOutcome.Incomplete(0) } else null
+        }
+        h.engine().run()
+        val oldPlain = File(h.workDir, DriveBackup.pendingFileName(false)).readBytes()
+        val oldSession = DriveBackupState.load(h.stateFile).pending!!.sessionUri!!
+
+        h.setPassword()
+        val touched = ArrayList<String>()
+        var plainBytesSent = 0L
+        // The old session would happily finish (Complete) or resume if it were asked.
+        h.store.statusHandler = { s, _ -> touched += s; UploadStatus.Complete("FAKE-old-plain", 1L) }
+        h.store.uploadHandler = { s, _, f, off ->
+            touched += s
+            if (s == oldSession) plainBytesSent += f.length() - off
+            null
+        }
+        val out = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals("0 more bytes of the old plaintext", 0L, plainBytesSent)
+        assertEquals(2, h.archivesWritten)
+        assertEquals(2, h.store.startUploads)
+        assertOnlyEncryptedArchiveFromNewKey(h, oldPlain, oldSession, touched)
+        h.close()
+    }
+
+    @Test
+    fun legacyPendingWithoutKeyRecordIsRewritten() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        var first = true
+        h.store.uploadHandler = { _, meta, _, _ ->
+            if (first && meta.appProperties["kirokKind"] == "archive") { first = false; UploadOutcome.Incomplete(0) } else null
+        }
+        h.engine().run()
+        val st = DriveBackupState.load(h.stateFile)
+        val oldSession = st.pending!!.sessionUri!!
+        DriveBackupState.save(h.stateFile, st.copy(pending = st.pending!!.copy(encrypted = null, keyId = null)))
+        val touched = ArrayList<String>()
+        h.store.statusHandler = { s, _ -> touched += s; UploadStatus.Resume(0) }
+        h.store.uploadHandler = { s, _, _, _ -> touched += s; null }
+        val out = h.engine().run()
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertFalse(oldSession in touched)
+        assertEquals(2, h.archivesWritten)
+        assertEquals(1, h.store.files.values.count { it.props["kirokKind"] == "archive" })
+        h.close()
+    }
+
+    @Test
+    fun pendingWithAnotherKeyIsRewrittenWithTheCurrentKey() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        val old = BackupCrypto.newKey("FAKE-old-password".toCharArray(), iterations = 1_000)
+        h.cfg = h.cfg.copy(backupKeyStored = true, backupKey = old.encode(), plainOk = false, wifiOnly = true)
+        assertEquals(DriveBackup.Outcome.Held, h.engine(metered = { true }).run(DriveBackup.Options(manual = true)))
+        assertEquals(BackupCrypto.keyId(old), DriveBackupState.load(h.stateFile).pending!!.keyId)
+        h.setPassword()
+        val out = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals(2, h.archivesWritten)
+        val a = h.store.files.values.single { it.props["kirokKind"] == "archive" }
+        assertEquals(1, restoredRecordings(a.bytes!!, newPassword))
+        h.close()
+    }
+
+    // ---- Red-team P1 #2: same content, but the root / archive is gone from Drive ----
+
+    private fun liveArchivesIn(h: Harness, root: String) =
+        h.store.files.values.filter { it.props["kirokKind"] == "archive" && !it.trashed && it.parents == listOf(root) }
+
+    private suspend fun assertReuploadedIntoNewRoot(h: Harness, oldRoot: String?) {
+        val out = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        val root = h.cfg.folderId!!
+        if (oldRoot != null) assertTrue(root != oldRoot)
+        assertFalse(h.store.files.getValue(root).trashed)
+        val live = liveArchivesIn(h, root)
+        assertEquals("exactly one restorable archive in the live root", 1, live.size)
+        assertEquals(1, restoredRecordings(live.single().bytes!!, null))
+        // Nothing changed since: the next manual run finds it and uploads nothing.
+        val before = h.store.archiveUploads
+        val again = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue(again is DriveBackup.Outcome.Done && !again.archiveUploaded)
+        assertEquals(before, h.store.archiveUploads)
+        assertEquals(1, liveArchivesIn(h, root).size)
+    }
+
+    @Test
+    fun sameContentIsUploadedAgainWhenTheRootWasTrashed() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.engine().run()
+        val oldRoot = h.cfg.folderId!!
+        h.store.files.getValue(oldRoot).trashed = true // the archive inside still matches `trashed = false` (G-3)
+        assertReuploadedIntoNewRoot(h, oldRoot)
+        h.close()
+    }
+
+    @Test
+    fun sameContentIsUploadedAgainWhenTheRootWasDeleted() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.engine().run()
+        val oldRoot = h.cfg.folderId!!
+        h.store.files.values.removeIf { it.id == oldRoot || oldRoot in it.parents } // files.get → 404
+        assertReuploadedIntoNewRoot(h, oldRoot)
+        h.close()
+    }
+
+    @Test
+    fun sameContentIsUploadedAgainWhenOnlyTheArchiveWasTrashed() = runBlocking {
+        val d = db()
+        recording(d, 1)
+        val h = Harness(tmp, d)
+        h.engine().run()
+        val root = h.cfg.folderId!!
+        h.store.files.values.single { it.props["kirokKind"] == "archive" }.trashed = true
+        val out = h.engine().run(DriveBackup.Options(manual = true))
+        assertTrue("got $out", out is DriveBackup.Outcome.Done && out.archiveUploaded)
+        assertEquals(root, h.cfg.folderId)
+        assertEquals(1, liveArchivesIn(h, root).size)
+        h.close()
+    }
+
+    @Test
+    fun hasLiveArchiveNeedsSameDeviceFingerprintAndLiveRoot() {
+        fun f(parents: List<String>, fp: String? = "F", device: String = "D", trashed: Boolean = false) = DriveFile(
+            "x", "n", "0", "", parents, buildMap { put("device", device); fp?.let { put("fp", it) } }, trashed,
+        )
+        assertTrue(DriveBackup.hasLiveArchive(listOf(f(listOf("R"))), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(listOf(f(listOf("old"))), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(listOf(f(listOf("R"), trashed = true)), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(listOf(f(listOf("R"), fp = null)), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(listOf(f(listOf("R"), fp = "G")), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(listOf(f(listOf("R"), device = "E")), "R", "D", "F"))
+        assertFalse(DriveBackup.hasLiveArchive(emptyList(), "R", "D", "F"))
+    }
+
+}

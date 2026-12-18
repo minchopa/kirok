@@ -8,6 +8,12 @@ Kirok includes or supports the following third-party components for its on-devic
 - Project: https://github.com/k2-fsa/sherpa-onnx
 - License: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
 
+## Google Play services Auth (Google APIs Terms / Android SDK License)
+
+- Component: `com.google.android.gms:play-services-auth` (Google Drive backup authorization via `AuthorizationClient`)
+- Project: https://developers.google.com/android/guides/setup
+- License: Google APIs Terms of Service / Android Software Development Kit License Agreement (proprietary Google Play services library)
+
 ## Apache Commons Compress (Apache-2.0)
 
 - Component: `org.apache.commons:commons-compress` (safe tar.bz2 extraction of downloaded model archives)

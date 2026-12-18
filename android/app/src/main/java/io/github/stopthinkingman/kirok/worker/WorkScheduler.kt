@@ -28,8 +28,12 @@ object WorkScheduler {
     const val BACKUP_WIFI_KICK = "kirok_backup_wifi"
     /** A separate name: a KEEP enqueue on [BACKUP] from inside the running backup would be dropped by WorkManager. */
     const val BACKUP_FOLLOWUP = "kirok_backup_followup"
+    const val GDRIVE_BACKUP = "kirok_gdrive_backup"
+    const val GDRIVE_FOLLOWUP = "kirok_gdrive_followup"
+    const val GDRIVE_WIFI_KICK = "kirok_gdrive_wifi"
     const val RESTORE_AUDIO = "kirok_restore_audio"
     const val BACKUP_DELAY_MS = 2 * 60 * 1000L
+    const val GDRIVE_BACKUP_DELAY_MS = 10 * 60 * 1000L
     const val KEY_MODEL_ID = "model_id"
     const val MODEL_DOWNLOAD_PREFIX = "stt-model-download-"
     const val MODEL_DOWNLOAD_TAG = "stt-model-download"
@@ -167,6 +171,7 @@ object WorkScheduler {
     /** Automatic trigger (§6.1 트리거): only when the PC backup is on; the worker re-checks everything anyway. */
     fun backupIfActive(context: Context, s: io.github.stopthinkingman.kirok.data.prefs.AppSettings) {
         if (s.pcBackupActive && !s.restoreInProgress) enqueueBackup(context)
+        if (s.gdriveBackupActive && !s.restoreInProgress) enqueueDriveBackup(context)
     }
 
     /**
@@ -206,6 +211,43 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(RESTORE_AUDIO + "_next", ExistingWorkPolicy.REPLACE, req)
     }
 
+    // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.3)
+
+    /** Debounce rule for [enqueueDriveBackup]: automatic = KEEP + 10 min, "지금 백업" = REPLACE now. */
+    data class DriveBackupSpec(val name: String, val policy: ExistingWorkPolicy, val delayMs: Long)
+
+    fun gdriveBackupSpec(manual: Boolean) =
+        if (manual) DriveBackupSpec(GDRIVE_BACKUP, ExistingWorkPolicy.REPLACE, 0L)
+        else DriveBackupSpec(GDRIVE_BACKUP, ExistingWorkPolicy.KEEP, GDRIVE_BACKUP_DELAY_MS)
+
+    /** No UNMETERED constraint (the worker gates the upload itself with UploadPolicy, §4.3). */
+    fun enqueueDriveBackup(context: Context, manual: Boolean = false, confirmed: Boolean = false) {
+        val spec = gdriveBackupSpec(manual)
+        val req = OneTimeWorkRequestBuilder<DriveBackupWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(!manual).build())
+            .setInitialDelay(spec.delayMs, TimeUnit.MILLISECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .setInputData(workDataOf(DriveBackupWorker.KEY_MANUAL to manual, DriveBackupWorker.KEY_CONFIRMED to confirmed))
+            .addTag("gdrive-backup")
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(spec.name, spec.policy, req)
+    }
+
+    /** Edits made during a run / the 8-minute continuation: a separate name so the running worker is not replaced. */
+    fun scheduleDriveFollowUp(context: Context, delayMs: Long = GDRIVE_BACKUP_DELAY_MS) {
+        val req = OneTimeWorkRequestBuilder<DriveBackupKickWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(GDRIVE_FOLLOWUP, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Held by Wi-Fi only: one more automatic run once an unmetered network is up. */
+    fun scheduleDriveOnUnmetered(context: Context) {
+        val req = OneTimeWorkRequestBuilder<DriveBackupKickWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+            .setInitialDelay(1, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(GDRIVE_WIFI_KICK, ExistingWorkPolicy.KEEP, req)
+    }
+
     /** On-device transcription model install (supports + model, SHA-256 verified, safely extracted). */
     fun enqueueModelDownload(context: Context, id: String) {
         val req = OneTimeWorkRequestBuilder<io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelDownloadWorker>()
@@ -221,16 +263,17 @@ object WorkScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(MODEL_DOWNLOAD_PREFIX + id)
     }
 
+    /** Unique works cancelled while a restore writes the DB (§6.4 ①), plus the Drive ones (§4.3). */
+    val RESTORE_CANCEL_WORKS = listOf(
+        TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
+        GDRIVE_BACKUP, GDRIVE_FOLLOWUP,
+    )
+
     /** §6.4 ①: nothing transcribes, summarizes, scans or backs up while a restore writes the DB. */
     fun pauseForRestore(context: Context) {
         WorkManager.getInstance(context).apply {
-            cancelUniqueWork(TranscribeQueue.UNIQUE_NAME)
+            RESTORE_CANCEL_WORKS.forEach { cancelUniqueWork(it) }
             cancelAllWorkByTag("summarize")
-            cancelUniqueWork(SUMMARIZE_PENDING)
-            cancelUniqueWork(SUMMARIZE_RETRY)
-            cancelUniqueWork(SCAN_NOW)
-            cancelUniqueWork(BACKUP)
-            cancelUniqueWork(BACKUP_FOLLOWUP)
         }
     }
 
@@ -284,6 +327,14 @@ class SummarizeKickWorker(context: Context, params: WorkerParameters) : Coroutin
 class BackupKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         WorkScheduler.enqueueBackup(applicationContext)
+        return Result.success()
+    }
+}
+
+/** Tiny kick worker: wakes the Google Drive backup (never backs up itself). */
+class DriveBackupKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        WorkScheduler.enqueueDriveBackup(applicationContext)
         return Result.success()
     }
 }

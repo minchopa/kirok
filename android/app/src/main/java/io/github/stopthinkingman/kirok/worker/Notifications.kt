@@ -137,6 +137,49 @@ object Notifications {
             .build(),
     )
 
+    /** Google Drive: the worker could not get a token without a screen (§3.1). */
+    fun gdriveReconnect(context: Context) = post(
+        context, 30_003,
+        NotificationCompat.Builder(context, CH_ACTION)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Google Drive 연결이 필요합니다")
+            .setContentText("설정 > 백업 및 복원에서 Google Drive를 다시 연결해 주세요")
+            .setAutoCancel(true)
+            .setContentIntent(launchIntent(context, 30_003))
+            .build(),
+    )
+
+    /** Google Drive storage is full (403 storageQuotaExceeded): shown at once, once per episode. */
+    fun gdriveQuotaFull(context: Context) = post(
+        context, 30_004,
+        NotificationCompat.Builder(context, CH_ACTION)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Google Drive 저장 공간이 부족합니다")
+            .setContentText("Drive 용량을 비우거나 원본 오디오 백업을 끄면 기록 백업을 계속합니다")
+            .setAutoCancel(true)
+            .setContentIntent(launchIntent(context, 30_004))
+            .build(),
+    )
+
+    /** Google Drive backup has not succeeded for 7 days. */
+    fun gdriveStale(context: Context, days: Long) = post(
+        context, 30_005,
+        NotificationCompat.Builder(context, CH_ACTION)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Google Drive 백업이 ${days}일째 되지 않았어요")
+            .setContentText("Google Drive 연결과 백업 설정을 확인해 주세요")
+            .setAutoCancel(true)
+            .setContentIntent(launchIntent(context, 30_005))
+            .build(),
+    )
+
+    private fun launchIntent(context: Context, id: Int): android.app.PendingIntent =
+        android.app.PendingIntent.getActivity(
+            context, id,
+            context.packageManager.getLaunchIntentForPackage(context.packageName),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
     /** Removes every notification of a recording (it was deleted). */
     fun cancelFor(context: Context, recordingId: Long) {
         val nm = NotificationManagerCompat.from(context)

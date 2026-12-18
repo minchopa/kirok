@@ -11,6 +11,8 @@ import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.imports.ImportRules
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
+import io.github.stopthinkingman.kirok.network.gdrive.DriveClient
+import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.util.MediaUris
 import io.github.stopthinkingman.kirok.util.NetworkGate
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.UUID
+
+/** Result of writing one archive: recording count and the content fingerprint used by the Drive change check (§4.2-4). */
+data class ArchiveResult(val recordings: Int, val fingerprint: String)
 
 /**
  * Android side of backup and restore (BACKUP_PLAN §5, §6): wires [PcBackup], [BackupArchive] and [RestoreEngine] to
@@ -38,10 +43,15 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
     val restoreAudioDir: File get() = File(restoreRoot, "audio").apply { mkdirs() }
     private val restoreStaging get() = RestoreStaging(restoreRoot)
 
+    /** Foreground-service hook for the audio stage of a Drive backup (set by [DriveBackupWorker]). */
+    @Volatile var onDriveAudioStage: (suspend () -> Unit)? = null
+
     companion object {
         /** Process-wide: one backup or restore at a time. */
         val LOCK = Mutex()
         const val KEEP_FOLDER_FILES = 5
+        /** Drive file ids are opaque URL-safe tokens; anything else never becomes a path (§3.7, R-5). */
+        private val DRIVE_ID = Regex("^[A-Za-z0-9_-]{1,256}$")
         private val random = SecureRandom()
 
         fun newDeviceId(): String = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
@@ -139,7 +149,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
      */
     suspend fun writeArchive(
         out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean, includeVoice: Boolean = true,
-    ): Int = withContext(Dispatchers.IO) {
+    ): ArchiveResult = withContext(Dispatchers.IO) {
         val target = BackupEncryption.sink(out, encrypt, key)
         LOCK.withLock {
             val s = graph.settings.current()
@@ -159,7 +169,10 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 val m = BackupSnapshots.manifest(refs, globals, device(s), System.currentTimeMillis(), ByteArray(4).also(random::nextBytes))
                 BackupArchive.write(target, m, { sha -> stage.file(sha).takeIf(File::isFile)?.inputStream() }, entries)
                 if (encrypt) target.close() else target.flush()
-                m.counts.recordings
+                val fingerprint = DriveBackup.archiveFingerprint(
+                    units.map { it.ref.objectSha }, globals.all(), encrypt, BackupCrypto.keyId(key),
+                )
+                ArchiveResult(m.counts.recordings, fingerprint)
             } finally {
                 stage.dir.deleteRecursively()
             }
@@ -180,7 +193,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         val doc = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", "$name.part")
             ?: throw BackupException.FolderLost()
         val n = try {
-            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key != null, key, includeAudio) }
+            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key != null, key, includeAudio).recordings }
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, doc) }; throw e
         }
@@ -197,10 +210,100 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         n
     }
 
+    // ---- Google Drive backup (GDRIVE_BACKUP_PLAN §4.2)
+
+    fun dirtySeq(): Long = sql.long("SELECT value FROM backup_meta WHERE `key` = ?", listOf(BackupTables.SEQ_KEY)) ?: 0L
+
+    fun driveDirty(s: AppSettings): Boolean = dirtySeq() != s.gdriveLastSeq
+
+    fun audioCandidates(): List<AudioCandidate> = sql.query(
+        "SELECT audioSha256, mediaUri, sizeBytes, mimeType FROM recordings WHERE deletedAtMs IS NULL AND audioSha256 IS NOT NULL AND mediaUri NOT LIKE 'kirok-restored:%'",
+    ).mapNotNull { r ->
+        val sha = r["audioSha256"] as? String ?: return@mapNotNull null
+        val uri = r["mediaUri"] as? String ?: return@mapNotNull null
+        if (!BackupFormat.isHash(sha) || RestoredAudio.isPlaceholder(uri)) return@mapNotNull null
+        AudioCandidate(sha, uri, (r["sizeBytes"] as? Number)?.toLong() ?: 0L, r["mimeType"] as? String ?: "audio/mp4")
+    }
+
+    private inner class SettingsDriveUpdates : DriveUpdates {
+        override suspend fun onTry(nowMs: Long) { graph.settings.markGdriveTry(nowMs) }
+        override suspend fun onFolderId(id: String) { graph.settings.setGdriveFolderId(id) }
+        override suspend fun onSeqOnly(seq: Long) { graph.settings.markGdriveSeqOnly(seq) }
+        override suspend fun onUploaded(seq: Long, fingerprint: String, nowMs: Long) { graph.settings.markGdriveOk(seq, fingerprint, nowMs) }
+        override suspend fun onNeedsReconnect(value: Boolean) { graph.settings.setGdriveNeedsReconnect(value) }
+    }
+
+    /**
+     * One Drive backup run (§4.2). The shared [LOCK] is held only inside [writeArchive]; uploads stay outside it so a
+     * PC backup or restore is never blocked for long.
+     */
+    suspend fun backupDrive(manual: Boolean, confirmed: Boolean = false, deadlineMs: Long = Long.MAX_VALUE): DriveBackup.Outcome =
+        withContext(Dispatchers.IO) {
+            val s0 = graph.settings.current()
+            if (s0.restoreInProgress) return@withContext DriveBackup.Outcome.Restoring
+            if (!s0.gdriveConnected) return@withContext DriveBackup.Outcome.Inactive
+            if (!manual && !s0.gdriveBackupActive) return@withContext DriveBackup.Outcome.Inactive
+            val dev = device(s0)
+            val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth)
+            val engine = DriveBackup(
+                store = store,
+                archive = { file, key ->
+                    file.outputStream().use { out ->
+                        writeArchive(out, key != null, key, includeAudio = false, includeVoice = graph.settings.current().gdriveVoice)
+                    }
+                },
+                audio = audioPort,
+                seq = { dirtySeq() },
+                stateFile = File(files, "gdrive/state.json"),
+                workDir = File(files, "gdrive"),
+                config = {
+                    val s = graph.settings.current()
+                    DriveConfig(
+                        device = dev,
+                        restoreInProgress = s.restoreInProgress,
+                        backupKeyStored = s.backupKeyStored,
+                        backupKey = s.backupKey,
+                        plainOk = s.gdrivePlainOk,
+                        includeVoice = s.gdriveVoice,
+                        includeAudio = s.gdriveAudio,
+                        lastSeq = s.gdriveLastSeq,
+                        lastFp = s.gdriveLastFp,
+                        lastOkMs = s.gdriveLastOkMs,
+                        folderId = s.gdriveFolderId,
+                        wifiOnly = s.wifiOnly,
+                        cellularLimitBytes = s.cellularLimitBytes,
+                    )
+                },
+                updates = SettingsDriveUpdates(),
+                clock = System::currentTimeMillis,
+                metered = { NetworkGate.isMetered(context) },
+                freeSpace = { File(files, "gdrive").let { d -> if (d.exists()) d.usableSpace else files.usableSpace } },
+                audioRows = { audioCandidates() },
+                onAudioStage = { onDriveAudioStage?.invoke() },
+            )
+            engine.run(DriveBackup.Options(manual, confirmed, deadlineMs))
+        }
+
+    fun gdriveStateExists(): Boolean = File(files, "gdrive/state.json").isFile
+
+    fun gdriveHasPendingWork(): Boolean {
+        val st = DriveBackupState.load(File(files, "gdrive/state.json"))
+        return st.pending != null || st.audioPending != null
+    }
+
     // ---- restore (§6.4)
 
     /** A verified snapshot whose objects sit in an app-named `filesDir/restore/incoming-<uuid>/objects`. */
-    data class Staged(val manifest: SnapshotManifest, val dir: File, val fromPc: String?, val audioInArchive: Set<String>) {
+    data class Staged(
+        val manifest: SnapshotManifest, val dir: File, val fromPc: String?, val audioInArchive: Set<String>,
+        val fromDrive: Boolean = false,
+        /** Downloaded Drive archive (deleted when the restore ends or the sheet closes). */
+        val tempFile: File? = null,
+        /** Key derived from the file header when a password opened the archive (§4.5-4). */
+        val passwordKey: BackupCrypto.Keyed? = null,
+        /** True when Drive has at least one `kirokKind='audio'` file for the preview checkbox (§4.5-3). */
+        val driveAudio: Boolean = false,
+    ) {
         val objects get() = File(dir, "objects")
         fun source() = ObjectSource { sha -> File(objects, sha).takeIf(File::isFile)?.inputStream() }
     }
@@ -228,16 +331,69 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
 
     /** Opens a `.kirokbackup[.enc]` and extracts it into staging while verifying every entry (§5.3). */
     suspend fun stageFromFile(uri: Uri, password: CharArray?, wantAudio: Boolean): Staged = withContext(Dispatchers.IO) {
-        val open = {
-            val raw = context.contentResolver.openInputStream(uri) ?: throw BackupException.NotABackup()
-            try { BackupArchive.openPlain(raw) { password } } catch (e: Exception) { raw.close(); throw e }
-        }
-        val x = restoreStaging.stageArchive(open, wantAudio, restoreAudioDir)
-        Staged(x.manifest, x.dir, null, x.audio)
+        val open = { context.contentResolver.openInputStream(uri) ?: throw BackupException.NotABackup() }
+        stageFromOpen(open, password, wantAudio)
+    }
+
+    /**
+     * Open-lambda overload (§4.5): Drive restore opens `filesDir/restore/gdrive-<id>.kirokbackup` directly (tested on
+     * the JVM without a ContentResolver). [fromDrive] marks the Drive preview branch; [tempFile] is cleaned up when
+     * the restore ends or the sheet closes.
+     */
+    suspend fun stageFromFile(
+        open: () -> InputStream, password: CharArray?, wantAudio: Boolean,
+        fromDrive: Boolean = false, tempFile: File? = null, driveAudio: Boolean = false,
+    ): Staged = withContext(Dispatchers.IO) {
+        stageFromOpen(open, password, wantAudio, fromDrive, tempFile, driveAudio)
+    }
+
+    private fun stageFromOpen(
+        open: () -> InputStream, password: CharArray?, wantAudio: Boolean,
+        fromDrive: Boolean = false, tempFile: File? = null, driveAudio: Boolean = false,
+    ): Staged {
+        val keyed = password?.let { pw -> runCatching { open().use { BackupCrypto.keyedFromHeader(it, pw) } }.getOrNull() }
+        val x = restoreStaging.stageFile(open, password, wantAudio, restoreAudioDir)
+        return Staged(x.manifest, x.dir, null, x.audio, fromDrive, tempFile, keyed, driveAudio)
     }
 
     fun isEncrypted(uri: Uri): Boolean =
         runCatching { context.contentResolver.openInputStream(uri)!!.use { BackupArchive.isEncrypted(it) } }.getOrDefault(false)
+
+    fun isEncrypted(open: () -> InputStream): Boolean =
+        runCatching { open().use { BackupArchive.isEncrypted(it) } }.getOrDefault(false)
+
+    /** §4.5-2: downloads one Drive archive (Range resume via `.part`), renames it to `.kirokbackup`, returns the file. */
+    suspend fun downloadDriveArchive(archive: DriveFile): File = withContext(Dispatchers.IO) {
+        val s = graph.settings.current()
+        if (s.wifiOnly && NetworkGate.isMetered(context)) throw BackupException.WifiOnly()
+        val id = archive.id.takeIf { DRIVE_ID.matches(it) } ?: throw BackupException.Corrupt("file_id")
+        val dir = File(restoreRoot, "gdrive").apply { mkdirs() }
+        val part = File(dir, "gdrive-$id.part")
+        val dest = File(dir, "gdrive-$id.${BackupArchive.EXTENSION}")
+        val have = if (part.isFile) part.length() else 0L
+        DriveClient(graph.http, graph.driveAuth).download(id, part, have)
+        if (dest.exists()) dest.delete()
+        if (!part.renameTo(dest)) {
+            part.copyTo(dest, overwrite = true)
+            part.delete()
+        }
+        dest
+    }
+
+    /** §4.5-3: whether Drive holds any original audio file (shows the preview checkbox). */
+    suspend fun driveAudioAvailable(): Boolean = withContext(Dispatchers.IO) {
+        runCatching { DriveRestore.audioFiles(DriveClient(graph.http, graph.driveAuth)).isNotEmpty() }.getOrDefault(false)
+    }
+
+    /** §4.5-5: list `kirokKind='audio'` files once per worker pass. */
+    suspend fun driveAudioFiles(): List<DriveFile> = withContext(Dispatchers.IO) {
+        DriveRestore.audioFiles(DriveClient(graph.http, graph.driveAuth))
+    }
+
+    /** §4.5-5: downloads, decrypts and SHA-checks one audio file into `restore/audio/<sha>`. */
+    suspend fun restoreDriveAudio(file: DriveFile, sha: String, key: BackupCrypto.Keyed?): Boolean = withContext(Dispatchers.IO) {
+        DriveRestore.restoreAudio(DriveClient(graph.http, graph.driveAuth), file, sha, key, restoreAudioDir)
+    }
 
     fun preview(st: Staged): RestoreEngine.Preview = RestoreEngine(sql, st.source(), attachments).preview(st.manifest)
 
@@ -261,9 +417,14 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 val photos = engine.finishPhotos()
                 r.settings?.let { graph.settings.applyRestored(it, r.remap::autoRule) }
                 if (continueSet && st.fromPc != null) graph.settings.adoptBackupDeviceId(st.fromPc)
+                if (st.fromDrive) {
+                    val inherited = DriveRestoreRules.inheritKey(graph.settings.current().backupKeyStored, st.passwordKey)
+                    inherited?.let { graph.settings.setBackupKey(it.encode()) }
+                }
                 // The next PC backup re-serializes everything (ids may have moved).
                 stateFile.delete()
                 st.dir.deleteRecursively()
+                st.tempFile?.delete()
                 Applied(r, photos)
             } finally {
                 graph.settings.setRestoreInProgress(false)

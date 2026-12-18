@@ -13,7 +13,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 5` / `versionName 0.3.0`
+- 현재 버전: `versionCode 11` / `versionName 0.6.0`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -26,14 +26,17 @@ app/src/main/java/io/github/stopthinkingman/kirok/
   data/budget    월간 예산 가드, 셀룰러 한도, Wi-Fi 전용
   data/backup    v0.4.0 백업·복원: 내용 주소 형식(유닛·전역·사진 객체), backup_dirty 변경 표시(트리거, Room 스키마 밖),
                  복원 엔진(정규화 → 병합 → ID 재배치, 단일 트랜잭션 + FTS rebuild + 중단 복구),
-                 .kirokbackup ZIP·.enc(PBKDF2 600k + AES-256-GCM 64KB 청크), 자리표시자 kirok-restored://
+                 .kirokbackup ZIP·.enc(PBKDF2 600k + AES-256-GCM 64KB 청크), 자리표시자 kirok-restored://,
+                 v0.6.0 DriveBackup(순수 로직: dirty_seq+내용 지문, resumable 상태, 오디오 (sha,keyId)), DriveRestore
+  data/gdrive    v0.6.0 DriveAuth 인터페이스 + PlayDriveAuth(Play 서비스 AuthorizationClient, 앱에 클라이언트 ID 없음)
+  network/gdrive DriveClient(OkHttp REST v3, resumable 8MiB 조각, Range 내려받기, 재시도·401·쿼터 처리)
   network/stt    엔진 선택, 오디오 변환, MAI·PC 브리지 전사 및 Gemini 어댑터, ondevice/(카탈로그·다운로더·스트리밍 디코더·VAD·sherpa 엔진·화자 분리·체크포인트)
   network/gemini Files API 업로드 → 전사 폴링 → 원격 파일 삭제
   network/bridge kirok-bridge HTTP 클라이언트, 페어링 QR {"v":1,"type":"kirok-bridge",...},
                  BackupClient(/v1/backups/*: check → PUT(Expect: 100-continue) → commit, Range 이어받기)
   recorder/      앱 안 녹음 (Recordings/Kirok/ 에 저장)
-  worker/        감지·전사·요약 WorkManager 작업, BackupWorker(kirok_backup, KEEP + 2분),
-                 RestoreAudioWorker(기기 SHA 일치 먼저 → PC에서 Range 이어받기)
+  worker/        감지·전사·요약 WorkManager 작업, BackupWorker(kirok_backup, KEEP + 2분), DriveBackupWorker(kirok_gdrive_backup, KEEP + 10분),
+                 RestoreAudioWorker(기기 SHA 일치 먼저 → Drive/PC에서 Range 이어받기)
   ui/            onboarding(동의 → 권한(건너뛰기 가능) → 엔진 선택 → 키 또는 PC 연결),
                  → 이전 기록 가져오기(복원), home(+시작 체크리스트 카드), detail, settings(+도움말),
                  backup(설정 > 백업 및 복원, 복원 미리보기) …
@@ -58,6 +61,10 @@ export ANDROID_HOME=/path/to/android-sdk     # 또는 local.properties 의 sdk.d
 ```
 
 AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.properties`의 `android.suppressUnsupportedCompileSdk=36`로 경고를 끈다.
+
+### Google Drive 백업을 직접 빌드할 때
+
+앱에는 OAuth 클라이언트 ID·시크릿이 없다. 본인 Google Cloud 프로젝트에서 Google Drive API를 켜고, 사용할 서명(디버그 `io.github.stopthinkingman.kirok.debug`, 릴리스 `io.github.stopthinkingman.kirok`)의 패키지 이름 + SHA-1로 Android OAuth 클라이언트를 등록해야 Google Drive 백업이 동작한다. 같은 프로젝트에 여러 서명 클라이언트를 두면 서로의 백업을 본다. `google-services.json`·`client_secret*.json`은 만들지 않는다. 절차는 저장소 루트 `GDRIVE_BACKUP_PLAN.md` §10.
 
 ## 사이드로드 설치 (테스트)
 
@@ -121,3 +128,18 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 - V-6: 복원 도중 앱 강제 종료 → 다시 열었을 때 상태("복원이 중단되었습니다" 또는 사진 이동 이어서 완료).
 - V-7: Android 15의 `dataSync` 포그라운드 시간 제한에서 큰 오디오 백업이 끊고 이어가는지.
 - V-8: `tailscale serve` 경유로 500MB 오디오 `PUT`(Expect: 100-continue 응답 포함)과 Range 다운로드가 끝까지 되는지.
+
+### Google Drive 백업·복원 (v0.6.0, GDRIVE_BACKUP_PLAN §8·§10·§12)
+
+2026-12-18 실기기 확인(Alldocube iPlay60 mini Pro, Android 14, Console 프로덕션): M0 G-1①~④·G-2ⓐⓑ·G-3 통과. M6-1~M6-5, M6-6(github 릴리스 서명 빌드 연결) 통과. 남은 것: Play App Signing SHA-1 등록 뒤 play 빌드 연결 확인, M6-7(레드팀·공개 미러 푸시·릴리스). 표의 항목은 확인 절차 기록으로 남긴다.
+
+- G-1: ① 화면에서 연결 → `about` 호출 성공(Android 클라이언트만 등록한 상태; 실패하면 같은 프로젝트에 Web 클라이언트 추가 후 재확인) ② 앱 강제 종료 후 WorkManager에서 화면 없이 토큰 획득 + 작은 파일 업로드 ③ 70분 이상 지난 뒤(토큰 만료 후) 같은 실행 성공 ④ Google 계정 설정에서 액세스를 해제한 뒤 실행 → `hasResolution() == true`, 업로드 없음.
+- G-2: 디버그 빌드가 만든 파일이 ⓐ 앱 데이터 삭제 후 재연결 ⓑ 릴리스 서명 빌드(다른 클라이언트, 같은 프로젝트)에서 `files.list`로 보이는지.
+- G-3: `appProperties` 키+값 바이트 한도와 `q` 검색 동작.
+- M6-1: 암호 설정 → 자동 백업 → Drive 웹에서 `Kirok 백업` 폴더·파일 확인.
+- M6-2: 그 파일을 Drive 앱으로 내려받아 "파일에서 복원"으로 열림(앱 없이 꺼낼 수 있음 확인).
+- M6-3: 500MB급 오디오 업로드 도중 앱 강제 종료·Wi‑Fi 끊기 → 이어 올리기, 재업로드 없음.
+- M6-4: 앱 데이터 삭제(또는 다른 기기) → 연결 → "Google Drive에서 복원" → 암호 → 미리보기 → 복원 → 오디오 연결. 복원 뒤 자동 전사·요약·과금 0건.
+- M6-5: 과금 네트워크 + Wi‑Fi 전용에서 보류, Wi‑Fi 복귀 시 자동 재개.
+- M6-6: github 릴리스 서명 빌드에서 연결 성공(SHA-1 등록 확인). play 빌드는 Play App Signing SHA-1 등록 뒤.
+- M6-7: 레드팀 검수(§12) 통과 뒤에만 공개 미러 푸시·릴리스(사용자 승인).

@@ -50,6 +50,12 @@ class AppGraph(context: Context) {
     val folderScanner: FolderScanner by lazy { FolderScanner(appContext) }
     /** v0.4.0 backup and restore (BACKUP_PLAN §5, §6). */
     val backup: io.github.stopthinkingman.kirok.data.backup.BackupRunner by lazy { io.github.stopthinkingman.kirok.data.backup.BackupRunner(appContext, this) }
+    /** v0.6.0 Google Drive authorization (GDRIVE_BACKUP_PLAN §3.1: Play services AuthorizationClient). */
+    val driveAuth: io.github.stopthinkingman.kirok.data.gdrive.DriveAuth by lazy {
+        io.github.stopthinkingman.kirok.data.gdrive.PlayDriveAuth(appContext) {
+            settings.current().gdriveAccount.takeIf { it.isNotBlank() }
+        }
+    }
     val deletes: DeleteCoordinator by lazy {
         DeleteCoordinator(appContext, recordings, (appContext as KirokApp).appScope)
     }

@@ -44,6 +44,30 @@ class BackupScheduleTest {
         // the running backup re-arms itself under another name (a KEEP on its own name would be dropped)
         assertTrue(WorkScheduler.BACKUP_FOLLOWUP != WorkScheduler.BACKUP)
     }
+
+    /** M3: Google Drive debounce (KEEP + 10 min), manual REPLACE, minimum auto interval, restore cancellation. */
+    @Test
+    fun driveDebounceIntervalAndRestoreCancel() {
+        val auto = WorkScheduler.gdriveBackupSpec(manual = false)
+        assertEquals(WorkScheduler.GDRIVE_BACKUP, auto.name)
+        assertEquals(ExistingWorkPolicy.KEEP, auto.policy)
+        assertEquals(10 * 60 * 1000L, auto.delayMs)
+        val manual = WorkScheduler.gdriveBackupSpec(manual = true)
+        assertEquals(WorkScheduler.GDRIVE_BACKUP, manual.name)
+        assertEquals(ExistingWorkPolicy.REPLACE, manual.policy)
+        assertEquals(0L, manual.delayMs)
+        assertTrue(WorkScheduler.GDRIVE_FOLLOWUP != WorkScheduler.GDRIVE_BACKUP)
+
+        val now = 1_000_000_000_000L
+        assertTrue("manual is never rate limited", io.github.stopthinkingman.kirok.worker.DriveBackupPolicy.autoAllowed(true, now - 60_000, now, true))
+        assertTrue("never succeeded runs at once", io.github.stopthinkingman.kirok.worker.DriveBackupPolicy.autoAllowed(false, 0L, now, true))
+        assertFalse("within an hour with dirty text is held", io.github.stopthinkingman.kirok.worker.DriveBackupPolicy.autoAllowed(false, now - 30 * 60_000, now, true))
+        assertTrue("only audio left bypasses the interval", io.github.stopthinkingman.kirok.worker.DriveBackupPolicy.autoAllowed(false, now - 30 * 60_000, now, false))
+        assertTrue("after an hour runs", io.github.stopthinkingman.kirok.worker.DriveBackupPolicy.autoAllowed(false, now - 60 * 60_000, now, true))
+
+        assertTrue(WorkScheduler.GDRIVE_BACKUP in WorkScheduler.RESTORE_CANCEL_WORKS)
+        assertTrue(WorkScheduler.GDRIVE_FOLLOWUP in WorkScheduler.RESTORE_CANCEL_WORKS)
+    }
 }
 
 /** U-5 / B4 / B5: a restored row is connected only to a file whose bytes are that audio; it never becomes runnable. */

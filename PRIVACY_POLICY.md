@@ -1,6 +1,6 @@
 # Kirok 개인정보처리방침
 
-시행일: 2026-12-16 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`) 및 PC용 `kirok-bridge`
+시행일: 2026-12-18 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`) 및 PC용 `kirok-bridge`
 
 Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인드맵)하는 오픈소스 앱입니다. **Kirok에는 개발자가 운영하는 서버가 없습니다.** 전사는 Google Gemini 같은 클라우드 엔진을 고르거나, 모델을 내려받아 **이 폰 안에서만(온디바이스)** 처리할 수 있습니다. 개발자는 사용자의 녹음, 전사문, 요약, 연락처, 위치, 기기 식별자 등 어떠한 개인정보도 수집·보관·열람하지 않으며, 제3자에게 판매하거나 광고 목적으로 공유하지 않습니다.
 
@@ -16,6 +16,7 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 | 화자 음성 지문(임베딩)·화자 프로필, 기능용 ONNX 모델 | **이 휴대폰에만** 저장 (모델은 사용자가 기능을 켤 때 공개 GitHub 릴리스에서 1회 내려받아 SHA-256 검증) | 화자 자동 식별 | — |
 | 백업: 전사·요약·메모·태그·하이라이트·AI 질문·화자 이름·설정, 선택 시 원본 오디오·첨부 사진 (통화 녹음 기록 포함) | **본인 PC의 `kirok-bridge` 백업 폴더** 또는 **사용자가 고른 파일·폴더(클라우드 앱 포함)** | 기기 변경·분실 대비, 새 기기로 옮기기 | 사용자 본인. **기본 꺼짐**, 사용자가 켜거나 직접 만들 때만 |
 | 백업(선택): 화자 음성 프로필과 음성 샘플(임베딩) | 위와 같은 백업 위치. 수동 `.kirokbackup`은 내보내기 화면의 "음성 지문 포함" 체크박스가 기본 켜짐, PC 자동 백업은 설정의 "PC 백업에 음성 지문 포함"을 켠 경우에만 포함 | 화자 이름·별칭 복원 | 사용자 본인. 원하지 않으면 체크를 끄거나 PC 설정을 끄면 됩니다 |
+| Google Drive 백업(선택, 기본 꺼짐): 전사·요약·메모 등 백업 데이터, 선택 시 원본 오디오·사진·음성 지문 | **사용자 본인의 Google Drive**(`Kirok 백업` 폴더) | 기기 변경·분실 대비, 새 기기로 옮기기 | **사용자 본인 Google 계정**. 기본 꺼짐, 사용자가 직접 연결·켤 때만. 개발자 서버 없음 |
 
 - 오디오는 HTTPS로 Google에 전송되며, 전사가 끝나면 앱이 업로드한 원격 파일의 삭제를 즉시 요청합니다. Google이 데이터를 처리하는 방식은 [Gemini API 추가 약관](https://ai.google.dev/gemini-api/terms)과 [Google 개인정보처리방침](https://policies.google.com/privacy)을 따릅니다. **Gemini 무료 등급은 입력 데이터가 Google 제품 개선에 사용될 수 있으므로 유료 등급 키 사용을 권장합니다.**
 - PC 브리지를 연결하지 않으면 전사 텍스트와 위 부속 정보는 휴대폰 밖으로 나가지 않습니다. 브리지는 완료된 요약을 영구 저장하지 않고 메모리에만 잠시(최대 24시간, 최대 500건, 중복 요청 방지용) 보관합니다. 단, 요약 실행 중 `codex` CLI는 출력 전달을 위해 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` 메모리 기반 tmpfs, 없으면 OS 임시 경로)에 임시 파일을 생성하고 실행 종료 직후 삭제하며, `agy` CLI는 로컬 세션 생성 후 즉시 정리를 호출합니다(프로세스 강제 종료 등 비정상 종료 시 임시 파일·세션이 일시적으로 남을 수 있습니다). 브리지가 호출하는 AI CLI(예: Claude, Codex, Antigravity)의 데이터 처리는 각 서비스의 약관을 따릅니다.
@@ -24,6 +25,7 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 - **화자 음성 지문(선택 기능, 기본 꺼짐)**: 화자 음성에서 추출한 임베딩(생체 정보 성격의 수치 벡터)과 이름·프로필은 **이 휴대폰 안에만** 저장되며, 전사·요약·AI 질문·백업을 위해 개발자나 Google·PC 브리지로 전송되지 않습니다. 녹음 구간 처리는 메모리에서만 하고 파일로 남기지 않습니다. 모델 파일은 기능을 켤 때 공개 GitHub 릴리스(`k2-fsa/sherpa-onnx`)에서 SHA-256을 고정해 내려받습니다(요청에 개인정보 없음). 설정에서 기능을 끄거나 **설정 > 화자 > 음성 프로필 관리**에서 프로필/전체 삭제하면 샘플과 연결이 즉시 지워지며, 앱을 삭제해도 함께 지워집니다. 10초 낭독 녹음 등록도 메모리에서만 처리하고 저장하지 않습니다.
 - **PC 백업을 켜면** 브리지는 위 백업 데이터를 PC의 백업 폴더에 **영구 저장**합니다(위의 "요약을 영구 저장하지 않음"과 별개). 백업은 앱 상태 전체를 보관하므로 **통화 녹음의 전사·요약도 포함되며**, 요약 내보내기(싱크)처럼 통화를 가려내지 않습니다. 백업은 PC 디스크에만 저장되고 브리지가 다른 곳으로 보내지 않습니다.
 - **파일·폴더 백업**은 사용자가 고른 위치(예: 클라우드 저장소 앱)에 `.kirokbackup` 파일로 저장되며, 그 위치의 데이터 처리는 해당 서비스의 약관을 따릅니다. 암호를 설정하면 AES-256-GCM으로 암호화되고(암호를 잊으면 복구할 수 없습니다), **암호를 설정하지 않으면 평문**입니다. 클라우드 앱이 파일을 올릴 때 모바일 데이터를 쓸 수 있습니다.
+- **Google Drive 백업(선택, 기본 꺼짐)**: 사용자가 Google 계정을 연결하고 켠 경우에만 위 백업 데이터(선택 시 원본 오디오·첨부 사진·음성 지문 포함)를 **사용자 본인의 Google Drive**의 `Kirok 백업` 폴더에 저장합니다. 앱이 요청하는 Google 권한은 **이 앱이 만든 파일만** 접근하는 `drive.file`이며 다른 Drive 파일은 읽지 못합니다. 개발자 서버는 없고 데이터는 사용자의 Google 계정으로만 전송됩니다. 액세스 토큰은 앱이 저장하지 않고 기기의 Google Play 서비스가 관리하며 개발자에게 가지 않습니다. 암호를 설정하면 AES-256-GCM으로 암호화되고(암호를 잊으면 복구할 수 없습니다), **암호를 설정하지 않으면 평문**으로 저장됩니다(건너뛰려면 확인 1회). 삭제는 앱의 **설정 > 백업 및 복원 > Drive 백업 삭제**(이 기기/전체), Google Drive에서 `Kirok 백업` 폴더 삭제, 또는 Google 계정의 서드파티 앱 액세스 해제로 할 수 있습니다. Kirok은 Google API Services User Data Policy(제한적 사용 요구 포함)를 준수합니다.
 - 휴대폰과 PC 사이 연결은 HTTPS만 허용합니다(예: Tailscale의 개인 네트워크). 평문 HTTP는 차단됩니다.
 - 앱 업데이트 없이 새 전사 모델 정보를 반영하기 위해, 동의 완료 후 하루 최대 1회 또는 사용자가 직접 새로고침할 때 GitHub 공개 저장소(`Stopthinkingman/kirok`)의 정적 `models.json` 파일을 조회합니다. 이 요청에는 어떤 개인정보나 기기 식별자도 포함되지 않습니다.
 
@@ -32,6 +34,10 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 - **QR 코드 스캐너**(Google Code Scanner): PC 브리지 페어링 QR을 읽을 때만 사용합니다. 앱은 카메라 권한을 요청하지 않습니다.
 - **글자 인식**(ML Kit Text Recognition): 녹음에 첨부한 사진의 글자를 기기 안에서 읽습니다.
 - 이 구성요소들은 Google Play 서비스가 제공하며, Google이 서비스 운영을 위해 수집할 수 있는 정보는 Google의 정책을 따릅니다. 개발자는 그 정보에 접근하지 않습니다.
+
+### Google 계정 권한 부여 (Google Drive 백업을 켠 경우만)
+
+- Google Drive 백업을 연결하면 Google 계정 권한 부여 화면에서 **이 앱이 만든 파일만** 접근할 수 있는 권한(`drive.file`)을 요청합니다. 위의 기기 안에서만 동작하는 Play 서비스 구성요소(QR 스캐너·글자 인식)와 달리, 이 권한은 사용자가 연결을 누를 때만 Google 계정으로 부여하며, 토큰은 기기의 Google Play 서비스가 관리하고 개발자 서버로 전송되지 않습니다. 연결 해제 시 앱이 받은 권한을 철회합니다(Google Drive의 백업 파일은 남습니다).
 
 ## 3. 권한과 사용 목적
 
@@ -50,7 +56,7 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 - API 키와 PC 브리지 토큰은 Android Keystore로 암호화해 기기에만 저장합니다.
 - 기기 백업·기기 간 이전(Android 자동 백업)에서 앱 데이터는 제외됩니다. Kirok의 자체 백업 기능(**설정 > 백업 및 복원**)은 이와 별개이며 사용자가 켜거나 직접 만든 경우에만 동작합니다.
 - **API 키와 PC 브리지 주소·토큰은 어떤 백업에도 포함되지 않습니다.** 새 기기에서는 다시 입력·페어링합니다.
-- 백업과 삭제: 앱에서 지운 녹음은 다음 PC 백업부터 삭제로 기록되어 빠지고, 이전 시점의 백업에는 보존 기간(기본 최신 10개 + 최근 14일의 하루 1개) 동안 남습니다. 즉시 지우려면 **설정 > 백업 및 복원 > PC 백업 삭제**를 사용하세요. 파일·클라우드에 만든 백업은 사용자가 직접 지워야 합니다. 기기를 바꾸며 이어받지 않은 이전 기기의 PC 백업은 사용자가 지울 때까지 PC에 남습니다.
+- 백업과 삭제: 앱에서 지운 녹음은 다음 PC 백업부터 삭제로 기록되어 빠지고, 이전 시점의 백업에는 보존 기간(기본 최신 10개 + 최근 14일의 하루 1개) 동안 남습니다. 즉시 지우려면 **설정 > 백업 및 복원 > PC 백업 삭제**를 사용하세요. 파일·클라우드에 만든 백업은 사용자가 직접 지워야 합니다. Google Drive 백업은 **설정 > 백업 및 복원 > Drive 백업 삭제**(이 기기의 백업/전체), Google Drive에서 `Kirok 백업` 폴더 삭제, 또는 Google 계정의 서드파티 앱 액세스 해제로 지울 수 있습니다. 기기를 바꾸며 이어받지 않은 이전 기기의 PC 백업은 사용자가 지울 때까지 PC에 남습니다.
 - 앱에서 녹음을 삭제하면 전사문·요약·사본이 함께 삭제됩니다(기기 원본 녹음 파일은 그대로 둡니다). 앱을 삭제하면 모든 앱 데이터가 지워집니다.
 - 데이터 전송 동의는 **설정 > 개인정보 > 데이터 전송 동의 철회**에서 언제든 철회할 수 있으며, 철회하면 자동 감지와 전송이 중단됩니다.
 
@@ -83,6 +89,7 @@ Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronic
 - Otherwise recordings, transcripts and summaries stay **on the device**. Keys are encrypted with the Android Keystore; app data is excluded from Android's automatic device backup (Kirok's own backup is separate and user-initiated).
 - **On-device transcription (free):** audio decoding, VAD, transcription and speaker diarization (beta, optional) run in memory on the phone; model weights are hosted upstream (not bundled) and verified by pinned SHA-256. Checkpoints/results stay in app-private storage and are cleaned up. Third-party model licenses and attributions are listed in `THIRD_PARTY_NOTICES.md`.
 - On-device Google Play services components (Code Scanner for pairing QR, ML Kit text recognition) are used; the app requests no camera, contacts or location permission.
+- **Google Drive backup (optional, off by default):** only if the user connects a Google account and turns it on, the backup data above (optionally original audio, photos and voice profiles/samples) is uploaded to the **user's own Google Drive** in the `Kirok 백업` folder. The app requests `drive.file` (only files created by this app) and cannot read other Drive files. There is no developer server; tokens are managed by Google Play services on the device and never reach the developer. AES-256-GCM when a password is set (unrecoverable if forgotten); plaintext if the user skips the password after confirmation. Delete via Settings > Backup & Restore > Drive backup delete, the Drive folder, or Google Account third-party access removal. Kirok complies with the Google API Services User Data Policy, including the Limited Use requirements.
 - Permissions can be refused; the app stays usable (in-app recording and share import keep working).
 - Kirok is **not affiliated with, endorsed or sponsored by Google or Samsung**.
 - Contact: GitHub Issues at <https://github.com/Stopthinkingman/kirok/issues>.

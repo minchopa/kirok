@@ -116,6 +116,8 @@ class KirokApp : Application() {
                         if (s.consentGiven && s.wifiOnly) WorkScheduler.onNetworkPolicyChanged(this@KirokApp)
                         // §6.1: a backup held by Wi-Fi only (or with audio waiting) runs now.
                         if (s.pcBackupActive && (graph.backup.dirtyCount() > 0 || s.backupAudio)) WorkScheduler.enqueueBackup(this@KirokApp)
+                        // §4.3: Google Drive backup held for Wi-Fi / with audio waiting runs now.
+                        if (s.gdriveBackupActive && (graph.backup.driveDirty(s) || s.gdriveAudio)) WorkScheduler.enqueueDriveBackup(this@KirokApp)
                         // On-device model downloads waiting for Wi-Fi continue now.
                         runCatching { graph.sttModels.rekickWaiting() }
                     }

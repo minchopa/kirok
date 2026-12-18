@@ -115,6 +115,20 @@ class SettingsRepository internal constructor(
         val VOICE_ID = booleanPreferencesKey("voice_id_enabled")
         val VOICE_MODEL = stringPreferencesKey("voice_model_id")
         val VOICE_BACKUP_PC = booleanPreferencesKey("voice_backup_pc")
+        // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.1)
+        val GDRIVE_ENABLED = booleanPreferencesKey("gdrive_enabled")
+        val GDRIVE_AUDIO = booleanPreferencesKey("gdrive_audio")
+        val GDRIVE_VOICE = booleanPreferencesKey("gdrive_voice")
+        val GDRIVE_PLAIN_OK = booleanPreferencesKey("gdrive_plain_ok")
+        val GDRIVE_FOLDER_ID = stringPreferencesKey("gdrive_folder_id")
+        val GDRIVE_LAST_SEQ = longPreferencesKey("gdrive_last_seq")
+        val GDRIVE_LAST_OK = longPreferencesKey("gdrive_last_ok_ms")
+        val GDRIVE_LAST_TRY = longPreferencesKey("gdrive_last_try_ms")
+        val GDRIVE_FAIL_NOTIFIED = longPreferencesKey("gdrive_fail_notified_ms")
+        val GDRIVE_NEEDS_RECONNECT = booleanPreferencesKey("gdrive_needs_reconnect")
+        val GDRIVE_INTRO = booleanPreferencesKey("gdrive_intro_shown")
+        val GDRIVE_LAST_FP = stringPreferencesKey("gdrive_last_fp")
+        val GDRIVE_ACCOUNT = stringPreferencesKey("enc_gdrive_account")
     }
 
     /** Set by the app graph: a restorable setting changed → global backup mark (recordingId 0, §2.5). */
@@ -209,6 +223,19 @@ class SettingsRepository internal constructor(
             voiceIdEnabled = this[K.VOICE_ID] ?: false,
             voiceModelId = this[K.VOICE_MODEL] ?: d.voiceModelId,
             voiceBackupPc = this[K.VOICE_BACKUP_PC] ?: false,
+            gdriveEnabled = this[K.GDRIVE_ENABLED] ?: false,
+            gdriveAudio = this[K.GDRIVE_AUDIO] ?: false,
+            gdriveVoice = this[K.GDRIVE_VOICE] ?: false,
+            gdrivePlainOk = this[K.GDRIVE_PLAIN_OK] ?: false,
+            gdriveFolderId = this[K.GDRIVE_FOLDER_ID]?.takeIf { it.isNotBlank() },
+            gdriveLastSeq = this[K.GDRIVE_LAST_SEQ] ?: -1L,
+            gdriveLastOkMs = this[K.GDRIVE_LAST_OK] ?: 0L,
+            gdriveLastTryMs = this[K.GDRIVE_LAST_TRY] ?: 0L,
+            gdriveFailNotifiedMs = this[K.GDRIVE_FAIL_NOTIFIED] ?: 0L,
+            gdriveNeedsReconnect = this[K.GDRIVE_NEEDS_RECONNECT] ?: false,
+            gdriveIntroShown = this[K.GDRIVE_INTRO] ?: false,
+            gdriveLastFp = this[K.GDRIVE_LAST_FP].orEmpty(),
+            gdriveAccount = secret(K.GDRIVE_ACCOUNT),
         )
     }
 
@@ -394,6 +421,32 @@ class SettingsRepository internal constructor(
     suspend fun setVoiceIdEnabled(v: Boolean) = store.edit { it[K.VOICE_ID] = v }
     suspend fun setVoiceModelId(id: String) = store.edit { it[K.VOICE_MODEL] = id }
     suspend fun setVoiceBackupPc(v: Boolean) = store.edit { it[K.VOICE_BACKUP_PC] = v }
+
+    // ---- v0.6.0 Google Drive backup
+    suspend fun setGdriveEnabled(v: Boolean) = store.edit { it[K.GDRIVE_ENABLED] = v }
+    suspend fun setGdriveAudio(v: Boolean) = store.edit { it[K.GDRIVE_AUDIO] = v }
+    suspend fun setGdriveVoice(v: Boolean) = store.edit { it[K.GDRIVE_VOICE] = v }
+    suspend fun setGdrivePlainOk(v: Boolean) = store.edit { it[K.GDRIVE_PLAIN_OK] = v }
+    suspend fun setGdriveFolderId(id: String?) = store.edit { if (id.isNullOrBlank()) it.remove(K.GDRIVE_FOLDER_ID) else it[K.GDRIVE_FOLDER_ID] = id }
+    suspend fun setGdriveIntroShown() = store.edit { it[K.GDRIVE_INTRO] = true }
+    suspend fun setGdriveNeedsReconnect(v: Boolean) = store.edit { it[K.GDRIVE_NEEDS_RECONNECT] = v }
+    suspend fun setGdriveAccount(email: String) = store.edit { putSecret(it, K.GDRIVE_ACCOUNT, email) }
+    suspend fun markGdriveTry(nowMs: Long) = store.edit { it[K.GDRIVE_LAST_TRY] = nowMs }
+    suspend fun markGdriveFailNotified(nowMs: Long) = store.edit { it[K.GDRIVE_FAIL_NOTIFIED] = nowMs }
+    suspend fun markGdriveSeqOnly(seq: Long) = store.edit { it[K.GDRIVE_LAST_SEQ] = seq }
+    suspend fun markGdriveOk(seq: Long, fingerprint: String, nowMs: Long) = store.edit {
+        it[K.GDRIVE_LAST_SEQ] = seq
+        it[K.GDRIVE_LAST_FP] = fingerprint
+        it[K.GDRIVE_LAST_OK] = nowMs
+        it[K.GDRIVE_FAIL_NOTIFIED] = 0L
+    }
+    /** Disconnect (§4.6): clears every local Drive setting (Drive files are left untouched). */
+    suspend fun clearGdriveState() = store.edit { p ->
+        p.remove(K.GDRIVE_ENABLED); p.remove(K.GDRIVE_AUDIO); p.remove(K.GDRIVE_VOICE); p.remove(K.GDRIVE_PLAIN_OK)
+        p.remove(K.GDRIVE_FOLDER_ID); p.remove(K.GDRIVE_LAST_SEQ); p.remove(K.GDRIVE_LAST_OK); p.remove(K.GDRIVE_LAST_TRY)
+        p.remove(K.GDRIVE_FAIL_NOTIFIED); p.remove(K.GDRIVE_NEEDS_RECONNECT); p.remove(K.GDRIVE_INTRO)
+        p.remove(K.GDRIVE_LAST_FP); p.remove(K.GDRIVE_ACCOUNT)
+    }
 
     /** Restorable settings only (allow-list, [io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.RESTORABLE]). */
     suspend fun exportRestorable(): Map<String, kotlinx.serialization.json.JsonPrimitive> {

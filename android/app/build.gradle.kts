@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.5.0"
+        versionCode = 11
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -141,6 +141,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.code.scanner)
+    // Google Drive backup authorization (GDRIVE_BACKUP_PLAN §2.2: Play services AuthorizationClient, no client ID in the app).
+    implementation(libs.play.services.auth)
     // On-device photo text recognition (V3 §6.3, decision 11-2: Play services downloads the model).
     implementation(libs.mlkit.text.korean)
     // Local voice fingerprint runtime (models are downloaded on demand, not bundled).

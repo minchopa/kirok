@@ -12,12 +12,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import io.github.stopthinkingman.kirok.data.backup.DriveBackup
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
+import io.github.stopthinkingman.kirok.network.gdrive.DriveClient
+import io.github.stopthinkingman.kirok.network.gdrive.DriveErrors
+import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.components.GtButton
@@ -30,8 +38,10 @@ import io.github.stopthinkingman.kirok.ui.components.GtCard
 @Composable
 fun OnboardingRestoreStep(settings: AppSettings, onFinish: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val restore = rememberRestoreController()
     RestoreUi(restore)
+    var driveArchives by remember { mutableStateOf<List<DriveFile>?>(null) }
     var found by remember { mutableStateOf<Pair<BackupClient.SetInfo, BackupClient.SnapshotInfo>?>(null) }
     var checked by remember { mutableStateOf(false) }
     val pc = settings.bridgeConfigured && settings.bridgeCapabilities.backup
@@ -55,6 +65,18 @@ fun OnboardingRestoreStep(settings: AppSettings, onFinish: () -> Unit) {
         }
     }
     if (checked && pc && found == null) Text("PC에 이 앱의 백업이 없습니다.", style = Gt.type.caption)
+    if (settings.gdriveConnected) {
+        GtButton("Google Drive에서 복원", {
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { DriveClient(context.graph.http, context.graph.driveAuth).list(DriveBackup.ARCHIVE_Q) } }
+                    .onSuccess { driveArchives = it }
+                    .onFailure { driveArchives = emptyList() }
+            }
+        }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+        driveArchives?.let { list ->
+            DriveArchiveListSheet(list, settings.backupDeviceId, onPick = { restore.fromDriveArchive(it) }, onDismiss = { driveArchives = null })
+        }
+    }
     GtButton("백업 파일에서 복원", { open.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
     GtButton(if (found != null) "나중에" else "시작하기", onFinish, Modifier.fillMaxWidth(), variant = if (found != null) ButtonVariant.Ghost else ButtonVariant.Primary)
     Text("API 키와 PC 연결은 보안을 위해 백업되지 않습니다", style = Gt.type.caption)
