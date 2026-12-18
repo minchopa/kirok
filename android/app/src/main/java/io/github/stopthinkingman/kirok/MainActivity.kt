@@ -151,14 +151,18 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                 }
             }
             composable("settings") { SettingsScreen(settings, back, templates = { nav.navigate("templates") }, open = { nav.navigate(it) }) { nav.navigate("folders") } }
+            composable("settings/{section}") { entry ->
+                val section = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.of(entry.arguments?.getString("section")) ?: return@composable
+                io.github.stopthinkingman.kirok.ui.settings.SettingsSectionScreen(section, settings, back, open = { nav.navigate(it) }, templates = { nav.navigate("templates") })
+            }
             composable("ask?ids={ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 val ids = entry.arguments?.getString("ids").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
                 io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
             }
-            composable("backup") { io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, back) }
+            composable("backup") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, back) } }
             composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
             composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
-            composable("voices") { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back) }
+            composable("voices") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back) } }
             composable("templates") { io.github.stopthinkingman.kirok.ui.templates.TemplatesScreen(settings, back) }
             composable("folders") { FoldersScreen(settings, back, openIndex = { nav.navigate("index") { launchSingleTop = true } }) }
             // v3.1 §2: device audio index (live MediaStore listing, nothing stored).

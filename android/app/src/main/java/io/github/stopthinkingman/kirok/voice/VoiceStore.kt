@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class VoiceNameTaken(message: String = "이미 같은 이름의 음성 프로필이 있습니다") : IllegalArgumentException(message)
+class VoiceNameTaken(message: String = "이미 같은 이름의 목소리가 있습니다") : IllegalArgumentException(message)
 
 /**
  * Local voice profile/sample storage. Vectors are stored little-endian float32 blobs; every mutation runs in one

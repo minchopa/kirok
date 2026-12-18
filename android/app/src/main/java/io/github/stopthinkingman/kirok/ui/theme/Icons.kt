@@ -41,6 +41,7 @@ object GtIcons {
     @DrawableRes val moreVert = R.drawable.ic_more_vert
     @DrawableRes val arrowBack = R.drawable.ic_arrow_back
     @DrawableRes val chevronRight = R.drawable.ic_chevron_right
+    @DrawableRes val chevronLeft = R.drawable.ic_chevron_left
     @DrawableRes val expandMore = R.drawable.ic_expand_more
     @DrawableRes val expandLess = R.drawable.ic_expand_less
     @DrawableRes val add = R.drawable.ic_add
@@ -70,4 +71,5 @@ object GtIcons {
     @DrawableRes val battery = R.drawable.ic_battery
     @DrawableRes val darkMode = R.drawable.ic_dark_mode
     @DrawableRes val notes = R.drawable.ic_notes
+    @DrawableRes val wifi = R.drawable.ic_wifi
 }

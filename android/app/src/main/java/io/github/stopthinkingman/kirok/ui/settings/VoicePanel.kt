@@ -37,7 +37,7 @@ import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
-import io.github.stopthinkingman.kirok.ui.components.GtListGroup
+import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.voice.Fbank
@@ -105,7 +105,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
     if (notice) GtConfirmDialog(
         "음성 지문을 켤까요?",
         "화자 음성 지문(생체 정보 성격의 임베딩)은 이 기기에만 저장하며, 전사문·요약 서버로 전송하지 않습니다. " +
-            "모델은 필요할 때만 내려받고(약 ${spec.sizeBytes / 1_048_576} MB), 설정에서 끄거나 프로필을 삭제하면 즉시 지워집니다.",
+            "모델은 필요할 때만 내려받고(약 ${spec.sizeBytes / 1_048_576} MB), 설정에서 끄거나 등록된 목소리를 삭제하면 즉시 지워집니다.",
         "켜기", {
             notice = false
             scope.launch { repo.setVoiceIdEnabled(true) }
@@ -113,11 +113,14 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         }, { notice = false }, destructive = false,
     )
 
-    GtListGroup(
-        title = "화자 · 음성 지문",
-        footer = "음성 지문은 기기 안에서만 처리되며 전사·요약 요청에 포함되지 않습니다. 모델: ${spec.displayName} (${spec.license}) · ONNX Runtime(MIT).",
-    ) {
-        GtListRow("음성 지문으로 화자 자동 식별", subtitle = if (settings.voiceIdEnabled) "켜짐 · 모델이 준비되어야 동작합니다" else "기본 꺼짐") {
+    val mb = spec.sizeBytes / 1_048_576
+    SettingsSummaryCard(
+        io.github.stopthinkingman.kirok.ui.theme.GtIcons.recordVoiceOver,
+        if (settings.voiceIdEnabled) "음성 지문 인식 켜짐" else "음성 지문 인식 꺼짐",
+        listOf(SummaryLine(io.github.stopthinkingman.kirok.ui.theme.GtIcons.groups, "등록된 목소리 ${profiles.size}명", profiles.isNotEmpty())),
+    )
+    SettingsGroup(header = "음성 지문", footer = "등록한 목소리와 일치하면 화자 대신 이름을 표시합니다. 음성 지문은 이 기기에만 저장됩니다.") {
+        SettingsRow("이름 자동 표시") {
             GtSwitch(settings.voiceIdEnabled, { on ->
                 if (on) notice = true
                 else scope.launch {
@@ -126,42 +129,45 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
                 }
             })
         }
-        GtListRow(
-            "음성 모델", value = spec.displayName,
-            subtitle = "${spec.sizeBytes / 1_048_576} MB · ${spec.license}",
-            chevron = true, onClick = { if (!downloading) modelSheet = true },
-        )
         if (settings.voiceIdEnabled) {
             when {
                 downloading -> {
                     val p = prog
                     val fraction = if (p != null && p.second > 0) (p.first.toFloat() / p.second).coerceIn(0f, 1f) else 0f
-                    GtListRow(
-                        "모델 다운로드",
-                        subtitle = p?.let { "${it.first / 1_048_576} / ${it.second / 1_048_576} MB" } ?: "다운로드 준비 중",
-                        trailing = { TextButton({ job?.cancel() }) { Text("취소") } },
-                    )
-                    LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                    Column {
+                        SettingsRow("음성 지문 준비 중", value = p?.let { "${it.first / 1_048_576} / ${it.second / 1_048_576} MB" },
+                            trailing = { TextButton({ job?.cancel() }) { Text("취소") } })
+                        LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                    }
                 }
-                !ready -> GtListRow("모델 내려받기", subtitle = error ?: "약 ${spec.sizeBytes / 1_048_576} MB · SHA-256 검증", onClick = { startDownload(spec) })
-                else -> GtListRow("모델 상태", value = "준비됨")
+                !ready -> SettingsRow("음성 지문 준비", value = if (error != null) "다시 시도" else "$mb MB",
+                    titleColor = if (error != null) Gt.colors.error else null, chevron = true, onClick = { startDownload(spec) })
+                else -> Unit
             }
         }
-        GtListRow(
-            "음성 프로필 관리", subtitle = "이름 변경·병합·삭제",
-            value = "${profiles.size}개", chevron = true, onClick = { open("voices") },
-        )
-        GtListRow(
-            "내 목소리 등록", subtitle = "10초 낭독 녹음 · 메모리에만 처리",
-            onClick = {
-                if (!g.voiceModels.isReady(spec)) {
-                    say("음성 모델을 먼저 내려받아 주세요")
-                    if (settings.voiceIdEnabled) startDownload(spec)
-                } else enroll = true
-            },
-        )
-        GtListRow("PC 백업에 음성 지문 포함", subtitle = "기본 꺼짐 · 수동 백업 파일은 만들 때 따로 선택합니다") {
+        SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open("voices") })
+        SettingsRow("내 목소리 등록", chevron = true, onClick = {
+            if (!g.voiceModels.isReady(spec)) {
+                say("음성 모델을 먼저 내려받아 주세요")
+                if (settings.voiceIdEnabled) startDownload(spec)
+            } else enroll = true
+        })
+    }
+    SettingsGroup(header = "백업") {
+        SettingsRow("PC 백업에 음성 지문 포함") {
             GtSwitch(settings.voiceBackupPc, { on -> scope.launch { repo.setVoiceBackupPc(on) } })
+        }
+    }
+    var advanced by remember { mutableStateOf(false) }
+    SettingsGroup(header = "고급") {
+        SettingsRow("모델 설정", value = if (advanced) "접기" else "펼치기", onClick = { advanced = !advanced })
+        if (advanced) {
+            SettingsRow("음성 모델", value = spec.displayName, chevron = true, onClick = { if (!downloading) modelSheet = true })
+            SettingsRow("모델 상태", value = when {
+                downloading -> "내려받는 중"
+                ready -> "준비됨"
+                else -> "내려받지 않음"
+            })
         }
     }
 
@@ -169,7 +175,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         VoiceModels.candidates.forEach { candidate ->
             GtListRow(
                 candidate.displayName,
-                subtitle = "${candidate.sizeBytes / 1_048_576} MB · ${candidate.license}",
+                subtitle = "${candidate.sizeBytes / 1_048_576} MB",
                 value = if (candidate.id == spec.id) "현재" else null,
                 onClick = {
                     modelSheet = false

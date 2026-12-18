@@ -40,7 +40,7 @@ import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
 import io.github.stopthinkingman.kirok.voice.VoiceNameTaken
 import kotlinx.coroutines.launch
 
-/** 설정 > 화자 > 음성 프로필 관리: 목록, 이름 변경(별칭 전파), 삭제(별칭 글자 유지·연결 해제), 병합, 전체 삭제. */
+/** 설정 > 화자 및 음성 지문 > 등록된 목소리: 목록, 이름 변경(별칭 전파), 삭제(별칭 글자 유지·연결 해제), 병합, 전체 삭제. */
 @Composable
 fun VoiceProfilesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -54,17 +54,17 @@ fun VoiceProfilesScreen(onBack: () -> Unit) {
     var merge by remember { mutableStateOf<VoiceProfileEntity?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
 
-    GtScaffold("음성 프로필", snackbarHostState = snackbar, navigationIcon = { GtBackButton(onBack) }) { padding ->
+    GtScaffold("등록된 목소리", large = false, snackbarHostState = snackbar, navigationIcon = { GtBackButton(onBack) }) { padding ->
         Column(
             Modifier.padding(padding).gtContentWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "화자 음성 지문은 이 기기에만 저장됩니다. 프로필을 삭제하면 샘플이 지워지고, 연결된 화자 이름은 글자를 유지한 채 연결만 해제됩니다.",
+                "내 목소리와 통화·회의에서 식별된 상대방 목소리가 함께 저장됩니다.",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (profiles.isEmpty()) {
-                Text("등록된 음성 프로필이 없습니다. 화자 이름을 저장할 때 '이 목소리 기억하기'를 켜면 만들어집니다.", style = MaterialTheme.typography.bodyMedium)
+                Text("아직 등록된 목소리가 없습니다. 화자 이름을 저장할 때 '이 목소리 기억하기'를 켜면 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
             }
             profiles.forEach { p ->
                 val samples by g.voiceStore.observeSamples(p.id).collectAsState(initial = emptyList())
@@ -105,13 +105,13 @@ fun VoiceProfilesScreen(onBack: () -> Unit) {
     }
     delete?.let { p ->
         GtConfirmDialog(
-            "‘${p.name}’ 음성 프로필을 삭제할까요?",
-            "이 프로필의 음성 샘플이 지워지고 화자 별칭 연결이 해제됩니다. 화자 이름 글자는 그대로 남습니다.",
+            "‘${p.name}’ 목소리를 삭제할까요?",
+            "이 목소리의 음성 샘플이 지워지고 화자 별칭 연결이 해제됩니다. 화자 이름 글자는 그대로 남습니다.",
             "삭제", {
                 delete = null
                 scope.launch {
                     g.voiceStore.deleteProfile(p.id)
-                    say("음성 프로필을 삭제했습니다")
+                    say("목소리를 삭제했습니다")
                 }
             }, { delete = null },
         )
@@ -138,13 +138,13 @@ fun VoiceProfilesScreen(onBack: () -> Unit) {
         }
     }
     if (deleteAll) GtConfirmDialog(
-        "음성 프로필을 모두 삭제할까요?",
-        "모든 음성 프로필과 샘플, 화자 연결이 삭제됩니다. 화자 이름 글자는 그대로 남습니다.",
+        "등록된 목소리를 모두 삭제할까요?",
+        "등록된 모든 목소리와 샘플, 화자 연결이 삭제됩니다. 화자 이름 글자는 그대로 남습니다.",
         "전체 삭제", {
             deleteAll = false
             scope.launch {
                 g.voiceStore.deleteAll()
-                say("음성 프로필을 모두 삭제했습니다")
+                say("등록된 목소리를 모두 삭제했습니다")
             }
         }, { deleteAll = false },
     )

@@ -133,3 +133,52 @@ val DarkGtColors = GtColors(
 )
 
 val LocalGtColors = staticCompositionLocalOf { LightGtColors }
+
+/**
+ * iOS "Inset Grouped" settings palette (Astra mockup tokens): grouped background, card, 0.5dp separator, secondary
+ * text (section headers, footers, row values), link/back tint, switch-on green and the icon badge tints.
+ */
+@Immutable
+data class GtGroupedColors(
+    val background: Color,
+    val card: Color,
+    val separator: Color,
+    val header: Color,
+    val link: Color,
+    val switchOn: Color,
+    val chevron: Color,
+    val blue: Color,
+    val indigo: Color,
+    val purple: Color,
+    val orange: Color,
+    val green: Color,
+    val slateBlue: Color,
+    val teal: Color,
+    val gray: Color,
+    val slate: Color,
+    val summaryStart: Color,
+    val summaryEnd: Color,
+)
+
+private val badgeTints = GtGroupedColors(
+    background = Color.Unspecified, card = Color.Unspecified, separator = Color.Unspecified, header = Color.Unspecified,
+    link = Color.Unspecified, switchOn = Color(0xFF34C759), chevron = Color(0xFF99999F),
+    blue = Color(0xFF007AFF), indigo = Color(0xFF5856D6), purple = Color(0xFF9055EC), orange = Color(0xFFFF8422),
+    green = Color(0xFF27AD65), slateBlue = Color(0xFF5265DB), teal = Color(0xFF199AC7), gray = Color(0xFF85858D),
+    slate = Color(0xFF637384), summaryStart = Color(0xFF706AFF), summaryEnd = Color(0xFF3751E5),
+)
+
+val LightGroupedColors = badgeTints.copy(
+    background = Color(0xFFF2F2F7), card = Color(0xFFFFFFFF), separator = Color(0xFFC6C6CB),
+    header = Color(0xFF68686F), link = Color(0xFF006ADD),
+)
+
+val DarkGroupedColors = badgeTints.copy(
+    background = Color(0xFF000000), card = Color(0xFF1C1C1E), separator = Color(0xFF454548),
+    header = Color(0xFFAFAFB7), link = Color(0xFF54AAFF),
+)
+
+val GtColors.grouped: GtGroupedColors get() = if (isDark) DarkGroupedColors else LightGroupedColors
+
+/** Switch "on" track override; settings screens provide iOS green, everything else keeps the accent. */
+val LocalSwitchOnColor = staticCompositionLocalOf<Color?> { null }

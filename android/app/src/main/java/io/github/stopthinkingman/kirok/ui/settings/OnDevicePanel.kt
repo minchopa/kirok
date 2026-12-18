@@ -233,14 +233,13 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
             onInstall = { g.sttModels.enqueueInstall(model.id) },
             onCancel = { g.sttModels.cancel(model.id) },
             onDelete = { deleteTarget = model },
-            onOpenLicense = { openUrl(context, model.licenseUrl) },
         )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
         Text(
             if (onboarding) "모델을 고르면 새 녹음부터 이 폰에서 자동으로 전사해요."
-            else "모델은 앱에 포함되지 않으며 처음 내려받을 때만 인터넷을 씁니다. 전사 자체는 인터넷 없이 동작해요.",
+            else "처음 내려받을 때만 인터넷을 쓰고, 전사는 인터넷 없이 동작해요.",
             style = Gt.type.supporting,
         )
         korean.forEach { card(it) }
@@ -260,10 +259,6 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
                     Text("화자 분리", style = Gt.type.body)
                     GtBadge("베타", Tone.WARNING)
                 }
-                Text(
-                    "전사 뒤 전체 녹음에서 화자를 나눠요. 기본 켜짐 · 켜면 1시간 녹음에 약 ${DiarizationRules.diarizeExtraMinutesPerHour()}분 더 걸려요",
-                    style = Gt.type.supporting,
-                )
             }
             GtSwitch(s.diarizeEnabled, { on -> scope.launch { repo.setOnDeviceDiarize(on) } })
         }
@@ -276,14 +271,11 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
             )
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("충전 중에만 전사", style = Gt.type.body)
-                Text("기본 꺼짐 · 배터리로 전사하지 않아요", style = Gt.type.supporting)
-            }
+            Text("충전 중에만 전사", style = Gt.type.body, modifier = Modifier.weight(1f))
             GtSwitch(s.onDeviceChargeOnly, { on -> scope.launch { repo.setOnDeviceChargeOnly(on) } })
         }
         Text(
-            "모델 라이선스와 출처는 각 모델 카드에서 확인할 수 있어요. 모델 가중치는 이 기기의 앱 전용 폴더에만 저장됩니다.",
+            "모델은 이 기기에만 저장됩니다.",
             style = Gt.type.supporting,
         )
     }
@@ -300,7 +292,6 @@ private fun ModelCard(
     onInstall: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
-    onOpenLicense: () -> Unit,
 ) {
     val border = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, io.github.stopthinkingman.kirok.ui.theme.GtShapes.container) else Modifier
     GtCard(Modifier.fillMaxWidth().then(border), selected = selected, onClick = onSelect) {
@@ -314,7 +305,7 @@ private fun ModelCard(
                     if (model.englishOnly) GtBadge("영어 전용", Tone.NEUTRAL)
                 }
                 Text(
-                    "내려받기 ${formatSize(model.downloadBytes)} · 설치 ${formatSize(model.installedBytes)} · ${model.license}",
+                    "내려받기 ${formatSize(model.downloadBytes)} · 설치 ${formatSize(model.installedBytes)}",
                     style = Gt.type.supporting,
                 )
                 model.estimatedRtf?.let { rtf ->
@@ -346,7 +337,6 @@ private fun ModelCard(
                 Row(Modifier.fillMaxWidth().padding(top = GtSpace.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     GtBadge("준비됨", Tone.SUCCESS)
                     Row {
-                        TextButton(onClick = onOpenLicense) { Text("라이선스") }
                         TextButton(onClick = onDelete) { Text("삭제") }
                     }
                 }
@@ -360,7 +350,6 @@ private fun ModelCard(
                 )
                 LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().padding(vertical = 4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenLicense) { Text("라이선스") }
                     TextButton(onClick = onCancel) { Text("취소") }
                 }
             }
@@ -377,20 +366,17 @@ private fun ModelCard(
                     modifier = Modifier.padding(top = GtSpace.xs),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenLicense) { Text("라이선스") }
                     TextButton(onClick = onCancel) { Text("취소") }
                 }
             }
             is ModelState.Failed -> {
                 Text("내려받지 못했어요: ${state.message}", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting, modifier = Modifier.padding(top = GtSpace.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenLicense) { Text("라이선스") }
                     TextButton(onClick = onInstall) { Text("다시 시도") }
                 }
             }
             ModelState.Absent -> {
-                Row(Modifier.fillMaxWidth().padding(top = GtSpace.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onOpenLicense) { Text("라이선스") }
+                Row(Modifier.fillMaxWidth().padding(top = GtSpace.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                     GtButton("내려받기", onInstall, variant = ButtonVariant.Secondary, size = io.github.stopthinkingman.kirok.ui.components.ButtonSize.Sm)
                 }
             }

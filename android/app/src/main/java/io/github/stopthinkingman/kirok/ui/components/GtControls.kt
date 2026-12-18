@@ -260,10 +260,11 @@ fun GtTextField(
 @Composable
 fun GtSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
     val c = Gt.colors
+    val on = io.github.stopthinkingman.kirok.ui.theme.LocalSwitchOnColor.current ?: c.accent
     Switch(
         checked, onCheckedChange, enabled = enabled,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = c.onAccent, checkedTrackColor = c.accent, checkedBorderColor = c.accent,
+            checkedThumbColor = c.onAccent, checkedTrackColor = on, checkedBorderColor = on,
             uncheckedThumbColor = c.bgSurface, uncheckedTrackColor = c.borderEmphasized, uncheckedBorderColor = c.borderEmphasized,
         ),
     )
