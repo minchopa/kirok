@@ -9,7 +9,7 @@
 
 - **자동 감지** — 기기 기본 음성·통화 녹음 폴더에 새 녹음이 생기면 자동으로 전사합니다(설치 이후 녹음만, 10초 미만 제외). 다른 폴더도 직접 등록할 수 있어요.
 - **전사** — Google Gemini로 화자 분리·단어 타임스탬프가 있는 전사문을 만듭니다. 문장을 누르면 그 위치부터 재생됩니다.
-- **이 폰에서 전사(무료, 온디바이스)** — API 키와 인터넷 없이 이 폰에서 모델을 골라 내려받아 전사합니다(한국어 지원: SenseVoice, Whisper Tiny, Whisper Large v3 Turbo, Nemotron 3.5 / 영어 전용: Parakeet 묶음). 모델은 상류 릴리스에서 SHA-256·크기를 검증해 내려받고 앱에는 포함하지 않습니다. 전사 모델 선택 화면에서 용량·예상 시간·라이선스를 볼 수 있고, 느린 모델은 경고와 함께 충전 중 실행 설정을 제공합니다. **화자 분리(베타)**와 화자 수 지정(자동/2~6명)을 지원하며 끌 수 있습니다. Play 판에서는 라이선스 확인 전까지 SenseVoice를 숨깁니다.
+- **이 폰에서 전사(무료, 온디바이스)** — API 키와 인터넷 없이 이 폰에서 모델을 골라 내려받아 전사합니다(한국어 지원: SenseVoice, Whisper Tiny, Whisper Large v3 Turbo, Nemotron 3.5 / 영어 전용: Parakeet 묶음). 모델은 상류 릴리스에서 SHA-256·크기를 검증해 내려받고 앱에는 포함하지 않습니다. 전사 모델 선택 화면에서 용량·예상 시간·라이선스를 볼 수 있고, 느린 모델은 경고와 함께 충전 중 실행 설정을 제공합니다. **화자 분리(베타)**와 화자 수 지정(자동/2~6명)을 지원하며 끌 수 있습니다. SenseVoice는 별도 모델 라이선스(FunASR Model Open Source License Agreement)를 따르므로 GitHub 판에서만 제공하고, Google Play 판에서는 목록에 표시하지 않습니다(Play 판 기본 모델은 Nemotron 3.5).
 - **요약·마인드맵·AI 질문** (PC 브리지 연결 시) — 통화·회의·강의·메모 템플릿, 내 템플릿, 여러 녹음에 한꺼번에 질문. **API 비용 0원 모드** 프리셋으로 전사는 이 폰, 요약은 PC 구독으로 맞추고 준비 체크리스트(모델·PC 연결·CLI 로그인)를 볼 수 있습니다.
 - **PC 자동 저장** — PC 브리지가 요약을 Markdown 폴더·Hindsight·Notion(PC 설정에서 켠 경우)에 자동 저장합니다. **통화 녹음은 기본 제외**되며 PC 설정에서 싱크별 `include_call: true`를 명시한 대상에만 저장됩니다. 녹음별 "PC 자동 저장 제외" 토글과 "PC에 다시 저장"·여러 녹음 일괄 저장이 있습니다. 시간당 요약 호출 상한(`summary.max_jobs_per_hour`, 기본 30)으로 구독 CLI 반복 호출을 제한하며, 초과 시 대기 후 재개합니다. Notion 토큰은 PC 환경변수 `KIROK_NOTION_TOKEN`으로만 읽습니다. Hindsight로 보낸 내용은 사실 추출 과정에서 외부 AI 서비스로 전송될 수 있습니다.
 - **앱 안 녹음 · 공유로 가져오기 · 기기 녹음 찾아보기** — 권한을 주지 않아도 직접 녹음하거나 다른 앱에서 공유한 파일은 전사됩니다.
@@ -66,7 +66,7 @@ cd android && ./gradlew testDebugUnitTest assembleDebug     # JDK 17+, Android S
 cd bridge  && go test ./... && go build -o bin/kirok-bridge ./cmd/bridge
 ```
 
-Google Drive 백업을 직접 빌드한 앱에서 쓰려면 본인 Google Cloud 프로젝트에서 Google Drive API를 켜고, Android OAuth 클라이언트를 **앱 패키지 이름 + 본인 서명 인증서의 SHA-1**(디버그/릴리스 각각)로 등록해야 합니다. 앱에는 클라이언트 ID·시크릿이 들어가지 않습니다. 절차는 [`android/README.md`](android/README.md)와 `GDRIVE_BACKUP_PLAN.md` §10을 참고하세요.
+Google Drive 백업을 직접 빌드한 앱에서 쓰려면 본인 Google Cloud 프로젝트에서 Google Drive API를 켜고, Android OAuth 클라이언트를 **앱 패키지 이름 + 본인 서명 인증서의 SHA-1**(디버그/릴리스 각각)로 등록해야 합니다. 앱에는 클라이언트 ID·시크릿이 들어가지 않습니다. Google Cloud Console 설정 절차는 [`android/README.md`](android/README.md#google-drive-백업을-직접-빌드할-때)를 참고하세요.
 
 ## 처음 시작하기
 

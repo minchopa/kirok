@@ -135,7 +135,7 @@ val DarkGtColors = GtColors(
 val LocalGtColors = staticCompositionLocalOf { LightGtColors }
 
 /**
- * iOS "Inset Grouped" settings palette (Astra mockup tokens): grouped background, card, 0.5dp separator, secondary
+ * iOS "Inset Grouped" settings palette (iOS Settings style tokens): grouped background, card, 0.5dp separator, secondary
  * text (section headers, footers, row values), link/back tint, switch-on green and the icon badge tints.
  */
 @Immutable

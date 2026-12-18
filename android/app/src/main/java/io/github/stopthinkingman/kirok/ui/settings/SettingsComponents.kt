@@ -69,7 +69,7 @@ private val RowPadding = 16.dp
 private val BadgeGap = 12.dp
 private val RowMinHeight = 52.dp
 
-/** Astra mockup type scale: row title 17sp, secondary/value 15sp, section header & footer 13sp. */
+/** iOS Settings style type scale: row title 17sp, secondary/value 15sp, section header & footer 13sp. */
 internal object SettingsType {
     val title = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.4).sp)
     val secondary = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, letterSpacing = (-0.2).sp)
@@ -227,7 +227,7 @@ fun SettingsRow(
 data class SummaryLine(@DrawableRes val icon: Int, val text: String, val ok: Boolean)
 
 /**
- * Top status card (main-screen reference image): tinted glyph + bold one-line state ("키록 0원 모드"), then short
+ * Top status card (iOS Settings style summary header): tinted glyph + bold one-line state ("키록 0원 모드"), then short
  * lines with small glyphs for transcription, PC bridge and backup. Tapping it opens [onClick].
  */
 @Composable

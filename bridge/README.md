@@ -197,7 +197,7 @@ providers:
 오류 코드: `auth_expired`(CLI 로그인 만료), `rate_limited`(구독 한도), `provider_unavailable`(미설치·비정상 종료), `invalid_output`(스키마 불일치·빈 응답), `timeout`.
 작업은 한 번에 하나씩 실행됩니다. 완료 후 24시간이 지나면 결과가 사라지며(`404`), 브리지를 재시작해도 사라집니다.
 
-### 요약 결과 스키마 (`MOBILE_APP_PLAN.md` 3.5)
+### 요약 결과 스키마
 
 공통: `title`, `type`(`call`|`meeting`|`lecture`|`memo`|`interview`|`brief`), `summary`, `keywords[]` + 유형별 섹션 하나:
 
@@ -254,7 +254,7 @@ providers:
 - 프롬프트 인젝션 방어: 지시문이 먼저 나오고, 질문을 포함한 신뢰할 수 없는 내용은 모두 `<meta>`, `<summary>`, `<history>`, `<transcript>`, `<question>` 데이터 블록 안에 넣으며 `<`,`>`를 전각 문자로 바꿉니다. 도구 사용은 금지하고 JSON만 출력하게 합니다.
 - Ask는 agy, claude, codex 중 하나를 선택하고 실패하면 다음 후보까지 한 번 더 시도합니다. 브리지는 질문·답변·전사문을 로그에 기록하지 않습니다. codex는 실행별 임시 디렉터리에 스키마와 답변을 쓰고 실행 종료 시 디렉터리를 삭제합니다. claude는 `--no-session-persistence`로 실행합니다. agy 자체는 대화를 저장하므로 성공·오류·취소 시 수신한 대화 ID를 비동기로 삭제합니다(시도당 10초, 실패 시 1회 재시도). ID를 받지 못하거나 삭제가 실패하면 대화가 남을 수 있습니다. 클라이언트가 연결을 끊으면 CLI를 중단합니다.
 
-### v0.3 추가 (`V3_PLAUD_PLAN.md` §8 — 필드 추가만, 새 필드가 없으면 v0.2와 바이트 동일)
+### v0.3 추가 (필드 추가만, 새 필드가 없으면 v0.2와 바이트 동일)
 
 - `GET /v1/health` `capabilities`: `custom_template`, `notes`, `glossary`, `evidence`, `summary_language`, `ask_multi`, `polish` (모두 `true`), `templates`에 `custom` 추가, `limits {notes:50, glossary:200, sources:40, custom_instructions:2000, polish_utterances:60}`.
 - `POST /v1/summaries` 선택 필드:

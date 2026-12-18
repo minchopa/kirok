@@ -29,7 +29,7 @@
       },
       "timestamps": "token",
       "streamingOnly": false,
-      "license": "FunASR Model License",
+      "license": "FunASR Model Open Source License Agreement v1.1",
       "licenseUrl": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
       "attribution": "FunAudioLLM/SenseVoiceSmall (ONNX export: k2-fsa/sherpa-onnx)",
       "targets": [

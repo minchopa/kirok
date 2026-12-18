@@ -64,7 +64,37 @@ AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.
 
 ### Google Drive 백업을 직접 빌드할 때
 
-앱에는 OAuth 클라이언트 ID·시크릿이 없다. 본인 Google Cloud 프로젝트에서 Google Drive API를 켜고, 사용할 서명(디버그 `io.github.stopthinkingman.kirok.debug`, 릴리스 `io.github.stopthinkingman.kirok`)의 패키지 이름 + SHA-1로 Android OAuth 클라이언트를 등록해야 Google Drive 백업이 동작한다. 같은 프로젝트에 여러 서명 클라이언트를 두면 서로의 백업을 본다. `google-services.json`·`client_secret*.json`은 만들지 않는다. 절차는 저장소 루트 `GDRIVE_BACKUP_PLAN.md` §10.
+앱에는 OAuth 클라이언트 ID·시크릿이 없다. 직접 빌드한 앱에서 Google Drive 백업을 쓰려면 본인 Google Cloud 프로젝트에 Android OAuth 클라이언트를 등록해야 한다. Google은 앱의 **패키지 이름 + 서명 인증서 SHA-1** 조합으로 앱을 식별하므로, 앱 코드나 설정 파일에 넣을 값은 없다. `google-services.json`·`client_secret*.json`도 만들거나 내려받지 않는다. 비용은 들지 않는다.
+
+1. [Google Cloud Console](https://console.cloud.google.com/)에서 새 프로젝트를 만든다(이름은 자유, 예: `my-kirok`). 아래 클라이언트는 모두 **이 한 프로젝트에** 만든다.
+2. **API 및 서비스 > 라이브러리**에서 **Google Drive API**를 사용 설정한다.
+3. **OAuth 동의 화면**(Google 인증 플랫폼)을 구성한다.
+   - 브랜딩: 앱 이름, 사용자 지원 이메일(본인 주소), 필요하면 홈페이지·개인정보처리방침 URL.
+   - 대상: 외부(External).
+   - 데이터 액세스: 범위 `https://www.googleapis.com/auth/drive.file` 하나만 추가한다(앱이 직접 만든 파일만 접근하는 비민감 범위).
+4. **클라이언트 > 클라이언트 만들기 > Android**를 서명마다 하나씩 만든다.
+   - 패키지 이름: 디버그 빌드 `io.github.stopthinkingman.kirok.debug`, 릴리스 빌드 `io.github.stopthinkingman.kirok`(패키지 이름을 바꿔 빌드했다면 그 이름).
+   - SHA-1 인증서 지문: **본인이 빌드에 쓰는 서명 키**의 SHA-1. 다른 사람의 키나 공개 APK의 값을 쓰면 본인 빌드는 연결되지 않는다.
+
+     ```bash
+     # 디버그 빌드(Android SDK 기본 디버그 키)
+     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
+
+     # 릴리스 빌드(본인 키스토어; 경로·별칭은 자리표시자)
+     keytool -list -v -keystore /path/to/your-release.jks -alias your-key-alias | grep SHA1
+
+     # 이미 빌드한 APK에서 읽기
+     apksigner verify --print-certs app-release.apk | grep SHA-1
+     ```
+
+     출력의 `AA:BB:CC:…` 형식 값을 그대로 붙여 넣는다. Google Play 앱 서명을 쓰면 Play Console > 앱 무결성 > **앱 서명 키 인증서**의 SHA-1을 별도 클라이언트로 추가한다. 다른 PC에서 디버그 빌드를 하면 그 PC의 디버그 키 SHA-1도 추가한다.
+   - 만든 뒤 표시되는 클라이언트 ID는 앱에 넣지 않는다(JSON 다운로드도 필요 없다).
+5. 게시 상태를 정한다.
+   - **테스트**: 대상 > 테스트 사용자에 본인 Google 계정을 추가하면 바로 쓸 수 있다. 테스트 상태에서는 연결이 주기적으로(약 7일) 만료되어 다시 연결해야 할 수 있다.
+   - **프로덕션**: 대상 > 게시 상태에서 프로덕션으로 전환하면 테스트 사용자 제한과 주기적 만료가 없어진다. `drive.file`처럼 비민감 범위만 쓰면 보통 별도 검증 심사 없이 전환된다.
+6. 앱의 **설정 > Google Drive 백업**에서 계정을 연결한다. "인증 설정 오류 (코드 10)"가 보이면 패키지 이름·SHA-1 조합이 등록되지 않은 것이다.
+
+같은 프로젝트에 여러 서명 클라이언트를 두면 그 빌드들은 서로가 만든 백업 파일을 본다. 프로젝트가 다르면 서로의 백업을 볼 수 없다.
 
 ## 사이드로드 설치 (테스트)
 
@@ -116,7 +146,7 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 - 콘텐츠 트리거 지연, 제조사 절전 정책에서 주기 작업 생존 여부.
 - Android 16 엣지 투 엣지 강제 적용에서 화면 여백(앱은 `enableEdgeToEdge` + `safeDrawingPadding` 사용).
 
-### 백업·복원 (v0.4.0, BACKUP_PLAN §8.4)
+### 백업·복원 (v0.4.0)
 
 `BackupAuxTableTest`(A-0)는 계측 테스트라 `./gradlew connectedGithubDebugAndroidTest`로 기기에서 실행한다.
 
@@ -129,7 +159,7 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 - V-7: Android 15의 `dataSync` 포그라운드 시간 제한에서 큰 오디오 백업이 끊고 이어가는지.
 - V-8: `tailscale serve` 경유로 500MB 오디오 `PUT`(Expect: 100-continue 응답 포함)과 Range 다운로드가 끝까지 되는지.
 
-### Google Drive 백업·복원 (v0.6.0, GDRIVE_BACKUP_PLAN §8·§10·§12)
+### Google Drive 백업·복원 (v0.6.0)
 
 2026-12-18 실기기 확인(Alldocube iPlay60 mini Pro, Android 14, Console 프로덕션): M0 G-1①~④·G-2ⓐⓑ·G-3 통과. M6-1~M6-5, M6-6(github 릴리스 서명 빌드 연결) 통과. 남은 것: Play App Signing SHA-1 등록 뒤 play 빌드 연결 확인, M6-7(레드팀·공개 미러 푸시·릴리스). 표의 항목은 확인 절차 기록으로 남긴다.
 
