@@ -136,15 +136,10 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
     val merged = remember { mutableSetOf<String>() }
     val handled = remember { mutableSetOf<String>() }
     val names = remember { mutableStateMapOf<String, String>().apply { speakers.forEach { put(it, aliases[it].orEmpty()) } } }
-    val rememberVoice = remember { mutableStateMapOf<String, Boolean>() }
     val speakerVoices by vm.speakerVoices.collectAsState()
     val profiles by vm.voiceProfiles.collectAsState()
     val profilesById = remember(profiles) { profiles.associateBy { it.id } }
     val voiceFor = remember(speakerVoices) { speakerVoices.associateBy { it.speaker } }
-    fun usable(sp: String): Boolean {
-        val sv = voiceFor[sp] ?: return false
-        return sv.decision != io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_UNRELIABLE
-    }
     var presets by remember { mutableStateOf(listOfNotNull("나", counterpart)) }
     LaunchedEffect(Unit) { presets = (presets + vm.aliasPresets()).distinct().take(12) }
     var focus by remember { mutableStateOf(speakers.firstOrNull()) }
@@ -168,9 +163,8 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
                 singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
                 trailingIcon = { TextButton({ focus = sp }) { Text(if (focus == sp) "✓" else "선택") } },
             )
-            if (usable(sp)) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Checkbox(rememberVoice[sp] ?: true, { rememberVoice[sp] = it })
-                Text("이 목소리 기억하기", Modifier.weight(1f))
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Spacer(Modifier.weight(1f))
                 TextButton({ vm.registerSelfVoice(sp); names[sp] = "나"; handled += sp }) { Text("내 목소리로 등록") }
             }
             val others = speakers.filter { it != sp }
@@ -187,13 +181,12 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             presets.forEach { p -> AssistChip({ focus?.let { names[it] = p } }, { Text(p) }) }
         }
-        Text("음성 지문은 이 기기에만 저장되며, 이름을 저장할 때 켜 둔 화자의 목소리를 기억합니다.", style = MaterialTheme.typography.bodySmall)
+        Text("이름을 저장하면 그 화자의 목소리를 이 기기에 기억합니다.", style = MaterialTheme.typography.bodySmall)
         Button({
             val changed = names.filter { (id, value) ->
                 id !in handled && (id in merged || initial[id].orEmpty() != value.trim())
             }
-            val remember = changed.keys.filter { usable(it) && (rememberVoice[it] ?: true) }.toSet()
-            vm.saveAliases(changed, remember)
+            vm.saveAliases(changed)
             close()
         }, Modifier.fillMaxWidth()) { Text("저장") }
     }

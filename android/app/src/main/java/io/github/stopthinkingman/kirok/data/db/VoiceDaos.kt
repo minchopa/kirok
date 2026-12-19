@@ -80,6 +80,16 @@ interface SpeakerVoiceDao {
     @Query("UPDATE speaker_voice SET matchedProfileId = NULL WHERE matchedProfileId = :profileId")
     suspend fun clearProfile(profileId: Long)
 
+    /**
+     * Before a profile is deleted: speakers recognised as it (matched, or remembered through a linked name, which
+     * marks the decision without a matched id) become undecided again, so they can be named and learned anew.
+     */
+    @Query(
+        "UPDATE speaker_voice SET decision = 'none' WHERE decision IN ('auto', 'candidate') AND (matchedProfileId = :profileId OR " +
+            "EXISTS (SELECT 1 FROM speaker_aliases a WHERE a.recordingId = speaker_voice.recordingId AND a.speaker = speaker_voice.speaker AND a.profileId = :profileId))",
+    )
+    suspend fun undecideFor(profileId: Long)
+
     @Query("UPDATE speaker_voice SET matchedProfileId = :to WHERE matchedProfileId = :from")
     suspend fun reassignProfile(from: Long, to: Long)
 

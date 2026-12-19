@@ -26,9 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.playback.PlaybackItem
+import io.github.stopthinkingman.kirok.playback.PlaybackRules
 import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
 import io.github.stopthinkingman.kirok.data.budget.Money
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
@@ -117,31 +117,40 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     }
     fun close() { sheet = "" }
 
-    // ---- player
+    // ---- player: one app-wide media session (notification, lock screen, mini player).
+    // Opening a recording never interrupts another one; it loads only on play or a jump.
     val missingAudio = io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(d.rec.mediaUri)
-    val player = remember(d.rec.mediaUri) {
-        // A restored row without its audio (kirok-restored://) has nothing to play: no media item at all.
-        ExoPlayer.Builder(context).build().apply { if (!missingAudio) { setMediaItem(MediaItem.fromUri(Uri.parse(d.rec.mediaUri))); prepare() } }
-    }
+    val playback = remember { context.graph.playback }
+    val now by playback.state.collectAsState()
+    val isCurrent = now?.recordingId == r.id
+    val playItem = PlaybackItem(
+        r.id, r.mediaUri, title,
+        PlaybackRules.subtitle(r.counterpart, aliases.values.toList(), Format.date(Format.recordedMs(r))), r.durationMs,
+    )
     val linkAudio = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(vm::linkAudio)
     }
-    DisposableEffect(player) { onDispose { player.release() } }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var playing by remember { mutableStateOf(false) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(player) {
-        while (true) {
-            positionMs = player.currentPosition
-            playing = player.isPlaying
-            delay(200)
+    // Android 13+: ask once for notifications so the media controls show; playback works either way.
+    val notifPermission = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
+    var idlePositionMs by remember(id) { mutableLongStateOf(0L) }
+    var speed by remember { mutableFloatStateOf(now?.speed ?: 1f) }
+    val positionMs = if (isCurrent) now?.positionMs ?: 0L else idlePositionMs
+    val playing = isCurrent && now?.playing == true
+    LaunchedEffect(isCurrent, now?.positionMs) { if (isCurrent) now?.let { idlePositionMs = it.positionMs } }
+    fun startPlayback(fromMs: Long?) {
+        if (missingAudio) return
+        if (!playback.notificationAsked && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            playback.notificationAsked = true
+            runCatching { notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         }
+        playback.play(playItem, fromMs)
+        playback.setSpeed(speed)
     }
-    fun seek(ms: Long) { player.seekTo(ms.coerceAtLeast(0)); if (!player.isPlaying) player.play() }
+    fun seek(ms: Long) = startPlayback(ms.coerceAtLeast(0))
 
     // Cross-recording citation (§6.7): open at that utterance once the recording is loaded.
     var jumped by rememberSaveable(id) { mutableStateOf(false) }
-    LaunchedEffect(vm, player) {
+    LaunchedEffect(vm) {
         if (initialJumpMs != null && !jumped) { jumped = true; seek(initialJumpMs); jump = initialJumpMs; tab = 2 }
         vm.events.collect { e ->
             when (e) {
@@ -179,14 +188,14 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                 TextButton(onClick = { linkAudio.launch(arrayOf("audio/*")) }) { Text("파일 연결") }
                 if (settings.bridgeConfigured && settings.bridgeCapabilities.backupAudio) TextButton(onClick = vm::fetchAudio) { Text("백업에서 받기") }
             }
-        } else GtPlayerBar(positionMs, r.durationMs, playing, speed, {
-            if (player.isPlaying) player.pause() else {
-                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                player.play()
-            }
-        }, { player.seekTo(it) }, { player.seekTo((player.currentPosition + it).coerceAtLeast(0)) }, {
+        } else GtPlayerBar(positionMs, if (isCurrent) now?.durationMs ?: r.durationMs else r.durationMs, playing, speed, {
+            if (isCurrent) playback.toggle(playItem)
+            else startPlayback(idlePositionMs.takeIf { it < r.durationMs || r.durationMs <= 0 } ?: 0L)
+        }, { if (isCurrent) playback.seekTo(it) else idlePositionMs = it.coerceAtLeast(0) }, {
+            if (isCurrent) playback.skip(it) else idlePositionMs = PlaybackRules.skipTarget(idlePositionMs, it, r.durationMs)
+        }, {
             speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
-            player.setPlaybackSpeed(speed)
+            if (isCurrent) playback.setSpeed(speed)
         }, Modifier.gtContentWidth(), marks = moments.map { it.tMs },
             onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" })
     }, floatingActionButton = {
@@ -206,6 +215,15 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                         AssistChip({ sheet = "collection" }, { Text("📁 " + (collections.firstOrNull { it.id == r.collectionId }?.name ?: "미분류")) })
                         r.tagList.forEach { tag -> AssistChip({ sheet = "tags" }, { Text("#$tag") }) }
                         TextButton({ sheet = "tags" }) { Text("+ 태그") }
+                    }
+                    // Two-person call: one tap names the other speaker and remembers the voice.
+                    val voiceChip by vm.voiceChip.collectAsState()
+                    voiceChip?.let { chip ->
+                        AssistChip(
+                            { vm.acceptVoiceChip(chip) },
+                            { Text("${chip.name} 목소리로 기억하기") },
+                            leadingIcon = { GtIcon(GtIcons.recordVoiceOver, null, tint = Gt.colors.textAccent, size = 18.dp) },
+                        )
                     }
                 }
                 GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it })

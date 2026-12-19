@@ -40,12 +40,13 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
-import io.github.stopthinkingman.kirok.voice.Fbank
-import io.github.stopthinkingman.kirok.voice.VoiceEmbedder
+import io.github.stopthinkingman.kirok.voice.VoiceLearnRules
+import io.github.stopthinkingman.kirok.voice.VoiceLearner
 import io.github.stopthinkingman.kirok.voice.VoiceModelException
+import io.github.stopthinkingman.kirok.voice.VoiceStore
+import androidx.compose.material3.OutlinedTextField
 import io.github.stopthinkingman.kirok.voice.VoiceModelSpec
 import io.github.stopthinkingman.kirok.voice.VoiceModels
-import io.github.stopthinkingman.kirok.voice.VoiceThresholds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -146,6 +147,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
             }
         }
         SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open("voices") })
+        SettingsRow("다른 사람 목소리 등록", chevron = true, onClick = { open("voices/add") })
         SettingsRow("내 목소리 등록", chevron = true, onClick = {
             if (!g.voiceModels.isReady(spec)) {
                 say("음성 모델을 먼저 내려받아 주세요")
@@ -197,52 +199,56 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
     )
 }
 
-/** 10-second read-aloud enrollment entirely in memory (no audio file written). */
+/**
+ * Read-aloud enrollment entirely in memory (no audio file written): records until 5 s of voiced speech is captured
+ * (silence does not count; gives up after 15 s). [isSelf] = "내 목소리"; otherwise the sheet asks for a name.
+ */
 @SuppressLint("MissingPermission")
 @Composable
-fun VoiceEnrollSheet(spec: VoiceModelSpec, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+fun VoiceEnrollSheet(
+    spec: VoiceModelSpec,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit,
+    isSelf: Boolean = true,
+    selfNames: Set<String> = emptySet(),
+) {
     val context = LocalContext.current
     val g = context.graph
     val scope = rememberCoroutineScope()
-    val elapsedFlow = remember { MutableStateFlow(0) }
-    val elapsed by elapsedFlow.collectAsState()
+    val voicedFlow = remember { MutableStateFlow(0L) }
+    val voicedMs by voicedFlow.collectAsState()
     var recording by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var name by remember { mutableStateOf("") }
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
+    val target = VoiceLearnRules.MIN_SPEECH_MS
+    val seconds = target / 1000
 
     fun start() {
         if (recording) return
+        if (!isSelf) VoiceLearnRules.nameProblem(name, selfNames)?.let { error = it; return }
+        if (!g.voiceModels.isReady(spec)) { error = "음성 모델을 먼저 내려받아 주세요"; return }
         error = null
         recording = true
         job = scope.launch {
             try {
-                val embedding = withContext(Dispatchers.IO) {
-                    val samples = recordTenSeconds { frames -> elapsedFlow.value = frames }
-                    require(samples.isNotEmpty()) { "녹음된 소리가 없습니다" }
-                    val modelFile = g.voiceModels.modelFile(spec)
-                    require(modelFile.isFile) { "음성 모델이 없습니다" }
-                    VoiceEmbedder.open(modelFile.toPath()).use { embedder ->
-                        embedder.embedSamples(samples)
-                    } to samples.size
+                val (samples, count) = withContext(Dispatchers.IO) { recordVoiced { voicedFlow.value = it } }
+                val problem = g.voiceLearner.enrollRecorded(if (isSelf) VoiceLearner.SELF_NAME else name, samples, count, isSelf)
+                if (problem != null) error = problem
+                else {
+                    onDone(if (isSelf) "내 목소리를 등록했습니다" else "${name.trim()} 목소리를 기억했어요")
+                    onDismiss()
                 }
-                val (vector, frames) = embedding
-                val profileId = g.voiceStore.ensureProfile("나", isSelf = true)
-                g.voiceStore.addSample(
-                    profileId, spec.id, vector, VoiceThresholds.CHANNEL_MIC,
-                    frames * 1000L / Fbank.SAMPLE_RATE,
-                )
-                onDone("내 목소리를 등록했습니다")
-                onDismiss()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 error = e.message ?: "녹음 등록에 실패했습니다"
             } finally {
                 recording = false
-                elapsedFlow.value = 0
+                voicedFlow.value = 0
                 job = null
             }
         }
@@ -253,54 +259,68 @@ fun VoiceEnrollSheet(spec: VoiceModelSpec, onDismiss: () -> Unit, onDone: (Strin
         if (granted) start() else error = "마이크 권한이 필요합니다"
     }
 
-    GtBottomSheet({ if (!recording) onDismiss() }, "내 목소리 등록") {
+    GtBottomSheet({ if (!recording) onDismiss() }, if (isSelf) "내 목소리 등록" else "직접 녹음") {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("10초 동안 평소 목소리로 문장을 읽어 주세요. 녹음은 메모리에서만 처리하고 파일로 저장하지 않습니다.", style = MaterialTheme.typography.bodySmall)
-            val seconds = elapsed / Fbank.SAMPLE_RATE
-            Text(if (recording) "녹음 중… ${seconds}초 / 10초" else "대기 중")
-            if (recording) LinearProgressIndicator({ (elapsed / (Fbank.SAMPLE_RATE * 10f)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+            if (!isSelf) OutlinedTextField(
+                name, { name = it.take(VoiceStore.MAX_NAME) }, Modifier.fillMaxWidth(),
+                singleLine = true, enabled = !recording, label = { Text("이름") },
+            )
+            Text(
+                if (isSelf) "${seconds}초 정도 평소 목소리로 말해 주세요. 파일로 저장하지 않습니다."
+                else "등록할 사람이 ${seconds}초 정도 말하게 해 주세요. 파일로 저장하지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (recording) {
+                Text("듣는 중… ${(voicedMs / 1000).coerceAtMost(seconds)}초 / ${seconds}초")
+                LinearProgressIndicator({ (voicedMs.toFloat() / target).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!recording) {
-                    Button({
-                        if (hasPermission) start() else permission.launch(Manifest.permission.RECORD_AUDIO)
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (error == null) "녹음 시작" else "다시 시도") }
-                } else {
-                    OutlinedButton({ job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("취소") }
-                }
+            if (!recording) {
+                Button({
+                    if (hasPermission) start() else permission.launch(Manifest.permission.RECORD_AUDIO)
+                }, modifier = Modifier.fillMaxWidth(), enabled = isSelf || name.isNotBlank()) { Text(if (error == null) "녹음 시작" else "다시 시도") }
+            } else {
+                OutlinedButton({ job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("취소") }
             }
         }
     }
 }
 
-/** Records 10 s of 16 kHz mono PCM16 into memory. Runs on the IO dispatcher. */
-private suspend fun recordTenSeconds(onFrames: (Int) -> Unit): FloatArray {
+/**
+ * Records 16 kHz mono PCM16 into memory until [VoiceLearnRules.MIN_SPEECH_MS] of voiced audio is captured or
+ * [VoiceLearnRules.MAX_RECORD_MS] passes. Runs on the IO dispatcher. Returns the samples and the filled count.
+ */
+private suspend fun recordVoiced(onVoicedMs: (Long) -> Unit): Pair<FloatArray, Int> {
     val rate = 16_000
-    val target = rate * 10
+    val capacity = (rate * VoiceLearnRules.MAX_RECORD_MS / 1000).toInt()
     val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     val bufferSize = maxOf(minBuf, rate * 2)
     val recorder = AudioRecord(
         MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferSize,
     )
-    val samples = ShortArray(target)
+    val samples = FloatArray(capacity)
     var count = 0
+    var lastCheck = 0
     try {
         require(recorder.state == AudioRecord.STATE_INITIALIZED) { "마이크를 열 수 없습니다" }
         recorder.startRecording()
         val buf = ShortArray(1600)
-        while (count < target) {
+        while (count < capacity) {
             currentCoroutineContext().ensureActive()
-            val n = recorder.read(buf, 0, minOf(buf.size, target - count))
+            val n = recorder.read(buf, 0, minOf(buf.size, capacity - count))
             if (n < 0) throw IllegalStateException("녹음에 실패했습니다")
-            if (n > 0) {
-                System.arraycopy(buf, 0, samples, count, n)
-                count += n
-                onFrames(count)
+            for (i in 0 until n) samples[count + i] = buf[i] / 32768f
+            count += n
+            if (count - lastCheck >= rate / 4) { // re-evaluate voiced time every 250 ms
+                lastCheck = count
+                val voiced = VoiceLearnRules.voicedMs(samples, count)
+                onVoicedMs(voiced)
+                if (voiced >= VoiceLearnRules.MIN_SPEECH_MS) break
             }
         }
     } finally {
         runCatching { recorder.stop() }
         runCatching { recorder.release() }
     }
-    return FloatArray(count) { samples[it] / 32768f }
+    return samples to count
 }

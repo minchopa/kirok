@@ -49,8 +49,8 @@ val PLAYBACK_SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 fun speedLabel(s: Float): String = "${Math.round(s * 100) / 100.0}x"
 
 /**
- * Bottom-pinned player: draggable seek bar + current/total time + 15 s back · play/pause · 15 s forward · speed.
- * Pure UI; the screen owns the ExoPlayer.
+ * Bottom-pinned player: draggable seek bar + current/total time + 10 s back · play/pause · 10 s forward · speed.
+ * Pure UI; playback lives in the app-wide media session.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,14 +116,14 @@ fun GtPlayerBar(
                         style = Gt.type.caption.tnum(), color = c.textSecondary, modifier = Modifier.width(96.dp),
                     )
                     if (!compact) Spacer(Modifier.weight(1f))
-                    SkipButton(back = true) { onSkip(-15_000) }
+                    SkipButton(back = true) { onSkip(-10_000) }
                     Box(
                         Modifier.padding(horizontal = GtSpace.sm).size(52.dp).clip(GtShapes.full).background(c.accent)
                             .clickable(role = Role.Button, onClick = onTogglePlay)
                             .semantics { contentDescription = if (playing) "일시정지" else "재생" },
                         contentAlignment = Alignment.Center,
                     ) { GtIcon(if (playing) GtIcons.pause else GtIcons.play, null, tint = c.onAccent, size = 30.dp) }
-                    SkipButton(back = false) { onSkip(15_000) }
+                    SkipButton(back = false) { onSkip(10_000) }
                     if (onMark != null) Box(
                         Modifier.size(GtSpace.touch).clip(GtShapes.full)
                             .combinedClickable(onClick = onMark, onLongClick = onMarkLong)
@@ -145,10 +145,10 @@ private fun SkipButton(back: Boolean, onClick: () -> Unit) {
     val c = Gt.colors
     Box(
         Modifier.size(GtSpace.touch).clip(GtShapes.full).clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = if (back) "15초 뒤로" else "15초 앞으로" },
+            .semantics { contentDescription = if (back) "10초 뒤로" else "10초 앞으로" },
         contentAlignment = Alignment.Center,
     ) {
         GtIcon(GtIcons.replay, null, tint = c.textPrimary, size = 30.dp, modifier = if (back) Modifier else Modifier.scale(scaleX = -1f, scaleY = 1f))
-        Text("15", style = Gt.type.caption.copy(fontSize = 9.sp).tnum(), color = c.textPrimary, modifier = Modifier.offset(y = 1.dp))
+        Text("10", style = Gt.type.caption.copy(fontSize = 9.sp).tnum(), color = c.textPrimary, modifier = Modifier.offset(y = 1.dp))
     }
 }

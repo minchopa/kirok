@@ -59,11 +59,15 @@ class AppGraph(context: Context) {
     val deletes: DeleteCoordinator by lazy {
         DeleteCoordinator(appContext, recordings, (appContext as KirokApp).appScope)
     }
+    /** Recording playback through the media session service (notification, lock screen, mini player). */
+    val playback by lazy { io.github.stopthinkingman.kirok.playback.PlaybackController(appContext) }
     /** v0.4.1 local voice fingerprint. */
     val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(db) }
     val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(appContext, http) { settings.current().wifiOnly } }
     val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }
     val voiceIdentifier by lazy { io.github.stopthinkingman.kirok.voice.VoiceIdentifier(this) }
+    /** Zero-friction voice learning (rename → remember, call chip, add-someone screen). */
+    val voiceLearner by lazy { io.github.stopthinkingman.kirok.voice.VoiceLearner(this, (appContext as KirokApp).appScope) }
     /** v0.5.0 on-device transcription catalog and model manager. */
     val sttCatalog by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttCatalog.load(appContext) }
     val sttModels by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelManager(appContext, http, sttCatalog) { settings.current().wifiOnly } }

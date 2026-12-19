@@ -56,6 +56,13 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL ORDER BY dateAddedSec DESC, id DESC")
     fun observeAll(): Flow<List<RecordingEntity>>
 
+    /** Recent diarized transcripts (voice registration: unregistered speakers). */
+    @Query(
+        "SELECT * FROM recordings WHERE deletedAtMs IS NULL AND diarized = 1 AND transcriptJson IS NOT NULL " +
+            "ORDER BY COALESCE(recordedAtMs, dateAddedSec * 1000) DESC, id DESC LIMIT :limit",
+    )
+    suspend fun recentDiarized(limit: Int): List<RecordingEntity>
+
     @Query(
         "SELECT recordings.* FROM recordings JOIN recordings_fts ON recordings.id = recordings_fts.rowid " +
             "WHERE recordings_fts MATCH :query AND recordings.deletedAtMs IS NULL ORDER BY recordings.dateAddedSec DESC",

@@ -11,8 +11,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +58,23 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
     private fun kotlinx.coroutines.flow.Flow<Long?>.flatMapLatestCompat() =
         flatMapLatest { id -> if (id == null) flowOf(emptyList()) else g.moments.observeSession(id) }
 
+    /** Waveform bars for this session; kept here so a rotation or theme change does not wipe the history. */
+    val bars: StateFlow<List<Float>> = run {
+        val out = kotlinx.coroutines.flow.MutableStateFlow(emptyList<Float>())
+        viewModelScope.launch {
+            var session: Long? = null
+            var lastPos = -1L
+            ui.collect { s ->
+                if (s.sessionId != session || s.status == RecorderService.Status.STARTING) { session = s.sessionId; lastPos = -1L; out.value = emptyList() }
+                if (s.status == RecorderService.Status.RECORDING && s.positionMs != lastPos) {
+                    lastPos = s.positionMs
+                    out.value = RecorderUiRules.append(out.value, s.level)
+                }
+            }
+        }
+        out
+    }
+
     fun note(tMs: Long, text: String) {
         val id = ui.value.sessionId ?: return
         viewModelScope.launch { g.moments.mark(null, id, tMs, text, MomentEntity.ORIGIN_LIVE) }
@@ -103,6 +118,7 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 /** §5.1 recording screen. Starting is only possible from here (a visible activity). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderViewModel = viewModel()) {
     val context = LocalContext.current
@@ -156,56 +172,47 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
     }
     LaunchedEffect(ui.message) { ui.message?.let { snackbar.showSnackbar(it); RecorderService.clearMessage() } }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onBack) { Text("←") }
-                Text(
-                    when (ui.status) {
-                        RecorderService.Status.IDLE -> "현장 녹음"
-                        RecorderService.Status.STARTING -> "녹음 준비 중…"
-                        RecorderService.Status.RECORDING -> "녹음 중"
-                        RecorderService.Status.PAUSED -> "일시정지"
-                        RecorderService.Status.SAVING -> "저장 중…"
-                    },
-                    style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
+    val autoTranscribe by produceState(true) { value = context.graph.settings.current().recordAutoProcess }
+    var momentsOpen by remember { mutableStateOf(false) }
+    val bars by vm.bars.collectAsState()
+    RecorderLayout(
+        ui = ui,
+        bars = bars,
+        autoTranscribe = autoTranscribe,
+        momentCount = moments.size,
+        problem = ui.pausedReason ?: preError,
+        snackbar = snackbar,
+        onClose = onBack,
+        onCenter = {
+            when (RecorderUiRules.center(ui.status)) {
+                RecorderUiRules.Center.RECORD -> requestStart()
+                RecorderUiRules.Center.STOP -> RecorderService.send(context, RecorderService.ACTION_STOP)
+                RecorderUiRules.Center.BUSY -> Unit
+            }
+        },
+        onPauseResume = {
+            RecorderService.send(context, if (ui.status == RecorderService.Status.PAUSED) RecorderService.ACTION_RESUME else RecorderService.ACTION_PAUSE)
+        },
+        onTrailing = {
+            if (RecorderUiRules.active(ui.status)) RecorderService.send(context, RecorderService.ACTION_STOP) else onBack()
+        },
+        onMark = { RecorderService.send(context, RecorderService.ACTION_MARK) },
+        // The note's time is when the sheet opened, not when typing finished (§5.5).
+        onNote = { noteAt = ui.positionMs },
+        onPhoto = { photoAt = ui.positionMs },
+        onMoments = { momentsOpen = true },
+    )
+
+    if (momentsOpen) {
+        io.github.stopthinkingman.kirok.ui.components.GtBottomSheet(onDismiss = { momentsOpen = false }, title = "표시 ${moments.size}개") {
+            if (moments.isEmpty()) Text("아직 표시가 없어요", modifier = Modifier.padding(16.dp))
+            moments.sortedByDescending { it.tMs }.forEach { m ->
+                ListItem(
+                    headlineContent = { Text(m.text ?: if (m.photoPath != null) "(사진)" else "표시") },
+                    leadingContent = { Text("⚑ " + TranscriptFormatter.timestamp(m.tMs)) },
+                    supportingContent = m.photoText?.let { t -> { Text(t.take(60), maxLines = 1) } },
+                    trailingContent = { TextButton({ vm.deleteMoment(m.id) }) { Text("삭제") } },
                 )
-                Text("● " + TranscriptFormatter.timestamp(ui.positionMs), style = MaterialTheme.typography.titleMedium)
-            }
-            Spacer(Modifier.height(24.dp))
-            LinearProgressIndicator(progress = { ui.level }, modifier = Modifier.fillMaxWidth().height(12.dp))
-            ui.pausedReason?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-            preError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-            Spacer(Modifier.height(16.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(moments.sortedByDescending { it.tMs }, key = { it.id }) { m ->
-                    ListItem(
-                        headlineContent = { Text(m.text ?: if (m.photoPath != null) "(사진)" else "표시") },
-                        leadingContent = { Text("⚑ " + TranscriptFormatter.timestamp(m.tMs)) },
-                        supportingContent = m.photoText?.let { t -> { Text(t.take(60), maxLines = 1) } },
-                        trailingContent = { TextButton({ vm.deleteMoment(m.id) }) { Text("삭제") } },
-                    )
-                }
-            }
-            val active = ui.status == RecorderService.Status.RECORDING || ui.status == RecorderService.Status.PAUSED
-            if (active) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ RecorderService.send(context, RecorderService.ACTION_MARK) }) { Text("⚑ 표시") }
-                    // The note's time is when the sheet opened, not when typing finished (§5.5).
-                    OutlinedButton({ noteAt = ui.positionMs }) { Text("메모") }
-                    OutlinedButton({ photoAt = ui.positionMs }) { Text("사진") }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (ui.status == RecorderService.Status.PAUSED) Button({ RecorderService.send(context, RecorderService.ACTION_RESUME) }) { Text("▶ 재개") }
-                    else FilledTonalButton({ RecorderService.send(context, RecorderService.ACTION_PAUSE) }) { Text("⏸ 일시정지") }
-                    Button({ RecorderService.send(context, RecorderService.ACTION_STOP) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("■ 종료") }
-                }
-            } else if (ui.status == RecorderService.Status.IDLE) {
-                Button(::requestStart, Modifier.fillMaxWidth().height(56.dp)) { Text("● 녹음 시작") }
-                Text("녹음은 기기의 Recordings/Kirok 폴더에 저장됩니다", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-            } else {
-                CircularProgressIndicator()
             }
         }
     }

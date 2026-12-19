@@ -111,6 +111,8 @@ class RecorderService : Service() {
     @SuppressLint("MissingPermission")
     private fun start(title: String?) {
         if (running) return
+        // Recording and playback never overlap: pause whatever recording is playing.
+        runCatching { graph.playback.pause() }
         // Must call startForeground promptly after startForegroundService, even if we bail out right after.
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(Ui(Status.RECORDING)), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)

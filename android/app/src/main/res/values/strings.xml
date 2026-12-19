@@ -92,4 +92,9 @@
     <string name="help_key">Gemini API 키 발급 안내</string>
     <string name="help_key_sub">Google AI Studio 열기</string>
     <string name="help_disclaimer">Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다.</string>
+    <!-- Recording playback (media notification) -->
+    <string name="playback_channel">녹음 재생</string>
+    <string name="playback_back10">10초 뒤로</string>
+    <string name="playback_fwd10">10초 앞으로</string>
+    <string name="playback_close">닫기</string>
 </resources>

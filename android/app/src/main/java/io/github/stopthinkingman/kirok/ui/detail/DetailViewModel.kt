@@ -137,6 +137,50 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     val edits: StateFlow<List<TranscriptEditEntity>> = g.db.transcriptEdits().observe(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Two-person call: "○○ 목소리로 기억하기" (one tap names the other speaker and remembers the voice). */
+    val voiceChip: StateFlow<io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip?> = combine(
+        data, g.recordings.observeAliases(id), speakerVoices, voiceProfiles, combine(g.settings.settings, edits) { s, e -> s to e },
+    ) { d, aliasRows, voices, profiles, (s, editRows) ->
+        val rec = d?.rec ?: return@combine null
+        val t = d.transcript ?: return@combine null
+        if (!rec.diarized) return@combine null
+        val spec = io.github.stopthinkingman.kirok.voice.VoiceModels.byId(s.voiceModelId) ?: io.github.stopthinkingman.kirok.voice.VoiceModels.default
+        val effective = io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(t, editRows)
+        val speakers = io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(effective)
+        val effectiveBy = effective.associateBy { it.wordStart }
+        val utterances = t.utterances().map { u ->
+            io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Utterance(effectiveBy[u.wordStart]?.speaker ?: u.speaker, u.startMs, u.endMs)
+        }
+        val hasAudio = !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec.mediaUri)
+        val aliasBy = aliasRows.associateBy { it.speaker }
+        val voiceBy = voices.associateBy { it.speaker }
+        val self = profiles.filter { it.isSelf }
+        io.github.stopthinkingman.kirok.voice.VoiceLearnRules.oneTapChip(
+            enabled = s.voiceIdEnabled,
+            modelReady = g.voiceModels.isReady(spec),
+            isCall = rec.source == io.github.stopthinkingman.kirok.data.model.RecordingSource.CALL || rec.type == RecordingType.CALL,
+            counterpart = rec.counterpart,
+            speakers = speakers.map { sp ->
+                io.github.stopthinkingman.kirok.voice.VoiceLearnRules.SpeakerState(
+                    sp, aliasBy[sp]?.alias.orEmpty(), aliasBy[sp]?.profileId, voiceBy[sp]?.decision, voiceBy[sp]?.matchedProfileId,
+                )
+            },
+            selfProfileIds = self.map { it.id }.toSet(),
+            selfNames = self.map { it.name }.toSet() + "나",
+            canLearn = { sp ->
+                io.github.stopthinkingman.kirok.voice.VoiceLearnRules.learnable(
+                    voiceBy[sp]?.decision, hasAudio, io.github.stopthinkingman.kirok.voice.VoiceLearnRules.spansFor(utterances, sp).totalMs,
+                )
+            },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun acceptVoiceChip(chip: io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip) = viewModelScope.launch {
+        val outcome = g.voiceLearner.nameAndLearn(id, chip.speaker, chip.name, announce = true)
+        if (!outcome.learned) _events.tryEmit(DetailEvent.Message("${chip.name}(으)로 이름을 저장했어요 · 목소리는 말소리가 더 필요해요"))
+    }
+
+
     val templates: StateFlow<List<SummaryTemplateEntity>> = g.db.summaryTemplates().observeActive()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -256,13 +300,9 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         _events.tryEmit(DetailEvent.Message("발화 ${n}개를 고쳤습니다"))
     }
     suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
-    fun saveAliases(names: Map<String, String>, rememberVoice: Set<String> = emptySet()) = viewModelScope.launch {
-        for ((sp, n) in names) {
-            val saved = if (sp in rememberVoice) runCatching {
-                g.voiceStore.registerSpeakerVoice(id, sp, n, decision = io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO)
-            }.getOrNull() else null
-            if (saved == null) g.recordings.setAlias(id, sp, n)
-        }
+    /** Names save immediately; each named speaker's voice is remembered in the background (no checkbox). */
+    fun saveAliases(names: Map<String, String>) {
+        for ((sp, n) in names) g.voiceLearner.renameInBackground(id, sp, n)
     }
 
     fun acceptVoiceCandidate(speaker: String, profileId: Long) = viewModelScope.launch {
@@ -277,8 +317,9 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     }
 
     fun registerSelfVoice(speaker: String) = viewModelScope.launch {
-        val ok = runCatching { g.voiceStore.registerSpeakerVoice(id, speaker, "나", isSelf = true, decision = io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO) }.getOrNull()
-        _events.tryEmit(DetailEvent.Message(if (ok != null) "내 목소리로 등록했습니다" else "이 화자의 음성 지문이 없어 등록할 수 없어요"))
+        g.recordings.setAlias(id, speaker, "나")
+        val ok = runCatching { g.voiceLearner.learn(id, speaker, "나", isSelf = true).learned }.getOrDefault(false)
+        _events.tryEmit(DetailEvent.Message(if (ok) "내 목소리로 등록했습니다" else "이 화자는 말소리가 짧아 목소리를 등록하지 못했어요"))
     }
 
     // ---- moments (§6.3)
@@ -305,8 +346,15 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     }
 
     // ---- speakers
-    fun rename(speaker: String, alias: String) = viewModelScope.launch { g.recordings.setAlias(id, speaker, alias) }
-    fun swap(a: String, b: String, defA: String, defB: String) = viewModelScope.launch { g.recordings.swapAliases(id, a, b, defA, defB) }
+    fun rename(speaker: String, alias: String) { g.voiceLearner.renameInBackground(id, speaker, alias) }
+    /** Swap two names; remembered voices follow the names (un-learned from the old profile, learned for the new). */
+    fun swap(a: String, b: String, defA: String, defB: String) = viewModelScope.launch {
+        val m = g.recordings.aliases(id)
+        val aliasA = m[a]?.takeIf { it.isNotBlank() } ?: defA
+        val aliasB = m[b]?.takeIf { it.isNotBlank() } ?: defB
+        g.voiceLearner.renameInBackground(id, a, aliasB)
+        g.voiceLearner.renameInBackground(id, b, aliasA)
+    }
 
     // ---- processing
     fun resummarize(template: RecordingType, provider: String?, includeMap: Boolean) = viewModelScope.launch {

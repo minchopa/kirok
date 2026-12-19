@@ -168,6 +168,7 @@ private fun CheckLine(label: String, value: String, ok: Boolean) {
 }
 
 /** Settings > 전사 엔진 > 이 폰에서 전사(무료): model cards, downloads, progress, delete and charge-only option. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, onboarding: Boolean = false) {
     val context = LocalContext.current
@@ -187,6 +188,21 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
 
     fun say(text: String) {
         scope.launch { messages?.showSnackbar(text) }
+    }
+
+    if (speakerSheet) {
+        GtBottomSheet(onDismiss = { speakerSheet = false }, title = "화자 수") {
+            listOf(0, 2, 3, 4, 5, 6).forEach { n ->
+                GtListRow(
+                    if (n == 0) "자동" else "${n}명",
+                    trailing = { RadioButton(selected = s.diarizeSpeakers == n, onClick = null) },
+                    onClick = {
+                        speakerSheet = false
+                        scope.launch { repo.setOnDeviceDiarizeSpeakers(n) }
+                    },
+                )
+            }
+        }
     }
 
     deleteTarget?.let { model ->

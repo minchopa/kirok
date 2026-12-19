@@ -104,6 +104,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
 
     suspend fun deleteProfile(profileId: Long) = db.withTransaction {
         db.voiceProfiles().get(profileId) ?: return@withTransaction
+        db.speakerVoices().undecideFor(profileId)
         db.speakerAliases().clearProfileLinks(profileId)
         db.speakerVoices().clearProfile(profileId)
         db.voiceSamples().deleteForProfile(profileId)
@@ -131,6 +132,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
 
     suspend fun deleteAll() = db.withTransaction {
         val ids = db.voiceProfiles().all().map { it.id }
+        ids.forEach { db.speakerVoices().undecideFor(it) }
         ids.forEach { db.speakerAliases().clearProfileLinks(it) }
         ids.forEach { db.speakerVoices().clearProfile(it) }
         db.voiceSamples().all().forEach { db.voiceSamples().delete(it.id) }
@@ -214,6 +216,9 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         profileId: Long, modelId: String, vector: FloatArray, channel: String, speechMs: Long, now: Long,
     ) {
         val normalized = VoiceMath.l2Normalize(vector)
+        // Re-saving the same speaker (renaming twice, the chip after a rename) must not stack identical samples.
+        val existing = db.voiceSamples().listForProfile(profileId).filter { it.modelId == modelId }
+        if (existing.any { VoiceLearnRules.sameSample(decodeVector(it.vector, it.dim), normalized) }) return
         db.voiceSamples().insert(
             VoiceSampleEntity(
                 profileId = profileId, modelId = modelId, dim = normalized.size,
@@ -226,6 +231,27 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
                 .take(all.size - MAX_SAMPLES_PER_PROFILE)
                 .forEach { db.voiceSamples().delete(it.id) }
         }
+    }
+
+    /**
+     * Un-learn: the user renamed a speaker that had been remembered as [profileId]. Removes that speaker's clip from
+     * the profile (matched by model and an essentially identical vector) and drops the profile when nothing is left
+     * of it (no samples and no linked names).
+     */
+    suspend fun forgetSpeakerSample(profileId: Long, recordingId: Long, speaker: String) = db.withTransaction {
+        val sv = db.speakerVoices().get(recordingId, speaker) ?: return@withTransaction
+        val vector = VoiceMath.l2Normalize(decodeVector(sv.vector, sv.dimForVector()))
+        db.voiceSamples().listForProfile(profileId)
+            .filter { it.modelId == sv.modelId && VoiceLearnRules.sameSample(decodeVector(it.vector, it.dim), vector) }
+            .forEach { db.voiceSamples().delete(it.id) }
+        // registerSpeakerVoice marks the decision without a matched id, so an unmatched AUTO came from that link too.
+        if (sv.matchedProfileId == profileId || (sv.matchedProfileId == null && sv.decision == VoiceMatcher.DECISION_AUTO)) {
+            db.speakerVoices().setDecision(recordingId, speaker, VoiceMatcher.DECISION_NONE)
+        }
+        val profile = db.voiceProfiles().get(profileId) ?: return@withTransaction
+        if (!profile.isSelf && db.voiceSamples().listForProfile(profileId).isEmpty() &&
+            db.speakerAliases().recordingIdsForProfile(profileId).isEmpty()
+        ) db.voiceProfiles().delete(profileId)
     }
 
     /** SpeakerVoiceEntity has no dim column: derive it from the blob length. */

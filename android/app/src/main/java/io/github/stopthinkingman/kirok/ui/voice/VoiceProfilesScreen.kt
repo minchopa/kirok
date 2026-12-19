@@ -35,6 +35,7 @@ import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtCard
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
+import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
 import io.github.stopthinkingman.kirok.voice.VoiceNameTaken
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
 
 /** 설정 > 화자 및 음성 지문 > 등록된 목소리: 목록, 이름 변경(별칭 전파), 삭제(별칭 글자 유지·연결 해제), 병합, 전체 삭제. */
 @Composable
-fun VoiceProfilesScreen(onBack: () -> Unit) {
+fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
     val context = LocalContext.current
     val g = context.graph
     val scope = rememberCoroutineScope()
@@ -63,8 +64,11 @@ fun VoiceProfilesScreen(onBack: () -> Unit) {
                 "내 목소리와 통화·회의에서 식별된 상대방 목소리가 함께 저장됩니다.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            GtCard(Modifier.fillMaxWidth()) {
+                GtListRow("다른 사람 목소리 등록", chevron = true, onClick = onAddOther)
+            }
             if (profiles.isEmpty()) {
-                Text("아직 등록된 목소리가 없습니다. 화자 이름을 저장할 때 '이 목소리 기억하기'를 켜면 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
+                Text("아직 등록된 목소리가 없습니다. 녹음에서 화자 이름을 저장하면 자동으로 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
             }
             profiles.forEach { p ->
                 val samples by g.voiceStore.observeSamples(p.id).collectAsState(initial = emptyList())
