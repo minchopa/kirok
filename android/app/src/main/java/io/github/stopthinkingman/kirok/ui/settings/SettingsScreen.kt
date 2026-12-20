@@ -84,7 +84,7 @@ enum class SettingsSection(val route: String, val title: String) {
     }
 }
 
-const val PRIVACY_POLICY_URL = "https://github.com/Stopthinkingman/kirok/blob/main/PRIVACY_POLICY.md"
+const val PRIVACY_POLICY_URL = "https://github.com/minchopa/kirok/blob/main/PRIVACY_POLICY.md"
 
 /** Settings home (iOS style): status banner + category rows. Every detail lives in a [SettingsSection] sub-screen. */
 @Composable

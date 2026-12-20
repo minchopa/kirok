@@ -50,7 +50,7 @@ android {
         create("github") {
             dimension = "distribution"
             buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
-            buildConfigField("String", "GITHUB_REPO", "\"Stopthinkingman/kirok\"")
+            buildConfigField("String", "GITHUB_REPO", "\"minchopa/kirok\"")
         }
         create("play") {
             dimension = "distribution"

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "gemini": {
+    "defaultModel": "gemini-transcribe-1",
+    "models": [
+      {
+        "id": "gemini-transcribe-1",
+        "label": "Gemini Transcribe 1",
+        "microsPerMinute": 3200,
+        "diarizeMaxMs": 900000,
+        "maxAudioMs": null,
+        "minAppVersion": 1
+      }
+    ]
+  },
+  "mai": {
+    "defaultModel": "mai-transcribe-2.5",
+    "models": [
+      {
+        "id": "mai-transcribe-2.5",
+        "label": "MAI-Transcribe 2.5",
+        "openRouterId": "microsoft/mai-transcribe-2.5",
+        "azureModel": "MAI-Transcribe-2.5",
+        "microsPerMinute": 1667,
+        "diarizeMaxMs": 7200000,
+        "maxAudioMs": 7200000,
+        "minAppVersion": 1
+      }
+    ]
+  }
+}

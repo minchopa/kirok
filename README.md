@@ -56,7 +56,7 @@ Kirok 자체는 무료입니다. 전사는 이 폰에서 무료(온디바이스)
 
 ## 설치
 
-1. [Releases](https://github.com/Stopthinkingman/kirok/releases)에서 APK를 받아 설치합니다(Google Play 출시 예정).
+1. [Releases](https://github.com/minchopa/kirok/releases)에서 APK를 받아 설치합니다(Google Play 출시 예정).
 2. 요약까지 쓰려면 같은 Releases에서 PC용 `kirok-bridge`를 받습니다(Linux·macOS·Windows, amd64·arm64).
 
 직접 빌드하려면 [`android/README.md`](android/README.md)와 [`bridge/README.md`](bridge/README.md)를 참고하세요.

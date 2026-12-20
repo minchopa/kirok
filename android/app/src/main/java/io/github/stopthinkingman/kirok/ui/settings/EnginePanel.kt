@@ -169,7 +169,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
                 }
             }
         }) { Text("연결 다시 확인") }
-        if (!ready) TextButton({ openUrl(context, "https://github.com/Stopthinkingman/kirok/tree/main/bridge") }) { Text("PC 설정 방법") }
+        if (!ready) TextButton({ openUrl(context, "https://github.com/minchopa/kirok/tree/main/bridge") }) { Text("PC 설정 방법") }
         if (!onboarding && !s.bridgeConfigured) io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection(s.bridgeUrl, s.bridgeToken)
     }
 }

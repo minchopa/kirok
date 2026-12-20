@@ -61,7 +61,7 @@ data class ModelCatalog(
 
     companion object {
         const val SUPPORTED_SCHEMA = 1
-        const val DEFAULT_URL = "https://raw.githubusercontent.com/Stopthinkingman/kirok/main/models.json"
+        const val DEFAULT_URL = "https://raw.githubusercontent.com/minchopa/kirok/main/models.json"
         const val REFRESH_INTERVAL_MS = 24L * 60 * 60 * 1000
         private const val MAX_MICROS_PER_MINUTE = 10_000_000L
 

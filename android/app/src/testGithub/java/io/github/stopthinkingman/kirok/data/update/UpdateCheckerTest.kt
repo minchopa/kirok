@@ -65,7 +65,7 @@ class UpdateCheckerTest {
         val release = UpdateChecker(client).latest("0.2.0")!!
         val request = server.takeRequest()
         assertEquals("GET", request.method)
-        assertEquals("/repos/Stopthinkingman/kirok/releases/latest", request.path)
+        assertEquals("/repos/minchopa/kirok/releases/latest", request.path)
         assertEquals("application/vnd.github+json", request.getHeader("Accept"))
         assertEquals("0.2.1", release.version)
         assertEquals("https://github.com/$apk", release.apk.toString())

@@ -82,7 +82,7 @@ private fun BridgeGuide() {
             if (expanded) {
                 Text(stringResource(R.string.bridge_download))
                 GtButton(stringResource(R.string.bridge_link), {
-                    val uri = Uri.parse("https://github.com/Stopthinkingman/kirok/blob/main/bridge/README.md")
+                    val uri = Uri.parse("https://github.com/minchopa/kirok/blob/main/bridge/README.md")
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                         .onFailure { Toast.makeText(context, "브라우저를 열 수 없습니다", Toast.LENGTH_SHORT).show() }
                 }, variant = ButtonVariant.Secondary)

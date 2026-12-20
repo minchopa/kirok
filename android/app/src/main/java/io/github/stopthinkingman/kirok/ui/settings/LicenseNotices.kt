@@ -11,7 +11,7 @@ object LicenseNotices {
     data class Entry(val name: String, val license: String, val url: String, val note: String = "")
     data class Section(val title: String, val entries: List<Entry>)
 
-    const val FULL_NOTICES_URL = "https://github.com/Stopthinkingman/kirok/blob/main/THIRD_PARTY_NOTICES.md"
+    const val FULL_NOTICES_URL = "https://github.com/minchopa/kirok/blob/main/THIRD_PARTY_NOTICES.md"
 
     val libraries = listOf(
         Entry("sherpa-onnx", "Apache-2.0", "https://github.com/k2-fsa/sherpa-onnx",
