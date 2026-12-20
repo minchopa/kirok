@@ -34,8 +34,11 @@ object EngineRef {
 }
 
 enum class Billing { NOT_BILLED, UNKNOWN }
-class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED) :
+open class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED) :
     Exception(messageKo)
+
+/** On-device: recognition is done and checkpointed; diarization of this long recording waits for charging. */
+class WaitForChargeException : EngineException("충전 중 화자 분리 대기", retryable = true)
 
 interface TranscribeEngine {
     val id: SttEngineId

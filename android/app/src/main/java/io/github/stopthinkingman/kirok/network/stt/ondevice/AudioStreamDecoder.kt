@@ -14,7 +14,8 @@ class AudioDecodeException(message: String, cause: Throwable? = null) : Exceptio
 
 /**
  * Streams any MediaExtractor/MediaCodec-readable audio file as 16 kHz mono float chunks. Never loads the whole
- * recording into memory; callers (VAD + recognizer) get ~100 ms chunks and can checkpoint between them.
+ * recording into memory; callers (VAD + recognizer) get fixed-size chunks and can checkpoint between them.
+ * Full chunks reuse one array: [decode]'s callback must not keep it.
  */
 class AudioStreamDecoder(private val context: Context) {
     suspend fun decode(uri: String, chunkSamples: Int = 1600, onChunk: (FloatArray) -> Unit) {
@@ -47,11 +48,25 @@ class AudioStreamDecoder(private val context: Context) {
             var resampler: MonoResampler? = null
             val chunk = FloatArray(chunkSamples)
             var filled = 0
-            fun emitSample(sample: Short) {
-                chunk[filled++] = sample / 32768f
-                if (filled == chunkSamples) {
-                    onChunk(chunk.copyOf(filled))
-                    filled = 0
+            var shorts = ShortArray(0)
+            var floats = FloatArray(0)
+            fun emit(pcm: java.nio.ShortBuffer, r: MonoResampler) {
+                val len = pcm.remaining()
+                if (shorts.size < len) shorts = ShortArray(len)
+                pcm.get(shorts, 0, len)
+                val cap = r.maxOutput(len)
+                if (floats.size < cap) floats = FloatArray(cap)
+                val n = r.processFloat(shorts, len, floats)
+                var i = 0
+                while (i < n) {
+                    val take = minOf(n - i, chunkSamples - filled)
+                    System.arraycopy(floats, i, chunk, filled, take)
+                    filled += take
+                    i += take
+                    if (filled == chunkSamples) {
+                        onChunk(chunk)
+                        filled = 0
+                    }
                 }
             }
 
@@ -82,7 +97,7 @@ class AudioStreamDecoder(private val context: Context) {
                     if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                         if (resampler == null) resampler = MonoResampler(trackRate, trackChannels)
                         val pcm = codec.getOutputBuffer(outIdx)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
-                        resampler.accept(pcm) { emitSample(it) }
+                        emit(pcm, resampler)
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
@@ -97,6 +112,23 @@ class AudioStreamDecoder(private val context: Context) {
             throw AudioDecodeException("오디오를 디코딩할 수 없습니다: ${e.message ?: e.javaClass.simpleName}", e)
         } finally {
             runCatching { decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** Duration of the first audio track from the container, or null when it does not say. */
+    fun durationMs(uri: String): Long? {
+        val extractor = MediaExtractor()
+        return try {
+            openSource(extractor, uri)
+            (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
+                .firstOrNull { it.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/") }
+                ?.takeIf { it.containsKey(MediaFormat.KEY_DURATION) }
+                ?.getLong(MediaFormat.KEY_DURATION)?.div(1000)
+                ?.takeIf { it > 0 }
+        } catch (e: Exception) {
+            null
+        } finally {
             runCatching { extractor.release() }
         }
     }

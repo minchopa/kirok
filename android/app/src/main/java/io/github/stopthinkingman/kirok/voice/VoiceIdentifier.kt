@@ -43,7 +43,7 @@ class VoiceIdentifier(private val graph: AppGraph) {
         val vectors = LinkedHashMap<String, SpeakerVoiceEntity>()
         val matches = LinkedHashMap<String, VoiceMatcher.Match>()
         VoiceEmbedder.open(modelFile.toPath()).use { embedder ->
-            if (embedder.sampleRate != Fbank.SAMPLE_RATE) return
+            if (embedder.sampleRate != VoiceEmbedder.SAMPLE_RATE) return
             for (speaker in picked) {
                 val segmentVectors = mutableListOf<FloatArray>()
                 var channel = VoiceThresholds.CHANNEL_MIC

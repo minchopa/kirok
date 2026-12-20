@@ -21,10 +21,8 @@
 # ---- WorkManager workers are instantiated reflectively ----
 -keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
 
-# ---- ONNX Runtime (JNI classes accessed natively) ----
--keep class ai.onnxruntime.** { *; }
+# ---- JNI: keep native method names ----
 -keepclasseswithmembernames class * { native <methods>; }
--dontwarn ai.onnxruntime.**
 
 # ---- sherpa-onnx (JNI classes accessed natively) ----
 -keep class com.k2fsa.sherpa.onnx.** { *; }

@@ -45,7 +45,7 @@
         "pyannote-segmentation-3.0",
         "campplus-zh-cn-16k-common"
       ],
-      "estimatedRtf": 0.15,
+      "estimatedRtf": 0.19,
       "maxSegmentMs": 28000
     },
     {

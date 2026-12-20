@@ -32,6 +32,25 @@ class UpdateCheckerTest {
         chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
     }.build()
 
+    @Test fun abiSplitAssetsFollowTheDevice() {
+        val split = """
+            {"tag_name":"v0.7.0","assets":[
+              {"name":"kirok-0.7.0-github-release-armeabi-v7a.apk","browser_download_url":"https://github.com/v7a"},
+              {"name":"kirok-0.7.0-github-release.apk","browser_download_url":"https://github.com/arm64"},
+              {"name":"SHA256SUMS","browser_download_url":"https://objects.githubusercontent.com/sums"}
+            ]}
+        """.trimIndent()
+        assertEquals("kirok-0.7.0-github-release.apk", parseRelease(split, "0.6.2", abis = listOf("arm64-v8a", "armeabi-v7a", "armeabi"))!!.name)
+        assertEquals("kirok-0.7.0-github-release-armeabi-v7a.apk", parseRelease(split, "0.6.2", abis = listOf("armeabi-v7a", "armeabi"))!!.name)
+        assertEquals("kirok-0.7.0-github-release.apk", parseRelease(split, "0.6.2", abis = emptyList())!!.name)
+        // A release without the 32-bit asset still offers the main APK.
+        val single = split.replace("kirok-0.7.0-github-release-armeabi-v7a.apk", "notes.txt")
+        assertEquals("kirok-0.7.0-github-release.apk", parseRelease(single, "0.6.2", abis = listOf("armeabi-v7a"))!!.name)
+        // What a 0.6.x updater (first "-github-release.apk" asset) picks from a split release: the arm64 build.
+        val names = listOf("kirok-0.7.0-github-release-armeabi-v7a.apk", "kirok-0.7.0-github-release.apk", "SHA256SUMS")
+        assertEquals(listOf("kirok-0.7.0-github-release.apk"), names.filter { it.startsWith("kirok-") && it.endsWith("-github-release.apk") })
+    }
+
     @Test fun numericVersions() {
         assertTrue(isNewer("v0.2.1", "0.2.0"))
         assertTrue(isNewer("0.10.0", "v0.9.99"))

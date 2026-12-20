@@ -143,6 +143,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             // ForegroundServiceStartNotAllowedException etc.: continue as a normal background job.
         }
 
+        val onDeviceEta = (client as? io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine)?.estimateNote(rec.durationMs)
         val listener = object : TranscribeListener {
             override suspend fun onFileUploaded(remoteFileName: String) {
                 g.recordings.update(id) { it.copy(remoteFileName = remoteFileName) }
@@ -171,6 +172,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 withContext(NonCancellable) {
                     checkNotNull(g.recordings.markInteractionCreated(id, interactionId, rec.durationMs, estimate))
                 }
+                onDeviceEta?.let { eta -> g.recordings.update(id) { it.copy(stateReason = eta) } }
             }
 
             override suspend fun onRemoteFileDeleted(remoteFileName: String) {
@@ -199,7 +201,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         )
         return try {
             val transcript: Transcript = if (resuming) {
-                g.recordings.transition(id, RecordingState.TRANSCRIBING, null) ?: return Outcome.DONE
+                g.recordings.transition(id, RecordingState.TRANSCRIBING, onDeviceEta) ?: return Outcome.DONE
                 try {
                     client.resume(rec.interactionId!!, rec.remoteFileName, listener, audio)
                 } catch (_: BridgeLocalSttClient.MissingJob) {
@@ -227,6 +229,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             throw e
         } catch (_: FolderDisabled) {
             if (resuming) needsAction(rec, s, DetectionFilter.HOLD_REASON) else holdForFolder(rec, s)
+        } catch (_: io.github.stopthinkingman.kirok.network.stt.WaitForChargeException) {
+            g.recordings.transition(id, RecordingState.TRANSCRIBING, "충전 중 화자 분리 대기 (인식은 끝났습니다)")
+            Outcome.DEFERRED_CHARGE
         } catch (e: EngineException) {
             if (engine == SttEngineId.MAI_2_5) g.recordings.clearSubmission(id, e.billing == Billing.NOT_BILLED)
             if (e.retryable && rec.attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {

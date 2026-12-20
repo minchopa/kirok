@@ -28,6 +28,8 @@ data class Transcript(
     val diarized: Boolean = false,
     val engine: String? = null,
     val usageMicros: Long? = null,
+    /** On-device only: why speaker diarization was skipped (too long, no memory, no model, ...). */
+    val diarizeNote: String? = null,
 ) {
     val speakers: List<String> get() = words.mapNotNull { it.speaker }.distinct()
 

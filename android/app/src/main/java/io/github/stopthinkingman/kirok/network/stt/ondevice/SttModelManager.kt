@@ -125,7 +125,7 @@ class SttModelManager(
             }
             val supports = catalog.requiredSupport(id)
             val spaceSpecs = supports.map { it.downloadBytes to it.installedBytes } + (spec.downloadBytes to spec.installedBytes)
-            if (!hasEnoughSpace(baseDir.usableSpace, spaceSpecs)) {
+            if (!hasEnoughSpace(freeBytes(baseDir), spaceSpecs)) {
                 updateState(id, ModelState.Failed("저장 공간이 부족합니다. 기기 저장 공간을 비워 주세요"))
                 throw SttInstallException("저장 공간이 부족합니다")
             }
@@ -175,6 +175,16 @@ class SttModelManager(
 
     companion object {
         const val DISK_MARGIN_BYTES = 128L * 1024 * 1024
+
+        /**
+         * Free bytes on the volume of [dir]. [File.getUsableSpace] is 0 for a path that does not exist, and
+         * `stt-models` does not exist before the first model on a fresh install, so the nearest existing parent counts.
+         */
+        fun freeBytes(dir: File): Long {
+            var d: File? = dir.absoluteFile
+            while (d != null && !d.exists()) d = d.parentFile
+            return d?.usableSpace ?: 0L
+        }
 
         fun hasEnoughSpace(freeBytes: Long, specs: List<Pair<Long, Long>>): Boolean {
             var need = DISK_MARGIN_BYTES

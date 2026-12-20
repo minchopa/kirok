@@ -8,6 +8,9 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val shippedAbis = listOf("arm64-v8a", "armeabi-v7a")
+val abiSplit = (findProperty("kirok.abiSplit") as String?)?.toBoolean() == true
+
 android {
     namespace = "io.github.stopthinkingman.kirok"
     compileSdk = 36
@@ -17,11 +20,28 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.6.2"
+        versionCode = 14
+        versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
+        buildConfigField("boolean", "PERF_LOG", "false")
+        // GitHub APKs are split per ABI with -Pkirok.abiSplit=true (scripts/build-github-apks.sh); every other build
+        // (debug, Play AAB) keeps one artifact with both ABIs. AGP rejects ndk.abiFilters together with ABI splits.
+        if (!abiSplit) {
+            ndk {
+                abiFilters += shippedAbis
+            }
+        }
+    }
+
+    if (abiSplit) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(*shippedAbis.toTypedArray())
+                isUniversalApk = false
+            }
         }
     }
 
@@ -66,6 +86,17 @@ android {
             if (canSign) {
                 signingConfig = signingConfigs.getByName("release")
             }
+        }
+        // Measurement build (docs/perf): release optimizations (R8, not debuggable) plus <profileable shell>
+        // from src/perf. It reuses the debug application id and debug key so it installs over the test
+        // device's debug app and keeps its models and samples.
+        create("perf") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-perf"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "PERF_LOG", "true")
         }
     }
     compileOptions {
@@ -146,16 +177,12 @@ dependencies {
     implementation(libs.play.services.auth)
     // On-device photo text recognition (V3 §6.3, decision 11-2: Play services downloads the model).
     implementation(libs.mlkit.text.korean)
-    // Local voice fingerprint runtime (models are downloaded on demand, not bundled).
-    implementation(libs.onnxruntime.android)
     // Safe tar.bz2 extraction for downloaded on-device transcription models.
     implementation(libs.commons.compress)
     // sherpa-onnx on-device transcription runtime (static-linked ONNX Runtime, no Maven coordinates).
     implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 
     testImplementation(libs.junit)
-    // JVM native runtime for ONNX inference tests; the Android AAR only ships Android JNI libs.
-    testImplementation(libs.onnxruntime.jvm)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlinx.coroutines.test)
     // Executes the Room migrations on a real SQLite engine in JVM tests.
@@ -166,3 +193,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.junit)
 }
+
+// The voice embedding instrumentation test reads the synthetic signal and golden vectors from these test resources.
+android.sourceSets.getByName("androidTest").assets.srcDir("$projectDir/src/test/resources")

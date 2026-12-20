@@ -14,7 +14,7 @@ data class VoiceModelSpec(
 
 /**
  * M0 candidate models. Embedding dimension is intentionally absent here: it is read from each
- * ONNX model's metadata by [VoiceEmbedder].
+ * model by [VoiceEmbedder] (sherpa reads it from the ONNX metadata).
  */
 object VoiceModels {
     const val DEFAULT_ID = "campplus_zh_cn_16k_common"

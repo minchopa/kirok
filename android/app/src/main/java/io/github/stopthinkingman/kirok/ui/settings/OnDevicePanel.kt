@@ -285,6 +285,13 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
                 chevron = true,
                 onClick = { speakerSheet = true },
             )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("긴 녹음 화자 분리는 충전 중에만", style = Gt.type.body)
+                    Text("30분 이상 녹음은 글자 인식을 마친 뒤 충전기를 연결하면 화자를 나눕니다", style = Gt.type.supporting)
+                }
+                GtSwitch(s.diarizeChargeOnlyLong, { on -> scope.launch { repo.setDiarizeChargeOnlyLong(on) } })
+            }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("충전 중에만 전사", style = Gt.type.body, modifier = Modifier.weight(1f))

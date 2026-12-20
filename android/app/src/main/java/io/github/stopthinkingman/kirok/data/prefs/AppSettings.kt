@@ -91,6 +91,8 @@ data class AppSettings(
     val diarizeEnabled: Boolean = true,
     /** 0 = auto, 2..6 = fixed speaker count. */
     val diarizeSpeakers: Int = 0,
+    /** Diarize long recordings (DiarizationRules.CHARGE_ONLY_MIN_MS) only while charging; the job waits after recognition. */
+    val diarizeChargeOnlyLong: Boolean = false,
     /** Recordings excluded from PC automatic-save sinks (recording id strings). */
     val noSinkIds: Set<String> = emptySet(),
     val maiProvider: MaiProvider = MaiProvider.OPENROUTER,

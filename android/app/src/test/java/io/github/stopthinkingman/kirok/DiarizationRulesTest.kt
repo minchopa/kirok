@@ -9,10 +9,16 @@ import org.junit.Test
 class DiarizationRulesTest {
     @Test fun estimatedTimeIncludesDiarizationCost() {
         assertEquals(9, DiarizationRules.estimatedMinutesPerHour(0.15, false))
-        assertEquals(36, DiarizationRules.estimatedMinutesPerHour(0.15, true))
-        assertEquals(27, DiarizationRules.diarizeExtraMinutesPerHour())
+        assertEquals(33, DiarizationRules.estimatedMinutesPerHour(0.15, true))
+        assertEquals(24, DiarizationRules.diarizeExtraMinutesPerHour())
         assertEquals(1, DiarizationRules.estimatedMinutesPerHour(0.0, false))
-        assertEquals(27, DiarizationRules.estimatedMinutesPerHour(0.0, true))
+        assertEquals(24, DiarizationRules.estimatedMinutesPerHour(0.0, true))
+        // 60-minute sample on the test tablet: SenseVoice 0.19 + diarization -> about 35 minutes.
+        val mb = 1024L * 1024
+        assertEquals(35, DiarizationRules.estimateMinutes(3_605_800, 0.19, true, 512 * mb))
+        assertEquals(11, DiarizationRules.estimateMinutes(3_605_800, 0.19, false, 512 * mb))
+        // Over the heap limit diarization is skipped, so it is not in the estimate.
+        assertEquals(23, DiarizationRules.estimateMinutes(7_211_600, 0.19, true, 512 * mb))
     }
 
     @Test fun assignsByLargestOverlapAndNormalizesLabels() {

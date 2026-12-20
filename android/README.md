@@ -64,17 +64,17 @@ AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.
 
 ### Google Drive 백업을 직접 빌드할 때
 
-앱에는 OAuth 클라이언트 ID·시크릿이 없다. 직접 빌드한 앱에서 Google Drive 백업을 쓰려면 본인 Google Cloud 프로젝트에 Android OAuth 클라이언트를 등록해야 한다. Google은 앱의 **패키지 이름 + 서명 인증서 SHA-1** 조합으로 앱을 식별하므로, 앱 코드나 설정 파일에 넣을 값은 없다. `google-services.json`·`client_secret*.json`도 만들거나 내려받지 않는다. 비용은 들지 않는다.
+앱에는 OAuth 클라이언트 ID·시크릿이 없다. 직접 빌드한 앱에서 Google Drive 백업을 쓰려면 본인 Google Cloud 프로젝트에 Android OAuth 클라이언트를 등록해야 한다. Google은 앱의 패키지 이름 + 서명 인증서 SHA-1 조합으로 앱을 식별하므로, 앱 코드나 설정 파일에 넣을 값은 없다. `google-services.json`·`client_secret*.json`도 만들거나 내려받지 않는다. 비용은 들지 않는다.
 
-1. [Google Cloud Console](https://console.cloud.google.com/)에서 새 프로젝트를 만든다(이름은 자유, 예: `my-kirok`). 아래 클라이언트는 모두 **이 한 프로젝트에** 만든다.
-2. **API 및 서비스 > 라이브러리**에서 **Google Drive API**를 사용 설정한다.
-3. **OAuth 동의 화면**(Google 인증 플랫폼)을 구성한다.
+1. [Google Cloud Console](https://console.cloud.google.com/)에서 새 프로젝트를 만든다(이름은 자유, 예: `my-kirok`). 아래 클라이언트는 모두 이 한 프로젝트에 만든다.
+2. API 및 서비스 > 라이브러리에서 Google Drive API를 사용 설정한다.
+3. OAuth 동의 화면(Google 인증 플랫폼)을 구성한다.
    - 브랜딩: 앱 이름, 사용자 지원 이메일(본인 주소), 필요하면 홈페이지·개인정보처리방침 URL.
    - 대상: 외부(External).
    - 데이터 액세스: 범위 `https://www.googleapis.com/auth/drive.file` 하나만 추가한다(앱이 직접 만든 파일만 접근하는 비민감 범위).
-4. **클라이언트 > 클라이언트 만들기 > Android**를 서명마다 하나씩 만든다.
+4. 클라이언트 > 클라이언트 만들기 > Android를 서명마다 하나씩 만든다.
    - 패키지 이름: 디버그 빌드 `io.github.stopthinkingman.kirok.debug`, 릴리스 빌드 `io.github.stopthinkingman.kirok`(패키지 이름을 바꿔 빌드했다면 그 이름).
-   - SHA-1 인증서 지문: **본인이 빌드에 쓰는 서명 키**의 SHA-1. 다른 사람의 키나 공개 APK의 값을 쓰면 본인 빌드는 연결되지 않는다.
+   - SHA-1 인증서 지문: 본인이 빌드에 쓰는 서명 키의 SHA-1. 다른 사람의 키나 공개 APK의 값을 쓰면 본인 빌드는 연결되지 않는다.
 
      ```bash
      # 디버그 빌드(Android SDK 기본 디버그 키)
@@ -87,12 +87,12 @@ AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.
      apksigner verify --print-certs app-release.apk | grep SHA-1
      ```
 
-     출력의 `AA:BB:CC:…` 형식 값을 그대로 붙여 넣는다. Google Play 앱 서명을 쓰면 Play Console > 앱 무결성 > **앱 서명 키 인증서**의 SHA-1을 별도 클라이언트로 추가한다. 다른 PC에서 디버그 빌드를 하면 그 PC의 디버그 키 SHA-1도 추가한다.
+     출력의 `AA:BB:CC:…` 형식 값을 그대로 붙여 넣는다. Google Play 앱 서명을 쓰면 Play Console > 앱 무결성 > 앱 서명 키 인증서의 SHA-1을 별도 클라이언트로 추가한다. 다른 PC에서 디버그 빌드를 하면 그 PC의 디버그 키 SHA-1도 추가한다.
    - 만든 뒤 표시되는 클라이언트 ID는 앱에 넣지 않는다(JSON 다운로드도 필요 없다).
 5. 게시 상태를 정한다.
-   - **테스트**: 대상 > 테스트 사용자에 본인 Google 계정을 추가하면 바로 쓸 수 있다. 테스트 상태에서는 연결이 주기적으로(약 7일) 만료되어 다시 연결해야 할 수 있다.
-   - **프로덕션**: 대상 > 게시 상태에서 프로덕션으로 전환하면 테스트 사용자 제한과 주기적 만료가 없어진다. `drive.file`처럼 비민감 범위만 쓰면 보통 별도 검증 심사 없이 전환된다.
-6. 앱의 **설정 > Google Drive 백업**에서 계정을 연결한다. "인증 설정 오류 (코드 10)"가 보이면 패키지 이름·SHA-1 조합이 등록되지 않은 것이다.
+   - 테스트: 대상 > 테스트 사용자에 본인 Google 계정을 추가하면 바로 쓸 수 있다. 테스트 상태에서는 연결이 주기적으로(약 7일) 만료되어 다시 연결해야 할 수 있다.
+   - 프로덕션: 대상 > 게시 상태에서 프로덕션으로 전환하면 테스트 사용자 제한과 주기적 만료가 없어진다. `drive.file`처럼 비민감 범위만 쓰면 보통 별도 검증 심사 없이 전환된다.
+6. 앱의 설정 > Google Drive 백업에서 계정을 연결한다. "인증 설정 오류 (코드 10)"가 보이면 패키지 이름·SHA-1 조합이 등록되지 않은 것이다.
 
 같은 프로젝트에 여러 서명 클라이언트를 두면 그 빌드들은 서로가 만든 백업 파일을 본다. 프로젝트가 다르면 서로의 백업을 볼 수 없다.
 
@@ -121,24 +121,24 @@ adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
    "$JAVA_HOME/bin/jarsigner" -verify app/build/outputs/bundle/playRelease/app-play-release.aab
    ```
 
-GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v0.3.0` 형식으로 지정하고, 서명된 APK를 `kirok-0.3.0-github-release.apk`로 복사한 뒤 같은 디렉터리에서 `sha256sum kirok-0.3.0-github-release.apk > SHA256SUMS`를 실행해 두 파일을 함께 게시한다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
+GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v1.2.3` 형식으로 지정한다. GitHub용 APK는 ABI별로 나눠 만든다: `scripts/build-github-apks.sh`가 `-Pkirok.abiSplit=true`로 빌드해 `dist/github/<버전>/`에 `kirok-<버전>-github-release.apk`(arm64-v8a), `kirok-<버전>-github-release-armeabi-v7a.apk`(32비트), 두 파일의 `SHA256SUMS`를 만들고 `apksigner verify`까지 실행한다. 세 파일을 함께 게시한다. arm64 APK가 예전 이름을 그대로 쓰므로 분할 전 버전의 앱도 arm64 APK를 받는다. 분할 전 버전을 쓰는 32비트 전용 기기는 앱 안 업데이트로 받은 arm64 APK를 설치하지 못하므로 32비트 APK를 한 번 직접 내려받아야 한다. 이 속성 없이 빌드하면(디버그, Play AAB) 지금처럼 두 ABI를 담은 파일 하나가 나온다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
 
 ## Google Play 업로드
 
-1. **applicationId는 첫 업로드 후 바꿀 수 없다.** `io.github.stopthinkingman.kirok`이 최종인지 확인한 뒤 올린다.
-2. Play Console에서 앱 생성 → **Play 앱 서명** 사용 → 업로드 키로 서명한 `app-play-release.aab` 업로드(내부 테스트 트랙부터).
+1. applicationId는 첫 업로드 후 바꿀 수 없다. `io.github.stopthinkingman.kirok`이 최종인지 확인한 뒤 올린다.
+2. Play Console에서 앱 생성 → Play 앱 서명 사용 → 업로드 키로 서명한 `app-play-release.aab` 업로드(내부 테스트 트랙부터).
 3. 매 업로드마다 `app/build.gradle.kts`의 `versionCode`를 올린다.
 4. 스토어 등록정보
    - 앱 이름 `Kirok` / 한국어 `키록`. 이름·아이콘·스크린숏에 Google·Samsung·Gemini 상표를 쓰지 않는다.
    - 설명에 비제휴 고지: "Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다."
    - 개인정보처리방침 URL: 저장소의 [`PRIVACY_POLICY.md`](../PRIVACY_POLICY.md) 공개 URL.
-5. **데이터 보안 양식**: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 **이 폰 안에서만(온디바이스)**)으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Hindsight·Notion)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
-6. **권한·정책 신고**
+5. 데이터 보안 양식: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 이 폰 안에서만(온디바이스))으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Hindsight·Notion)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
+6. 권한·정책 신고
    - `FOREGROUND_SERVICE_DATA_SYNC` · `FOREGROUND_SERVICE_MEDIA_PROCESSING`: 업로드·전사가 실제로 진행되는 동안만 사용(온디바이스 전사는 Android 15+에서 미디어 처리 유형 우선).
    - `FOREGROUND_SERVICE_MICROPHONE` / `RECORD_AUDIO`: 사용자가 시작한 앱 안 녹음 중에만 사용.
    - `READ_MEDIA_AUDIO`: 기기 녹음 폴더의 새 녹음 감지. 거부해도 앱 진입·앱 안 녹음·공유 가져오기가 동작한다(온보딩 `나중에 허용`).
    - `MANAGE_EXTERNAL_STORAGE`, 배터리 최적화 예외 직접 요청 팝업은 쓰지 않는다(앱 정보 화면 안내만).
-7. **심사용 안내**: 기본 Gemini 엔진을 사용하려면 앱 액세스 항목에 테스트용 키 입력 방법(또는 심사용 키)을 적는다. 로컬 전사와 요약에는 PC 브리지가 필요하다고 명시한다.
+7. 심사용 안내: 기본 Gemini 엔진을 사용하려면 앱 액세스 항목에 테스트용 키 입력 방법(또는 심사용 키)을 적는다. 로컬 전사와 요약에는 PC 브리지가 필요하다고 명시한다.
 
 ## 실기기 확인이 필요한 항목
 

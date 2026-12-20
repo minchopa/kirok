@@ -17,7 +17,7 @@ object LicenseNotices {
         Entry("sherpa-onnx", "Apache-2.0", "https://github.com/k2-fsa/sherpa-onnx",
             "sherpa-onnx-static-link-onnxruntime AAR (앱에 포함)"),
         Entry("ONNX Runtime", "MIT", "https://github.com/microsoft/onnxruntime",
-            "com.microsoft.onnxruntime:onnxruntime-android · Copyright (c) Microsoft Corporation"),
+            "sherpa-onnx AAR에 정적 링크 · Copyright (c) Microsoft Corporation"),
         Entry("Apache Commons Compress", "Apache-2.0", "https://commons.apache.org/proper/commons-compress/",
             "내려받은 모델 압축(tar.bz2) 해제"),
         Entry("Google Play services Auth", "Google APIs Terms of Service / Android SDK License",

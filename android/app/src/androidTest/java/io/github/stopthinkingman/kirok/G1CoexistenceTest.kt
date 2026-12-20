@@ -13,7 +13,6 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
-import io.github.stopthinkingman.kirok.voice.Fbank
 import io.github.stopthinkingman.kirok.voice.VoiceEmbedder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,8 +24,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Gate G1 (LOCAL_STT_SUBSCRIPTION_PLAN §6 M0-2): sherpa-onnx static-link AAR and onnxruntime-android
- * 1.32.0 loaded into one process. Models are pushed outside the repo to the app's external files dir:
+ * Gate G1 (LOCAL_STT_SUBSCRIPTION_PLAN §6 M0-2): voice embedding, SenseVoice and diarization in one process.
+ * Originally sherpa-onnx next to onnxruntime-android 1.32.0; since the embedder moved to sherpa (docs/perf, K5)
+ * everything runs on the static-link AAR. Models are pushed outside the repo to the app's external files dir:
  *   files/g1/campplus.onnx, files/g1/sensevoice/{model.int8.onnx,tokens.txt}, files/g1/ko.wav
  */
 @RunWith(AndroidJUnit4::class)

@@ -155,7 +155,7 @@ class VoiceLearner(private val graph: AppGraph, private val scope: CoroutineScop
         val vectors = mutableListOf<FloatArray>()
         var channel = VoiceThresholds.CHANNEL_MIC
         VoiceEmbedder.open(file.toPath()).use { embedder ->
-            if (embedder.sampleRate != Fbank.SAMPLE_RATE) return null
+            if (embedder.sampleRate != VoiceEmbedder.SAMPLE_RATE) return null
             for (span in spans.spans) {
                 val clip = attempt { graph.voiceAudio.extract(rec.mediaUri, span.startMs, span.endMs, rec.source) } ?: continue
                 channel = clip.channel

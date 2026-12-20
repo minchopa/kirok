@@ -513,7 +513,10 @@ private fun TranscriptTab(
                     AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(i)) })
                 }
                 AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
-            } else Text("화자 분리 없음 (15분 초과 녹음) · 발화 메뉴에서 화자를 지정할 수 있습니다", style = MaterialTheme.typography.labelSmall)
+            } else Text(
+                (t.diarizeNote ?: "화자 분리 없음 (15분 초과 녹음)") + " · 발화 메뉴에서 화자를 지정할 수 있습니다",
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
         itemsIndexed(utterances) { _, u ->
             val color = u.speaker?.let { colors.speaker(speakers.indexOf(it).coerceAtLeast(0)) }

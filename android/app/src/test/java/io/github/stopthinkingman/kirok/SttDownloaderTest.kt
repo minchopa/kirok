@@ -163,4 +163,18 @@ class SttDownloaderTest {
         assertTrue(SttModelManager.hasEnoughSpace(SttModelManager.DISK_MARGIN_BYTES + 450L, specs))
         assertFalse(SttModelManager.hasEnoughSpace(SttModelManager.DISK_MARGIN_BYTES + 449L, specs))
     }
+
+    @Test
+    fun freeBytesOfMissingModelFolderUsesTheVolume() {
+        // Fresh install: filesDir/stt-models does not exist yet, and File.usableSpace of a missing path is 0.
+        val root = kotlin.io.path.createTempDirectory("stt-free").toFile()
+        try {
+            val missing = java.io.File(root, "stt-models/sense-voice")
+            assertEquals(0L, missing.usableSpace)
+            assertEquals(root.usableSpace, SttModelManager.freeBytes(missing))
+            assertTrue(SttModelManager.freeBytes(missing) > 0)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

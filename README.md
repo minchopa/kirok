@@ -145,9 +145,10 @@ Kirok은 독립 오픈소스 프로젝트이며 Google LLC, Samsung Electronics 
 
 ### 서드파티 고지
 
-앱은 로컬 음성 지문 추론에 ONNX Runtime을 포함하며(MIT, Microsoft Corporation), 후보 모델 정보는 아래 라이선스를 따릅니다. 모델 파일은 앱에 포함되지 않고 사용자가 기능을 켤 때 별도로 내려받습니다.
+앱은 온디바이스 전사·화자 분리·로컬 음성 지문 추론에 sherpa-onnx(Apache-2.0)와 그 안에 정적 링크된 ONNX Runtime(MIT, Microsoft Corporation)을 포함하며, 후보 모델 정보는 아래 라이선스를 따릅니다. 모델 파일은 앱에 포함되지 않고 사용자가 기능을 켤 때 별도로 내려받습니다.
 
-- ONNX Runtime (`com.microsoft.onnxruntime:onnxruntime-android`) — MIT
+- sherpa-onnx (`sherpa-onnx-static-link-onnxruntime` AAR) — Apache-2.0
+- ONNX Runtime (sherpa-onnx AAR에 정적 링크) — MIT
 - 3D-Speaker CAM++ zh-cn 16k common (`iic/speech_campplus_sv_zh-cn_16k-common`) — Apache-2.0
 - 3D-Speaker ERes2Net-Base 200k zh-cn 16k common — Apache-2.0
 - WeSpeaker VoxCeleb ResNet34-LM (`Wespeaker/wespeaker-voxceleb-resnet34-LM`) — CC BY 4.0

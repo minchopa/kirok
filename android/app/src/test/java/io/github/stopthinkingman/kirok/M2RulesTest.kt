@@ -53,6 +53,6 @@ class M2RulesTest {
             c.visibleModels("github").filter { it.korean }.map { it.id })
         assertTrue(c.model("whisper-large-v3-turbo")!!.slowWarning)
         assertTrue(c.model("nemotron-3.5-asr-streaming-0.6b")!!.slowWarning)
-        assertEquals(0.15, c.model("sense-voice-2024-07-17")!!.estimatedRtf!!, 0.001)
+        assertEquals(0.19, c.model("sense-voice-2024-07-17")!!.estimatedRtf!!, 0.001)
     }
 }

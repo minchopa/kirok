@@ -62,6 +62,7 @@ class SettingsRepository internal constructor(
         val ONDEVICE_CHARGE_ONLY = booleanPreferencesKey("v50_charge_only")
         val DIARIZE_ENABLED = booleanPreferencesKey("v50_diarize")
         val DIARIZE_SPEAKERS = intPreferencesKey("v50_diarize_speakers")
+        val DIARIZE_CHARGE_ONLY_LONG = booleanPreferencesKey("v50_diarize_charge_only_long")
         val NO_SINK_IDS = stringSetPreferencesKey("v50_no_sink_ids")
         val PREFER_COST = booleanPreferencesKey("stt_prefer_cost")
         val PROVIDER = stringPreferencesKey("stt_mai_provider")
@@ -171,6 +172,7 @@ class SettingsRepository internal constructor(
             onDeviceChargeOnly = this[K.ONDEVICE_CHARGE_ONLY] ?: false,
             diarizeEnabled = this[K.DIARIZE_ENABLED] ?: d.diarizeEnabled,
             diarizeSpeakers = (this[K.DIARIZE_SPEAKERS] ?: 0).let { if (it in 2..6) it else 0 },
+            diarizeChargeOnlyLong = this[K.DIARIZE_CHARGE_ONLY_LONG] ?: false,
             noSinkIds = this[K.NO_SINK_IDS] ?: emptySet(),
             maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
             geminiModelOverride = this[K.GEMINI_MODEL].orEmpty(),
@@ -338,6 +340,7 @@ class SettingsRepository internal constructor(
 
     suspend fun setOnDeviceChargeOnly(v: Boolean) = editRestorable { it[K.ONDEVICE_CHARGE_ONLY] = v }
     suspend fun setOnDeviceDiarize(v: Boolean) = editRestorable { it[K.DIARIZE_ENABLED] = v }
+    suspend fun setDiarizeChargeOnlyLong(v: Boolean) = editRestorable { it[K.DIARIZE_CHARGE_ONLY_LONG] = v }
     suspend fun setOnDeviceDiarizeSpeakers(n: Int) = editRestorable { it[K.DIARIZE_SPEAKERS] = if (n in 2..6) n else 0 }
     suspend fun setSummaryNoSink(recordingId: Long, excluded: Boolean) = store.edit { p ->
         val ids = (p[K.NO_SINK_IDS] ?: emptySet()).toMutableSet()

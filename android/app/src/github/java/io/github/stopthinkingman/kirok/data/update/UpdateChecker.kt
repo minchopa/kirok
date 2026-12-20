@@ -37,7 +37,16 @@ internal fun HttpUrl.checkedAsset(redirect: Boolean = false): HttpUrl {
     return this
 }
 
-internal fun parseRelease(json: String, current: String, bridge: AppSettings? = null): Release? {
+/**
+ * GitHub release APKs are split per ABI (since the ABI split): the arm64-v8a build keeps the legacy name
+ * `kirok-<v>-github-release.apk` (what older app versions pick), the 32-bit build is
+ * `kirok-<v>-github-release-armeabi-v7a.apk`. A device without arm64 takes the 32-bit asset.
+ */
+internal const val ARMV7_SUFFIX = "-github-release-armeabi-v7a.apk"
+
+internal fun deviceAbis(): List<String> = runCatching { android.os.Build.SUPPORTED_ABIS?.toList() }.getOrNull().orEmpty()
+
+internal fun parseRelease(json: String, current: String, bridge: AppSettings? = null, abis: List<String> = deviceAbis()): Release? {
     val root = Json.parseToJsonElement(json).jsonObject
     val tag = root.getValue("tag_name").jsonPrimitive.content
     if (!isNewer(tag, current)) return null
@@ -50,7 +59,9 @@ internal fun parseRelease(json: String, current: String, bridge: AppSettings? = 
         require(relative == "/v1/updates/$path")
         return bridge.updateUrl(path)
     }
-    val apk = assets.firstOrNull { it.name().startsWith("kirok-") && it.name().endsWith("-github-release.apk") }
+    val want32 = abis.isNotEmpty() && "arm64-v8a" !in abis && "armeabi-v7a" in abis
+    val apk = assets.firstOrNull { want32 && it.name().startsWith("kirok-") && it.name().endsWith(ARMV7_SUFFIX) }
+        ?: assets.firstOrNull { it.name().startsWith("kirok-") && it.name().endsWith("-github-release.apk") }
         ?: assets.firstOrNull { it.name().endsWith(".apk") }
         ?: return null
     require(Regex("""[a-zA-Z0-9._+-]+""").matches(apk.name()))

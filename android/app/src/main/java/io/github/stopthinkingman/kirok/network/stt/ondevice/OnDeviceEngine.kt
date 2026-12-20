@@ -1,14 +1,8 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
 import android.content.Context
-import com.k2fsa.sherpa.onnx.FastClusteringConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarization
-import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
-import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
-import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
-import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
@@ -30,6 +24,8 @@ import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.stt.EngineException
 import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 import io.github.stopthinkingman.kirok.network.stt.TranscribeEngine
+import io.github.stopthinkingman.kirok.network.stt.WaitForChargeException
+import io.github.stopthinkingman.kirok.util.PerfLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -48,6 +44,9 @@ class OnDeviceEngine(
     private val flavor: String,
     private val diarizeEnabled: Boolean = true,
     private val diarizeSpeakers: Int = 0,
+    private val diarizeThreads: Int = DiarizationRules.DEFAULT_THREADS,
+    private val diarizeChargeOnlyLong: Boolean = false,
+    private val isCharging: () -> Boolean = { true },
 ) : TranscribeEngine {
     override val id = SttEngineId.ON_DEVICE
     private val baseModelId: String = models.catalog.resolveModelId(selectedModelId, flavor)
@@ -55,6 +54,7 @@ class OnDeviceEngine(
     override val modelWire: String get() = "ondevice:$actualModelId"
 
     private val store: SttCheckpointStore by lazy { SttCheckpointStore(File(context.filesDir, "stt-jobs")) }
+    private val spool: PcmSpool by lazy { PcmSpool(File(context.cacheDir, "stt-pcm")) }
 
     override fun notReadyReason(s: AppSettings): String? = when {
         !models.isReady(baseModelId) -> "이 폰에 전사 모델을 내려받아 주세요"
@@ -98,23 +98,125 @@ class OnDeviceEngine(
         return runJob(jobId, modelId, audio?.uri, initial)
     }
 
+    /** "약 N분 예상" for the status line before a job starts; null without a model RTF. */
+    fun estimateNote(durationMs: Long): String? {
+        val rtf = models.catalog.model(baseModelId)?.estimatedRtf ?: return null
+        if (durationMs <= 0) return null
+        val min = DiarizationRules.estimateMinutes(durationMs, rtf, diarizeEnabled, Runtime.getRuntime().maxMemory())
+        return "이 폰에서 처리 중 · 약 ${min}분 예상" + if (diarizeEnabled) " (화자 분리 포함)" else ""
+    }
+
     override suspend fun deleteRemote(remoteRef: String) {
         store.delete(remoteRef.removePrefix("dev:"))
+        spool.delete(remoteRef.removePrefix("dev:"))
     }
 
     private suspend fun runJob(jobId: String, modelId: String, uri: String?, checkpoint: SttCheckpoint): Transcript {
         val spec = models.catalog.model(modelId)
             ?: throw EngineException("이 폰의 전사 모델을 찾을 수 없습니다.")
-        val supportVad = models.catalog.support("silero-vad")
-            ?: throw EngineException("음성 구간 감지 모델 정보를 찾을 수 없습니다.")
         if (uri.isNullOrBlank()) throw EngineException("오디오 파일을 열 수 없습니다.")
         if (!models.beginUse(modelId)) throw EngineException("이 폰에 전사 모델을 내려받아 주세요")
         var cp = checkpoint
+        PerfLog.mark("job_start", "job=$jobId|resumeFromMs=${checkpoint.processedUntilMs}|passComplete=${checkpoint.passComplete}")
+        val spool = this.spool
+        var keepSpool = false
         try {
-            val vadPath = File(models.modelDir(supportVad.id), supportVad.files["model"] ?: "silero_vad.onnx")
-            if (!vadPath.isFile) throw EngineException("음성 구간 감지 모델을 먼저 내려받아 주세요")
-            val specCap = spec.maxSegmentMs.coerceIn(1_000, 60_000)
-            val specMin = spec.minSegmentMs.coerceIn(0, 5_000)
+            spool.sweepExcept(jobId) { store.exists(it) }
+            // Diarization plan, decided before any decoding: a skip reason, or a PCM spool written during the pass.
+            val diarModels = if (cp.diarizeEnabled && cp.diarizeNote == null) OnDeviceDiarizer.from(models) else null
+            if (cp.diarizeEnabled && cp.diarizeNote == null) {
+                val skip = if (diarModels == null) DiarizationRules.Skip.NO_MODEL else {
+                    val rt = Runtime.getRuntime()
+                    AudioStreamDecoder(context).durationMs(uri)?.let {
+                        DiarizationRules.precheck(it, rt.maxMemory(), rt.totalMemory() - rt.freeMemory(), spool.usableSpace())
+                    }
+                }
+                if (skip != null) {
+                    cp.diarizeNote = noteFor(skip)
+                    store.saveState(cp)
+                    PerfLog.mark("diar_skip", "reason=$skip|at=precheck")
+                }
+            }
+            val wantSpool = cp.diarizeEnabled && cp.diarizeNote == null
+            if (!cp.passComplete) {
+                cp = transcriptionPass(jobId, spec, modelId, uri, cp, if (wantSpool) spool.open(jobId) else null)
+            }
+            if (wantSpool && cp.words.isNotEmpty() && diarizeChargeOnlyLong) {
+                val durationMs = if (spool.isComplete(jobId)) spool.samples(jobId) / 16 else AudioStreamDecoder(context).durationMs(uri) ?: 0L
+                if (DiarizationRules.waitForCharge(true, durationMs, isCharging())) {
+                    // Checkpoint (passComplete) and the finished spool stay; the worker resumes here while charging.
+                    keepSpool = true
+                    PerfLog.mark("diar_wait_charge")
+                    throw WaitForChargeException()
+                }
+            }
+            if (cp.passComplete && wantSpool && cp.words.isNotEmpty() && !spool.isComplete(jobId)) {
+                // Resumed after the pass (stopped during diarization): rebuild only the spool, no recognition.
+                val writer = spool.open(jobId)
+                writer.use { w ->
+                    AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES) { w.write(it) }
+                    w.finish()
+                }
+                PerfLog.mark("pcm", "rebuilt=${writer.samples}")
+            }
+            if (wantSpool && cp.words.isNotEmpty()) {
+                PerfLog.mark("diar_start")
+                when (val r = runDiarization(jobId, cp.words, cp.diarizeSpeakers, diarModels!!)) {
+                    is DiarOutcome.Assigned -> { cp.replaceWords(r.words); cp.diarized = true }
+                    is DiarOutcome.Skipped -> cp.diarizeNote = noteFor(r.skip)
+                }
+                PerfLog.mark("diar_end", "diarized=${cp.diarized}|note=${cp.diarizeNote}")
+                if (cp.diarizeNote != null) store.saveState(cp)
+            }
+            val ckptFile = store.sizeOf(jobId)
+            store.delete(jobId)
+            PerfLog.mark("job_end", "diarized=${cp.diarized}|words=${cp.words.size}|ckptBytes=${store.bytesWritten}|ckptFile=$ckptFile|" +
+                "textSha=${PerfLog.sha(cp.text)}|timingSha=${PerfLog.sha(cp.words.joinToString(",") { "${it.startMs}-${it.endMs}" })}")
+            return Transcript(
+                text = cp.text.trim(),
+                words = cp.words,
+                diarized = cp.diarized,
+                engine = "ondevice:$modelId",
+                usageMicros = 0L,
+                diarizeNote = cp.diarizeNote,
+            )
+        } catch (e: CancellationException) {
+            // Checkpoint is kept on disk: resume starts at the next VAD segment.
+            PerfLog.mark("job_cancel")
+            throw e
+        } catch (e: EngineException) {
+            PerfLog.mark("job_fail", "EngineException: ${e.message}")
+            throw e
+        } catch (e: AudioDecodeException) {
+            PerfLog.mark("job_fail", "AudioDecodeException: ${e.message}")
+            throw EngineException("오디오를 읽을 수 없습니다. 파일 형식을 확인해 주세요.", retryable = false)
+        } catch (e: Exception) {
+            PerfLog.mark("job_fail", "${e.javaClass.simpleName}: ${e.message}")
+            throw EngineException("이 폰에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true)
+        } finally {
+            // The spool never outlives a run: a resume rewrites it (during the pass, or alone after it).
+            if (!keepSpool) spool.delete(jobId)
+            models.endUse(modelId)
+        }
+    }
+
+    /** VAD + recognition over the whole recording; recognized segments are checkpointed, earlier ones skipped. */
+    private suspend fun transcriptionPass(
+        jobId: String,
+        spec: SttModelSpec,
+        modelId: String,
+        uri: String,
+        checkpoint: SttCheckpoint,
+        pcm: PcmSpool.Writer?,
+    ): SttCheckpoint {
+        val cp = checkpoint
+        val supportVad = models.catalog.support("silero-vad")
+            ?: throw EngineException("음성 구간 감지 모델 정보를 찾을 수 없습니다.")
+        val vadPath = File(models.modelDir(supportVad.id), supportVad.files["model"] ?: "silero_vad.onnx")
+        if (!vadPath.isFile) throw EngineException("음성 구간 감지 모델을 먼저 내려받아 주세요")
+        val specCap = spec.maxSegmentMs.coerceIn(1_000, 60_000)
+        val specMin = spec.minSegmentMs.coerceIn(0, 5_000)
+        pcm.use {
             val recognizer = createRecognizer(spec, modelId)
             val vad = createVad(vadPath, specCap)
             try {
@@ -131,13 +233,12 @@ class OnDeviceEngine(
                         val result = recognizer.transcribe(prepared)
                         val words = wordsFrom(result, segStartMs, segEndMs)
                         val text = if (words.isNotEmpty()) words.joinToString(" ") { it.text }.trim() else result.text.trim()
-                        cp = cp.append(segEndMs, text, words)
-                        store.save(cp)
+                        store.appendSegment(cp, segEndMs, text, words)
                     }
                 }
 
-                val decoder = AudioStreamDecoder(context)
-                decoder.decode(uri, CHUNK_SAMPLES) { chunk ->
+                AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES) { chunk ->
+                    pcm?.write(chunk)
                     vad.acceptWaveform(chunk)
                     while (!vad.empty()) handleSegment()
                 }
@@ -148,91 +249,53 @@ class OnDeviceEngine(
                 runCatching { vad.release() }
                 runCatching { recognizer.close() }
             }
-            if (cp.diarizeEnabled && cp.words.isNotEmpty()) {
-                val assigned = runCatching { runDiarization(uri, cp.words, cp.diarizeSpeakers) }.getOrNull()
-                if (assigned != null && assigned.any { it.speaker != null }) {
-                    cp = cp.copy(words = assigned, diarized = true)
-                    store.save(cp)
-                }
-            }
-            store.delete(jobId)
-            return Transcript(
-                text = cp.text.trim(),
-                words = cp.words,
-                diarized = cp.diarized,
-                engine = "ondevice:$modelId",
-                usageMicros = 0L,
-            )
-        } catch (e: CancellationException) {
-            // Checkpoint is kept on disk: resume starts at the next VAD segment.
-            throw e
-        } catch (e: EngineException) {
-            throw e
-        } catch (e: AudioDecodeException) {
-            throw EngineException("오디오를 읽을 수 없습니다. 파일 형식을 확인해 주세요.", retryable = false)
+            pcm?.finish()
+        }
+        cp.passComplete = true
+        store.saveState(cp)
+        PerfLog.mark("transcribe_end", "words=${cp.words.size}|pcmSamples=${pcm?.samples}")
+        return cp
+    }
+
+    private fun noteFor(skip: DiarizationRules.Skip): String = when (skip) {
+        DiarizationRules.Skip.TOO_LONG ->
+            "${skip.message} (이 폰은 약 ${DiarizationRules.maxMinutes(Runtime.getRuntime().maxMemory())}분까지)"
+        else -> skip.message
+    }
+
+    private sealed interface DiarOutcome {
+        class Assigned(val words: List<TranscriptWord>) : DiarOutcome
+        class Skipped(val skip: DiarizationRules.Skip) : DiarOutcome
+    }
+
+    /**
+     * Diarizes the job's PCM spool: the sample array is sized from the file and allocated once, after checking
+     * the heap that is free now. Running out of memory is a skip reason, never a failed transcript.
+     */
+    private fun runDiarization(jobId: String, words: List<TranscriptWord>, speakerCount: Int, m: OnDeviceDiarizer): DiarOutcome {
+        val samples = spool.samples(jobId)
+        if (samples <= 0) return DiarOutcome.Skipped(DiarizationRules.Skip.NO_SPEAKERS)
+        val rt = Runtime.getRuntime()
+        rt.gc()
+        val need = DiarizationRules.floatBytes(samples) + DiarizationRules.HEAP_HEADROOM_BYTES
+        val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        PerfLog.mark("diar_info", "samples=$samples|needMB=${need shr 20}|freeHeapMB=${free shr 20}|maxHeapMB=${rt.maxMemory() shr 20}")
+        if (samples > Int.MAX_VALUE || need + DiarizationRules.APP_HEAP_BYTES > rt.maxMemory()) return DiarOutcome.Skipped(DiarizationRules.Skip.TOO_LONG)
+        if (need > free) return DiarOutcome.Skipped(DiarizationRules.Skip.NO_MEMORY)
+        return try {
+            val audio = FloatArray(samples.toInt())
+            spool.readInto(jobId, audio)
+            val raw = m.process(audio, speakerCount, diarizeThreads) ?: return DiarOutcome.Skipped(DiarizationRules.Skip.FAILED)
+            val assigned = if (raw.isEmpty()) words else DiarizationRules.assignSpeakers(words, raw)
+            if (assigned.any { it.speaker != null }) DiarOutcome.Assigned(assigned)
+            else DiarOutcome.Skipped(DiarizationRules.Skip.NO_SPEAKERS)
+        } catch (e: OutOfMemoryError) {
+            PerfLog.mark("diar_error", "OutOfMemoryError: ${e.message}")
+            DiarOutcome.Skipped(DiarizationRules.Skip.NO_MEMORY)
         } catch (e: Exception) {
-            throw EngineException("이 폰에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true)
-        } finally {
-            models.endUse(modelId)
+            PerfLog.mark("diar_error", "${e.javaClass.simpleName}: ${e.message}")
+            DiarOutcome.Skipped(DiarizationRules.Skip.FAILED)
         }
-    }
-
-    private suspend fun runDiarization(uri: String, words: List<TranscriptWord>, speakerCount: Int): List<TranscriptWord>? {
-        val pyan = models.catalog.support("pyannote-segmentation-3.0") ?: return null
-        val camp = models.catalog.support("campplus-zh-cn-16k-common") ?: return null
-        val pyanFile = File(models.supportDir(pyan.id), pyan.files["model"] ?: "model.int8.onnx")
-        val campFile = File(models.supportDir(camp.id), camp.files["model"] ?: "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx")
-        if (!pyanFile.isFile || !campFile.isFile) return null
-        val audio = decodeAll(uri) ?: return null
-        val config = OfflineSpeakerDiarizationConfig().apply {
-            segmentation = OfflineSpeakerSegmentationModelConfig().apply {
-                pyannote = OfflineSpeakerSegmentationPyannoteModelConfig().apply { model = pyanFile.absolutePath }
-                numThreads = 1
-                debug = false
-                provider = "cpu"
-            }
-            embedding = SpeakerEmbeddingExtractorConfig(campFile.absolutePath, 1, false, "cpu")
-            clustering = FastClusteringConfig().apply {
-                numClusters = if (speakerCount in 2..6) speakerCount else -1
-                threshold = 0.5f
-            }
-            minDurationOn = 0.3f
-            minDurationOff = 0.5f
-        }
-        val diarizer = OfflineSpeakerDiarization(assetManager = null, config = config)
-        try {
-            if (diarizer.sampleRate() != SAMPLE_RATE) return null
-            val segments = diarizer.process(audio)
-            if (segments.isEmpty()) return null
-            val raw = segments.map {
-                DiarizationRules.Segment(
-                    startMs = (it.start * 1000f).toLong().coerceAtLeast(0L),
-                    endMs = (it.end * 1000f).toLong().coerceAtLeast(0L),
-                    speakerId = it.speaker,
-                )
-            }
-            return DiarizationRules.assignSpeakers(words, raw)
-        } finally {
-            diarizer.release()
-        }
-    }
-
-    private suspend fun decodeAll(uri: String): FloatArray? {
-        val chunks = ArrayList<FloatArray>()
-        var total = 0
-        AudioStreamDecoder(context).decode(uri, 16000) { chunk ->
-            chunks.add(chunk)
-            total += chunk.size
-        }
-        if (total == 0) return null
-        val out = FloatArray(total)
-        var offset = 0
-        for (chunk in chunks) {
-            System.arraycopy(chunk, 0, out, offset, chunk.size)
-            offset += chunk.size
-        }
-        chunks.clear()
-        return out
     }
 
     private data class LocalResult(
@@ -447,6 +510,10 @@ class OnDeviceEngine(
 
     companion object {
         private const val SAMPLE_RATE = 16000
+        /**
+         * 100 ms decoder chunks for VAD. 500 ms chunks changed sherpa VAD segmentation on the 60-minute sample
+         * (3933 instead of 5087 words, docs/perf/RESULTS.md K3), so the chunk size stays; the decoder no longer copies.
+         */
         private const val CHUNK_SAMPLES = 1600
         private const val ONLINE_CHUNK = 3200
         private const val THREADS = 2

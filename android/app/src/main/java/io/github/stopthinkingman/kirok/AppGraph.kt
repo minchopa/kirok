@@ -115,6 +115,8 @@ class AppGraph(context: Context) {
         SttEngineId.ON_DEVICE -> io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine(
             appContext, sttModels, s.sttOnDeviceModel, BuildConfig.FLAVOR,
             diarizeEnabled = s.diarizeEnabled, diarizeSpeakers = s.diarizeSpeakers,
+            diarizeChargeOnlyLong = s.diarizeChargeOnlyLong,
+            isCharging = { io.github.stopthinkingman.kirok.util.BatteryState.isCharging(appContext) },
         )
     }
 

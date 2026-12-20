@@ -1,6 +1,6 @@
 # Third-Party Notices — Kirok (키록)
 
-This notice applies to Kirok v0.6.2 (Android app 0.6.2, PC bridge 0.6.0).
+This notice applies to Kirok v0.7.0 (Android app 0.7.0, PC bridge 0.6.0).
 
 Kirok includes or supports the following third-party components for its on-device transcription and optional local voice fingerprint features. No model files are bundled in the APK or repository; they are downloaded on demand with pinned SHA-256 checksums.
 
@@ -38,7 +38,7 @@ Downloaded from the upstream [k2-fsa/sherpa-onnx releases](https://github.com/k2
 
 ## ONNX Runtime
 
-- Component: `com.microsoft.onnxruntime:onnxruntime-android` (and JVM test dependency `com.microsoft.onnxruntime:onnxruntime`)
+- Component: ONNX Runtime, statically linked inside the sherpa-onnx AAR above (the separate `onnxruntime-android` dependency was removed)
 - Project: https://github.com/microsoft/onnxruntime
 - License: MIT
 
