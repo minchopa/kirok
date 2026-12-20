@@ -4,6 +4,7 @@ build/
 android/app/build/
 bridge/bin/
 bridge/dist/
+android/rust/*/target/
 .kotlin/
 .idea/
 *.iml

@@ -60,6 +60,16 @@ export ANDROID_HOME=/path/to/android-sdk     # 또는 local.properties 의 sdk.d
 ./gradlew bundlePlayRelease      # app/build/outputs/bundle/playRelease/app-play-release.aab
 ```
 
+오디오 디코드 코어(`android/rust/kirok-audio`, Rust)는 Gradle이 `cargo ndk`로 함께 빌드해 `libkirok_audio.so`를 APK에 넣는다. 필요한 것:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi
+cargo install cargo-ndk --locked          # ~/.cargo/bin, sudo 불필요
+# Android NDK: ANDROID_NDK_HOME, 없으면 $ANDROID_HOME/ndk/ 의 최신 버전을 쓴다
+```
+
+Rust 없이 빌드하려면 `-Pkirok.rust=false`를 붙인다. 그러면 .so가 빠지고 앱은 모든 파일을 기존 MediaCodec 경로로 디코드한다. 이 코어는 Symphonia(MPL-2.0)를 수정 없이 링크한다. 고지는 `THIRD_PARTY_NOTICES.md`에 있다.
+
 AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.properties`의 `android.suppressUnsupportedCompileSdk=36`로 경고를 끈다.
 
 ### Google Drive 백업을 직접 빌드할 때

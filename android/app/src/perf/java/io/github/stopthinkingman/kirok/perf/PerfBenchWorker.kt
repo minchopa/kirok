@@ -31,6 +31,8 @@ class PerfBenchWorker(context: Context, params: WorkerParameters) : CoroutineWor
         )
         val app = applicationContext as KirokApp
         val name = inputData.getString("name") ?: "long60.m4a"
+        if (inputData.getString("mode") == "decode") return decodeBench(app, name)
+        if (inputData.getString("mode") == "asr") return asrBench(app)
         val threads = (inputData.getString("threads") ?: "1,2,4").split(',').map { it.trim().toInt() }
         val coolSec = inputData.getInt("coolSec", 180)
         val repeat = inputData.getInt("repeat", 1)
@@ -67,6 +69,96 @@ class PerfBenchWorker(context: Context, params: WorkerParameters) : CoroutineWor
             delay(coolSec * 1000L)
         }
         PerfLog.mark("bench_done")
+        return Result.success()
+    }
+
+    /**
+     * R1 decode-only bench: decodes the sample with each decoder in turn (`decoders`, `repeat` rounds), logging wall,
+     * app CPU, sample count and an FNV-1a hash of the int16 samples (`PERF|decbench|...`). The codec process CPU is
+     * read by the host around each run.
+     */
+    private suspend fun decodeBench(app: KirokApp, name: String): Result {
+        val uri = "file://${File(app.filesDir, "e2e/$name").absolutePath}"
+        val decoders = (inputData.getString("decoders") ?: "mediacodec,rust").split(',').map { it.trim() }
+        val coolSec = inputData.getInt("coolSec", 30)
+        val repeat = inputData.getInt("repeat", 1)
+        for (r in 1..repeat) for (d in decoders) {
+            AudioStreamDecoder.forceMediaCodec = d == "mediacodec"
+            PerfLog.mark("decbench_start", "decoder=$d|run=$r")
+            var samples = 0L
+            var hash = -0x340d631b7bdddcdbL
+            val c0 = android.os.Process.getElapsedCpuTime()
+            val t0 = SystemClock.elapsedRealtime()
+            AudioStreamDecoder(app).decode(uri) { c ->
+                for (i in c.indices) {
+                    val v = Math.round(c[i] * 32768f).coerceIn(-32768, 32767)
+                    hash = (hash xor (v and 0xffff).toLong()) * 0x100000001b3L
+                }
+                samples += c.size
+            }
+            val wall = SystemClock.elapsedRealtime() - t0
+            val cpu = android.os.Process.getElapsedCpuTime() - c0
+            PerfLog.mark("decbench", "decoder=$d|run=$r|wallMs=$wall|cpuMs=$cpu|samples=$samples|hash=${java.lang.Long.toHexString(hash)}")
+            delay(coolSec * 1000L)
+        }
+        AudioStreamDecoder.forceMediaCodec = false
+        PerfLog.mark("bench_done")
+        return Result.success()
+    }
+
+    /**
+     * R1 accuracy bench: transcribes every file named in `<external files>/perf-in/asr/list.txt` with each decoder
+     * (file-major, decoders alternating) through the real OnDeviceEngine (default model, diarization off) and appends
+     * one JSON line per (file, decoder) to `<external files>/perf/asr-results.jsonl`. Already present pairs are
+     * skipped, so a stopped run continues where it stopped.
+     */
+    private suspend fun asrBench(app: KirokApp): Result {
+        val g = app.graph
+        val ext = app.getExternalFilesDir(null) ?: return Result.failure()
+        val inDir = File(ext, "perf-in/asr")
+        val out = File(ext, "perf/asr-results.jsonl").apply { parentFile?.mkdirs() }
+        val decoders = (inputData.getString("decoders") ?: "mediacodec,rust").split(',').map { it.trim() }
+        val names = File(inDir, "list.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() }
+        val done = if (out.isFile) out.readLines().mapNotNull {
+            runCatching { org.json.JSONObject(it).let { j -> j.getString("file") + "|" + j.getString("decoder") } }.getOrNull()
+        }.toHashSet() else HashSet()
+        val modelId = g.sttCatalog.defaultModelId(io.github.stopthinkingman.kirok.BuildConfig.FLAVOR).orEmpty()
+        val engine = io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine(
+            app, g.sttModels, modelId, io.github.stopthinkingman.kirok.BuildConfig.FLAVOR, diarizeEnabled = false,
+        )
+        val listener = object : io.github.stopthinkingman.kirok.network.gemini.TranscribeListener {
+            var jobRef: String? = null
+            override suspend fun onInteractionCreated(interactionId: String) { jobRef = interactionId }
+        }
+        PerfLog.mark("asrbench_start", "files=${names.size}|decoders=${decoders.joinToString(",")}|done=${done.size}|model=$modelId")
+        for ((i, name) in names.withIndex()) for (d in decoders) {
+            if ("$name|$d" in done) continue
+            val f = File(inDir, name)
+            AudioStreamDecoder.forceMediaCodec = d == "mediacodec"
+            val probe = if (d == "mediacodec") -1 else runCatching {
+                if (!io.github.stopthinkingman.kirok.network.stt.ondevice.RustAudio.available) -2
+                else android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                    .use { io.github.stopthinkingman.kirok.network.stt.ondevice.RustAudio.nativeProbe(it.fd) }
+            }.getOrDefault(-3)
+            val uri = "file://${f.absolutePath}"
+            val src = io.github.stopthinkingman.kirok.network.gemini.AudioSource(name, "audio/*", f.length(), { f.inputStream() }, uri)
+            val t0 = SystemClock.elapsedRealtime()
+            val j = org.json.JSONObject().put("file", name).put("decoder", d).put("probe", probe)
+            try {
+                val t = engine.transcribe(src, io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions(durationMs = 0), listener)
+                j.put("text", t.text)
+            } catch (e: Exception) {
+                j.put("error", "${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                listener.jobRef?.let { runCatching { engine.deleteRemote(it) } }
+                listener.jobRef = null
+            }
+            j.put("ms", SystemClock.elapsedRealtime() - t0)
+            out.appendText(j.toString() + "\n")
+            PerfLog.mark("asr", "i=$i|file=$name|decoder=$d|probe=$probe|ms=${j.getLong("ms")}|err=${j.optString("error")}")
+        }
+        AudioStreamDecoder.forceMediaCodec = false
+        PerfLog.mark("asrbench_done")
         return Result.success()
     }
 

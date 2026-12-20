@@ -1,0 +1,25 @@
+[package]
+name = "kirok-audio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Kirok on-device decode core: AAC-LC (MP4), MP3, WAV and FLAC to 16 kHz mono PCM for the Android app (JNI)."
+
+[lib]
+name = "kirok_audio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+symphonia = { version = "=0.5.4", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

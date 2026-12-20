@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.7.0"
+        versionCode = 15
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -196,3 +196,29 @@ dependencies {
 
 // The voice embedding instrumentation test reads the synthetic signal and golden vectors from these test resources.
 android.sourceSets.getByName("androidTest").assets.srcDir("$projectDir/src/test/resources")
+
+// Rust decode core (android/rust/kirok-audio, R1): cargo-ndk builds libkirok_audio.so per shipped ABI into
+// build/rustJniLibs, which is packaged like any jniLibs folder. Needs rustup targets aarch64-linux-android and
+// armv7-linux-androideabi plus `cargo install cargo-ndk`. -Pkirok.rust=false skips it; the app then decodes with
+// MediaCodec only (RustAudio.available is false).
+val rustCrate = rootProject.file("rust/kirok-audio")
+val rustJniLibs = layout.buildDirectory.dir("rustJniLibs")
+val rustEnabled = (findProperty("kirok.rust") as String?) != "false"
+val buildRustAudio = tasks.register<Exec>("buildRustAudio") {
+    onlyIf { rustEnabled }
+    workingDir = rustCrate
+    inputs.dir(rustCrate.resolve("src"))
+    inputs.file(rustCrate.resolve("Cargo.toml"))
+    inputs.file(rustCrate.resolve("Cargo.lock"))
+    outputs.dir(rustJniLibs)
+    val ndk = System.getenv("ANDROID_NDK_HOME")
+        ?: android.sdkDirectory.resolve("ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }?.path
+    if (ndk != null) environment("ANDROID_NDK_HOME", ndk)
+    commandLine(
+        "cargo", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-P", "33",
+        "-o", rustJniLibs.get().asFile.path, "build", "--release", "--locked", "-j", "3",
+    )
+}
+// Only registered when enabled, so a .so left in build/rustJniLibs by an earlier build is not packaged.
+if (rustEnabled) android.sourceSets.getByName("main").jniLibs.srcDir(rustJniLibs)
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildRustAudio) }

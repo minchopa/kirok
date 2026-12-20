@@ -1,6 +1,6 @@
 # Third-Party Notices — Kirok (키록)
 
-This notice applies to Kirok v0.7.0 (Android app 0.7.0, PC bridge 0.6.0).
+This notice applies to Kirok v0.8.0 (Android app 0.8.0, PC bridge 0.6.0).
 
 Kirok includes or supports the following third-party components for its on-device transcription and optional local voice fingerprint features. No model files are bundled in the APK or repository; they are downloaded on demand with pinned SHA-256 checksums.
 
@@ -9,6 +9,18 @@ Kirok includes or supports the following third-party components for its on-devic
 - Component: `sherpa-onnx-static-link-onnxruntime-2.0.4.aar` (bundled in `android/app/libs/`, SHA-256 verified at build time)
 - Project: https://github.com/k2-fsa/sherpa-onnx
 - License: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
+
+## Symphonia (MPL-2.0)
+
+- Component: `symphonia` 0.5.4 with `symphonia-core`, `symphonia-metadata`, `symphonia-codec-aac`, `symphonia-codec-pcm`, `symphonia-bundle-mp3`, `symphonia-bundle-flac`, `symphonia-format-isomp4`, `symphonia-format-riff` and `symphonia-utils-xiph` 0.5.5, compiled unmodified into `libkirok_audio.so` (the Rust audio decode core in `android/rust/kirok-audio`, used for AAC-LC, MP3, WAV and FLAC files)
+- Project: https://github.com/pdeljanov/Symphonia
+- License: Mozilla Public License 2.0 — https://mozilla.org/MPL/2.0/
+- Source: the unmodified MPL-covered source is available from the project above and from crates.io at the versions pinned in `android/rust/kirok-audio/Cargo.lock`. Kirok's own code that links it stays under Kirok's license (MPL-2.0 is file-level copyleft).
+
+## Rust crates linked into libkirok_audio.so
+
+- `jni` 0.21.1, `jni-sys`, `cesu8`, `combine`, `bytes`, `memchr`, `log`, `thiserror`, `cfg-if`, `libc`, `lazy_static`, `arrayvec`, `bitflags`, `bytemuck`, `encoding_rs`, `extended`, `simdutf8`, `scopeguard`
+- Licenses: MIT and/or Apache-2.0 (each crate's choice; `memchr` also Unlicense, `bytemuck` also Zlib, `encoding_rs` also BSD-3-Clause for its index data). Exact versions are pinned in `android/rust/kirok-audio/Cargo.lock`.
 
 ## Google Play services Auth (Google APIs Terms / Android SDK License)
 

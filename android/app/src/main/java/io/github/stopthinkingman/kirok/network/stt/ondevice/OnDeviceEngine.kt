@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
 import android.content.Context
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -139,7 +140,17 @@ class OnDeviceEngine(
             }
             val wantSpool = cp.diarizeEnabled && cp.diarizeNote == null
             if (!cp.passComplete) {
-                cp = transcriptionPass(jobId, spec, modelId, uri, cp, if (wantSpool) spool.open(jobId) else null)
+                cp = try {
+                    transcriptionPass(jobId, spec, modelId, uri, cp, if (wantSpool) spool.open(jobId) else null, false)
+                } catch (e: RustDecodeException) {
+                    // The Rust core failed mid-stream: start over once with MediaCodec. Segments recognized from
+                    // the Rust samples and the partial spool are dropped so the whole result comes from one decoder.
+                    Log.w(TAG, "job $jobId: ${e.message}; transcribing again with MediaCodec")
+                    PerfLog.mark("decoder_retry", "job=$jobId|reason=${e.message}")
+                    val fresh = restartCheckpoint(cp)
+                    spool.delete(jobId)
+                    transcriptionPass(jobId, spec, modelId, uri, fresh, if (wantSpool) spool.open(jobId) else null, true)
+                }
             }
             if (wantSpool && cp.words.isNotEmpty() && diarizeChargeOnlyLong) {
                 val durationMs = if (spool.isComplete(jobId)) spool.samples(jobId) / 16 else AudioStreamDecoder(context).durationMs(uri) ?: 0L
@@ -152,12 +163,23 @@ class OnDeviceEngine(
             }
             if (cp.passComplete && wantSpool && cp.words.isNotEmpty() && !spool.isComplete(jobId)) {
                 // Resumed after the pass (stopped during diarization): rebuild only the spool, no recognition.
-                val writer = spool.open(jobId)
-                writer.use { w ->
-                    AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES) { w.write(it) }
-                    w.finish()
+                suspend fun rebuild(mediaCodecOnly: Boolean): Long {
+                    val writer = spool.open(jobId)
+                    writer.use { w ->
+                        AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES, mediaCodecOnly) { w.write(it) }
+                        w.finish()
+                    }
+                    return writer.samples
                 }
-                PerfLog.mark("pcm", "rebuilt=${writer.samples}")
+                val samples = try {
+                    rebuild(false)
+                } catch (e: RustDecodeException) {
+                    Log.w(TAG, "job $jobId: ${e.message}; rebuilding the PCM spool with MediaCodec")
+                    PerfLog.mark("decoder_retry", "job=$jobId|phase=spool|reason=${e.message}")
+                    spool.delete(jobId)
+                    rebuild(true)
+                }
+                PerfLog.mark("pcm", "rebuilt=$samples")
             }
             if (wantSpool && cp.words.isNotEmpty()) {
                 PerfLog.mark("diar_start")
@@ -200,6 +222,16 @@ class OnDeviceEngine(
         }
     }
 
+    /** A new, empty checkpoint for the same job (same settings and diarization note), written over the old one. */
+    private fun restartCheckpoint(old: SttCheckpoint): SttCheckpoint {
+        val fresh = SttCheckpoint(
+            jobId = old.jobId, modelId = old.modelId,
+            diarizeEnabled = old.diarizeEnabled, diarizeSpeakers = old.diarizeSpeakers, diarizeNote = old.diarizeNote,
+        )
+        store.save(fresh)
+        return fresh
+    }
+
     /** VAD + recognition over the whole recording; recognized segments are checkpointed, earlier ones skipped. */
     private suspend fun transcriptionPass(
         jobId: String,
@@ -208,6 +240,7 @@ class OnDeviceEngine(
         uri: String,
         checkpoint: SttCheckpoint,
         pcm: PcmSpool.Writer?,
+        mediaCodecOnly: Boolean,
     ): SttCheckpoint {
         val cp = checkpoint
         val supportVad = models.catalog.support("silero-vad")
@@ -237,7 +270,7 @@ class OnDeviceEngine(
                     }
                 }
 
-                AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES) { chunk ->
+                AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES, mediaCodecOnly) { chunk ->
                     pcm?.write(chunk)
                     vad.acceptWaveform(chunk)
                     while (!vad.empty()) handleSegment()
@@ -514,6 +547,7 @@ class OnDeviceEngine(
          * 100 ms decoder chunks for VAD. 500 ms chunks changed sherpa VAD segmentation on the 60-minute sample
          * (3933 instead of 5087 words, docs/perf/RESULTS.md K3), so the chunk size stays; the decoder no longer copies.
          */
+        private const val TAG = "KirokOnDevice"
         private const val CHUNK_SAMPLES = 1600
         private const val ONLINE_CHUNK = 3200
         private const val THREADS = 2

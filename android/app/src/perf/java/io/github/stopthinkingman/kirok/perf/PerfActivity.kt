@@ -51,6 +51,19 @@ class PerfActivity : Activity() {
                         rec?.let { r -> app.graph.recordings.update(r.id) { it.copy(state = RecordingState.SKIPPED, stateReason = "perf park") } }
                         PerfLog.mark("parked", "name=$name|row=${rec?.id}")
                     }
+                    // Removes a test sample this harness added: its recording row (the app's own delete path, purged
+                    // at once) and its `files/e2e/<name>` file. Only for files under files/e2e.
+                    "forget" -> {
+                        val name = File(intent.getStringExtra("name") ?: "").name
+                        val media = File(app.filesDir, "e2e/$name")
+                        val rec = if (name.isEmpty()) null else app.graph.recordings.findByUri("file://${media.absolutePath}")
+                        if (rec != null) {
+                            app.graph.recordings.deleter.softDelete(listOf(rec.id))
+                            app.graph.recordings.deleter.purge(listOf(rec.id))
+                        }
+                        val removed = name.isNotEmpty() && media.isFile && media.delete()
+                        PerfLog.mark("forgot", "name=$name|row=${rec?.id}|file=$removed")
+                    }
                     // Restarts the transcription queue (after `am force-stop`, for the checkpoint resume check).
                     "kick" -> {
                         WorkScheduler.enqueueTranscribe(app)
@@ -62,6 +75,8 @@ class PerfActivity : Activity() {
                             "threads" to (intent.getStringExtra("threads") ?: "1,2,4"),
                             "coolSec" to intent.getIntExtra("coolSec", 180),
                             "repeat" to intent.getIntExtra("repeat", 1),
+                            "mode" to (intent.getStringExtra("mode") ?: "diar"),
+                            "decoders" to (intent.getStringExtra("decoders") ?: "mediacodec,rust"),
                         )
                         androidx.work.WorkManager.getInstance(app).enqueueUniqueWork(
                             "perf-bench", androidx.work.ExistingWorkPolicy.REPLACE,
@@ -94,6 +109,9 @@ class PerfActivity : Activity() {
         val mime = intent.getStringExtra("mime") ?: "audio/mp4"
         val durationMs = intent.getLongExtra("durationMs", 3_605_800L)
         val diarize = intent.getBooleanExtra("diarize", true)
+        // R1 A/B: --es decoder mediacodec forces MediaCodec; anything else lets the Rust core take supported files.
+        val decoder = intent.getStringExtra("decoder") ?: "auto"
+        io.github.stopthinkingman.kirok.network.stt.ondevice.AudioStreamDecoder.forceMediaCodec = decoder == "mediacodec"
         val media = File(app.filesDir, "e2e/$name")
         if (!media.isFile) {
             PerfLog.mark("queue_error", "missing=$name")
@@ -121,6 +139,6 @@ class PerfActivity : Activity() {
             g.recordings.insert(base)
         }
         WorkScheduler.enqueueTranscribe(app, androidx.work.ExistingWorkPolicy.REPLACE)
-        PerfLog.mark("queued", "name=$name|row=$id|diarize=$diarize|model=$modelId")
+        PerfLog.mark("queued", "name=$name|row=$id|diarize=$diarize|model=$modelId|decoder=$decoder")
     }
 }
