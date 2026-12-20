@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.ui.recorder
 
+import io.github.stopthinkingman.kirok.data.db.MomentEntity
+import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
+import io.github.stopthinkingman.kirok.data.moments.MomentRules
 import io.github.stopthinkingman.kirok.recorder.RecorderService.Status
 
 /** Pure presentation rules for the Voice Memos style recorder screen (JVM tests, no Android types). */
@@ -61,4 +64,19 @@ object RecorderUiRules {
 
     fun append(history: List<Float>, level: Float, max: Int = MAX_BARS): List<Float> =
         (history + barFraction(level)).takeLast(max)
+
+    /** Most recent user moment (auto pause marks excluded) as a chip label. */
+    fun momentChip(moments: List<MomentEntity>): String? =
+        momentChip(moments.lastOrNull { it.origin != MomentEntity.ORIGIN_AUTO })
+
+    /** Recent-moment chip: "mm:ss · 메모 첫 줄" / "mm:ss · 표시" / "mm:ss · 사진"; auto pause marks never show. */
+    fun momentChip(m: MomentEntity?): String? {
+        if (m == null || m.origin == MomentEntity.ORIGIN_AUTO) return null
+        val stamp = TranscriptFormatter.timestamp(m.tMs)
+        return when (MomentRules.kind(m.text, m.photoPath)) {
+            MomentRules.Kind.PHOTO -> "$stamp · 사진"
+            MomentRules.Kind.MEMO -> "$stamp · ${MomentRules.firstLine(m.text, null) ?: "메모"}"
+            MomentRules.Kind.MARK -> "$stamp · 표시"
+        }
+    }
 }

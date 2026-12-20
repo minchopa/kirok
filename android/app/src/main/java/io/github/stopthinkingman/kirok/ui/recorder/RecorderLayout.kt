@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.stopthinkingman.kirok.recorder.RecorderService
@@ -69,6 +70,7 @@ internal fun RecorderLayout(
     bars: List<Float>,
     autoTranscribe: Boolean,
     momentCount: Int,
+    recentMoment: String? = null,
     problem: String?,
     snackbar: SnackbarHostState,
     onClose: () -> Unit,
@@ -127,6 +129,21 @@ internal fun RecorderLayout(
                             SmallAction("메모", g.link, onNote)
                             SmallAction("사진", g.link, onPhoto)
                             if (momentCount > 0) SmallAction("표시 ${momentCount}개", g.link, onMoments)
+                        }
+                        recentMoment?.let { label ->
+                            Spacer(Modifier.height(8.dp))
+                            Box(
+                                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(g.link.copy(alpha = 0.12f))
+                                    .clickable(role = Role.Button, onClick = onMoments)
+                                    .semantics { contentDescription = "$label · 표시 목록 열기" }
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    label, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = ink,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

@@ -28,33 +28,34 @@ import io.github.stopthinkingman.kirok.ui.components.*
 import java.io.File
 import java.util.UUID
 
-/** `내 표시 N` (§6.3): time, note, photo; tap → play from there. */
+/** `내 표시 N` (§6.3): first three rows only; `모두 보기` opens the shared [MomentsSheet]. */
 @Composable
-fun MomentsCard(moments: List<MomentEntity>, vm: DetailViewModel, onPhoto: (String) -> Unit) {
-    var editing by remember { mutableStateOf<MomentEntity?>(null) }
-    GtCard(Modifier.fillMaxWidth()) {
-        Text("내 표시 ${moments.size}", style = MaterialTheme.typography.titleSmall)
-        moments.forEach { m ->
-            Row(Modifier.fillMaxWidth().clickable { vm.jumpTo(m.tMs) }.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("⚑ " + TranscriptFormatter.timestamp(m.tMs), style = MaterialTheme.typography.labelMedium)
-                Column(Modifier.weight(1f)) {
-                    m.text?.let { Text(it) }
-                    m.photoText?.let { Text("사진 글자: " + it.take(80), style = MaterialTheme.typography.bodySmall, maxLines = 2) }
-                    if (m.photoPath != null) TextButton({ onPhoto(m.photoPath) }) { Text("사진 보기") }
-                }
-                TextButton({ editing = m }) { Text("편집") }
-            }
+fun MomentsCard(
+    moments: List<MomentEntity>,
+    utterances: List<EffectiveUtterance>,
+    hasTimedTranscript: Boolean,
+    vm: DetailViewModel,
+    onPhoto: (String) -> Unit,
+    onOpenAll: () -> Unit,
+    onEdit: (MomentEntity) -> Unit,
+) {
+    val starts = remember(utterances, hasTimedTranscript) { if (hasTimedTranscript) utterances.map { it.startMs } else emptyList() }
+    val shown = moments.take(3)
+    val utterancesByMoment = remember(shown, starts, utterances) {
+        if (starts.isEmpty()) emptyMap() else shown.associate { m ->
+            m.id to (io.github.stopthinkingman.kirok.data.moments.MomentRules.utteranceIndexAt(starts, m.tMs)?.let { utterances.getOrNull(it)?.text }.orEmpty())
         }
     }
-    editing?.let { m ->
-        var text by remember(m) { mutableStateOf(m.text.orEmpty()) }
-        GtBottomSheet({ editing = null }, "표시 · ${TranscriptFormatter.timestamp(m.tMs)}") {
-            OutlinedTextField(text, { text = it.take(500) }, Modifier.fillMaxWidth(), label = { Text("메모") })
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ vm.setMomentText(m.id, text); editing = null }) { Text("저장") }
-                TextButton({ vm.deleteMoment(m.id); editing = null }) { Text("삭제") }
-            }
+    GtCard(Modifier.fillMaxWidth()) {
+        Text("내 표시 ${moments.size}", style = MaterialTheme.typography.titleSmall)
+        shown.forEach { m ->
+            val utterance = utterancesByMoment[m.id]
+            MomentRow(
+                m, utterance, highlighted = false, onClick = { vm.jumpTo(m.tMs) },
+                onPhoto = onPhoto, onEdit = { onEdit(m) },
+            )
         }
+        if (moments.size > 3) TextButton({ onOpenAll() }, Modifier.fillMaxWidth()) { Text("모두 보기 (${moments.size})") }
     }
 }
 

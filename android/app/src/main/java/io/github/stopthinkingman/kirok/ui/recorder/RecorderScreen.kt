@@ -180,6 +180,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
         bars = bars,
         autoTranscribe = autoTranscribe,
         momentCount = moments.size,
+        recentMoment = RecorderUiRules.momentChip(moments),
         problem = ui.pausedReason ?: preError,
         snackbar = snackbar,
         onClose = onBack,

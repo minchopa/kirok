@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok
 
+import io.github.stopthinkingman.kirok.data.db.MomentEntity
 import io.github.stopthinkingman.kirok.recorder.RecorderService.Status
 import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules
 import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules.Center
@@ -51,4 +52,21 @@ class RecorderUiRulesTest {
         assertEquals(RecorderUiRules.MAX_BARS, h.size)
         assertTrue(h.last() > h.first()) // newest last
     }
+
+    @Test fun recentMomentChipFormatsKindAndHidesAutoMarks() {
+        assertNull(RecorderUiRules.momentChip(null))
+        assertEquals("01:05 · 표시", RecorderUiRules.momentChip(MomentEntity(recordingId = 1, tMs = 65_000, origin = MomentEntity.ORIGIN_PLAYBACK)))
+        assertEquals("01:05 · 메모 첫 줄", RecorderUiRules.momentChip(MomentEntity(recordingId = 1, tMs = 65_000, text = "  메모   첫 줄\n둘째", origin = MomentEntity.ORIGIN_LIVE)))
+        assertEquals("01:05 · 사진", RecorderUiRules.momentChip(MomentEntity(recordingId = 1, tMs = 65_000, text = "사진 메모", photoPath = "1/p.jpg", origin = MomentEntity.ORIGIN_PLAYBACK)))
+        assertNull(RecorderUiRules.momentChip(MomentEntity(recordingId = 1, tMs = 65_000, origin = MomentEntity.ORIGIN_AUTO)))
+    }
+
+    @Test fun recentMomentListSkipsAutoMarks() {
+        val memo = MomentEntity(recordingId = 1, tMs = 65_000, text = "메모", origin = MomentEntity.ORIGIN_LIVE)
+        val auto = MomentEntity(recordingId = 1, tMs = 70_000, origin = MomentEntity.ORIGIN_AUTO)
+        assertEquals("01:05 · 메모", RecorderUiRules.momentChip(listOf(memo, auto)))
+        assertNull(RecorderUiRules.momentChip(listOf(auto)))
+        assertNull(RecorderUiRules.momentChip(emptyList()))
+    }
+
 }

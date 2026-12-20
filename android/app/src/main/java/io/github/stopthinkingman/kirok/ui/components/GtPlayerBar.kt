@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -68,48 +69,46 @@ fun GtPlayerBar(
     marks: List<Long> = emptyList(),
     onMark: (() -> Unit)? = null,
     onMarkLong: (() -> Unit)? = null,
+    momentCount: Int = 0,
+    onMoments: (() -> Unit)? = null,
 ) {
     val c = Gt.colors
     var dragging by remember { mutableStateOf<Float?>(null) }
     val total = durationMs.coerceAtLeast(1)
     val fraction = dragging ?: (positionMs.toFloat() / total).coerceIn(0f, 1f)
-    Column(
-        modifier.fillMaxWidth().shadow(8.dp).background(c.bgSurface).navigationBarsPadding()
-            .padding(horizontal = GtSpace.lg).padding(top = 2.dp, bottom = GtSpace.sm),
-    ) {
-        if (marks.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().height(10.dp)) {
-            val w = maxWidth
-            marks.forEach { m ->
-                val x = w * (m.toFloat() / total).coerceIn(0f, 1f)
-                Box(
-                    Modifier.offset(x = x - 4.dp).size(8.dp).clip(GtShapes.full).background(c.warning)
-                        .clickable { onSeek(m) }.semantics { contentDescription = "표시 ${TranscriptFormatter.timestamp(m)}" },
-                )
-            }
-        }
-        Slider(
-            value = fraction,
-            onValueChange = { dragging = it },
-            onValueChangeFinished = { dragging?.let { onSeek((it * total).toLong()) }; dragging = null },
-            modifier = Modifier.fillMaxWidth().height(28.dp).semantics { contentDescription = "재생 위치" },
-            colors = SliderDefaults.colors(
-                thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.bgMuted,
-            ),
-            thumb = { Box(Modifier.size(14.dp).clip(GtShapes.full).background(c.accent)) },
-            track = { st ->
-                SliderDefaults.Track(
-                    sliderState = st, modifier = Modifier.height(4.dp),
-                    colors = SliderDefaults.colors(activeTrackColor = c.accent, inactiveTrackColor = c.borderEmphasized),
-                    thumbTrackGapSize = 0.dp, drawStopIndicator = null,
-                )
-            },
-        )
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 368.dp
+    val momentsAction = onMoments?.takeIf { momentCount > 0 }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = maxWidth < 368.dp
+        Column(
+            Modifier.fillMaxWidth().shadow(8.dp).background(c.bgSurface).navigationBarsPadding()
+                .padding(horizontal = GtSpace.lg).padding(top = 2.dp, bottom = GtSpace.sm),
+        ) {
+            // The mark-dot line always stays independent and exactly as wide as the slider below it.
+            if (marks.isNotEmpty()) MarksDots(marks, total, onSeek, Modifier.fillMaxWidth().height(10.dp))
+            Slider(
+                value = fraction,
+                onValueChange = { dragging = it },
+                onValueChangeFinished = { dragging?.let { onSeek((it * total).toLong()) }; dragging = null },
+                modifier = Modifier.fillMaxWidth().height(28.dp).semantics { contentDescription = "재생 위치" },
+                colors = SliderDefaults.colors(
+                    thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.bgMuted,
+                ),
+                thumb = { Box(Modifier.size(14.dp).clip(GtShapes.full).background(c.accent)) },
+                track = { st ->
+                    SliderDefaults.Track(
+                        sliderState = st, modifier = Modifier.height(4.dp),
+                        colors = SliderDefaults.colors(activeTrackColor = c.accent, inactiveTrackColor = c.borderEmphasized),
+                        thumbTrackGapSize = 0.dp, drawStopIndicator = null,
+                    )
+                },
+            )
             val shown = dragging?.let { (it * total).toLong() } ?: positionMs
             val time = "${TranscriptFormatter.timestamp(shown)} / ${TranscriptFormatter.timestamp(durationMs)}"
             Column {
-                if (compact) Text(time, style = Gt.type.caption.tnum(), color = c.textSecondary)
+                if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(time, Modifier.weight(1f), style = Gt.type.caption.tnum(), color = c.textSecondary)
+                    momentsAction?.let { MomentCountButton(momentCount, it) }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (!compact) Text(
                         time,
@@ -130,6 +129,7 @@ fun GtPlayerBar(
                             .semantics { contentDescription = "현재 위치 표시 (길게: 메모·사진)" },
                         contentAlignment = Alignment.Center,
                     ) { Text("⚑", color = c.textPrimary) }
+                    if (!compact) momentsAction?.let { MomentCountButton(momentCount, it) }
                     if (!compact) Spacer(Modifier.weight(1f))
                     Box(if (compact) Modifier.weight(1f) else Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
                         GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
@@ -138,6 +138,33 @@ fun GtPlayerBar(
             }
         }
     }
+}
+
+@Composable
+private fun MarksDots(marks: List<Long>, total: Long, onSeek: (Long) -> Unit, modifier: Modifier) {
+    val c = Gt.colors
+    BoxWithConstraints(modifier) {
+        val w = maxWidth
+        marks.forEach { m ->
+            val x = w * (m.toFloat() / total).coerceIn(0f, 1f)
+            Box(
+                Modifier.offset(x = x - 4.dp).size(8.dp).clip(GtShapes.full).background(c.warning)
+                    .clickable { onSeek(m) }.semantics { contentDescription = "표시 ${TranscriptFormatter.timestamp(m)}" },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MomentCountButton(count: Int, onClick: () -> Unit) {
+    val c = Gt.colors
+    Box(
+        Modifier.height(GtSpace.touch).widthIn(min = GtSpace.touch).clip(GtShapes.full)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "표시 ${count}개 모아보기" }
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text("표시 $count", style = Gt.type.caption, color = c.textPrimary, maxLines = 1) }
 }
 
 @Composable

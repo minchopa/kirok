@@ -72,10 +72,17 @@ object SummaryPlanner {
     fun customWire(t: SummaryTemplateEntity) = CustomTemplateWire(t.name.take(40), t.instructions.take(2000), sections(t).take(8).map { it.take(30) })
 
     /**
-     * Moments + the whole-recording note → `notes[]` within the bridge limits (50 items, 500 chars each, 8000 total).
-     * Over the total, photo text is cut first, then the latest notes.
+     * Total notes before truncation vs how many actually fit in [notes]. [cutByCount] is the 50-item limit and
+     * [cutByLength] is the 8,000-char total; both can apply to the same input.
      */
-    fun notes(moments: List<MomentEntity>, userNote: String?): List<NoteWire> {
+    data class NotesCoverage(
+        val total: Int,
+        val sent: Int,
+        val cutByCount: Boolean = false,
+        val cutByLength: Boolean = false,
+    )
+
+    private fun notesList(moments: List<MomentEntity>, userNote: String?): List<NoteWire> {
         val out = mutableListOf<NoteWire>()
         userNote?.trim()?.takeIf { it.isNotEmpty() }?.let { out += NoteWire("", "note", it.take(MAX_NOTE_TEXT)) }
         for (m in moments.sortedBy { it.tMs }) {
@@ -84,12 +91,42 @@ object SummaryPlanner {
             m.photoText?.trim()?.takeIf { it.isNotEmpty() }?.let { out += NoteWire(t, "photo", it.take(MAX_NOTE_TEXT)) }
             if (m.text.isNullOrBlank() && m.photoText.isNullOrBlank()) out += NoteWire(t, "mark", "표시")
         }
+        return out
+    }
+
+    private fun trimNotes(out: List<NoteWire>): List<NoteWire> {
         var list = out.take(MAX_NOTES)
         while (list.sumOf { it.text.length } > MAX_NOTES_TOTAL) {
             val photo = list.indexOfLast { it.kind == "photo" }
             list = if (photo >= 0) list.filterIndexed { i, _ -> i != photo } else list.dropLast(1)
         }
         return list
+    }
+
+    /**
+     * Moments + the whole-recording note → `notes[]` within the bridge limits (50 items, 500 chars each, 8000 total).
+     * Over the total, photo text is cut first, then the latest notes.
+     */
+    fun notes(moments: List<MomentEntity>, userNote: String?): List<NoteWire> = trimNotes(notesList(moments, userNote))
+
+    fun notesCoverage(moments: List<MomentEntity>, userNote: String?): NotesCoverage {
+        val all = notesList(moments, userNote)
+        val sent = trimNotes(all)
+        val capped = all.take(MAX_NOTES)
+        return NotesCoverage(
+            total = all.size,
+            sent = sent.size,
+            cutByCount = all.size > MAX_NOTES,
+            cutByLength = sent.size < capped.size,
+        )
+    }
+
+    /** Notice line for the direct-writing header; null when nothing was cut. */
+    fun notesCoverageNotice(c: NotesCoverage): String? = when {
+        c.sent >= c.total -> null
+        c.cutByCount && c.cutByLength -> "메모·표시 ${c.total}개 중 개수·길이 제한으로 앞의 ${c.sent}개만 요약에 반영돼요"
+        c.cutByLength -> "메모·표시 ${c.total}개 중 길이 제한으로 앞의 ${c.sent}개만 요약에 반영돼요"
+        else -> "메모·표시 ${c.total}개 중 앞의 ${c.sent}개만 요약에 반영돼요"
     }
 
     fun notesHash(notes: List<NoteWire>): String =

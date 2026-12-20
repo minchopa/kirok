@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.delay
@@ -70,6 +73,8 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     var edited by remember { mutableStateOf<String?>(null) }
     var jump by remember { mutableStateOf<Long?>(null) }
     var momentAt by remember { mutableStateOf(0L) }
+    var editingMoment by remember { mutableStateOf<io.github.stopthinkingman.kirok.data.db.MomentEntity?>(null) }
+    var calendarFor by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(tab) { onMap(tab == 1) }
     var loaded by remember(id) { mutableStateOf(false) }
@@ -94,6 +99,8 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     }
     val aliases = defaults + rawAliases.filterValues { it.isNotBlank() }
     val effective = remember(d.transcript, edits) { d.transcript?.let { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(it, edits) }.orEmpty() }
+    val hasTimedTranscript = !d.transcript?.words.isNullOrEmpty()
+    val timedTranscriptState = rememberUpdatedState(hasTimedTranscript)
     val summary = remember(d, selectedChip) { (selectedChip?.result ?: d.summary)?.copy(title = title) }
     val exportTranscript = remember(d.transcript, effective) { d.transcript?.let { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.toTranscript(it, effective) } }
     val polishedRows by vm.polished.collectAsState()
@@ -107,8 +114,8 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
         moments = moments.map { ExportMoment(it.tMs, it.text, it.photoPath?.substringAfterLast('/'), it.photoText) },
     )
     val exportChoices = remember(chips) { chips.mapNotNull { c -> c.result?.let { ExportSummaryChoice(c.row.templateName.ifBlank { it.type.labelKo }, it) } } }
-    fun copy(text: String) {
-        runCatching { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(title, text)) }
+    fun copy(text: String, label: String = "텍스트") {
+        runCatching { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text)) }
             .onFailure { android.widget.Toast.makeText(context, "파일로 저장해 주세요", android.widget.Toast.LENGTH_SHORT).show() }
     }
     fun ask(text: String) {
@@ -151,11 +158,17 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     // Cross-recording citation (§6.7): open at that utterance once the recording is loaded.
     var jumped by rememberSaveable(id) { mutableStateOf(false) }
     LaunchedEffect(vm) {
-        if (initialJumpMs != null && !jumped) { jumped = true; seek(initialJumpMs); jump = initialJumpMs; tab = 2 }
+        if (initialJumpMs != null && !jumped) {
+            jumped = true; seek(initialJumpMs); jump = initialJumpMs
+            if (DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)) tab = 2
+        }
         vm.events.collect { e ->
             when (e) {
                 is DetailEvent.Message -> android.widget.Toast.makeText(context, e.text, android.widget.Toast.LENGTH_SHORT).show()
-                is DetailEvent.JumpTo -> { seek(e.ms); jump = e.ms; tab = 2 }
+                is DetailEvent.JumpTo -> {
+                    seek(e.ms); jump = e.ms
+                    if (DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)) tab = 2
+                }
             }
         }
     }
@@ -197,7 +210,8 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
             if (isCurrent) playback.setSpeed(speed)
         }, Modifier.gtContentWidth(), marks = moments.map { it.tMs },
-            onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" })
+            onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" },
+            momentCount = moments.size, onMoments = { sheet = "moments" })
     }, floatingActionButton = {
         if (d.transcript != null && settings.bridgeConfigured && tab != 1)
             ExtendedFloatingActionButton({ ask("") }, containerColor = Gt.colors.accent, contentColor = Gt.colors.onAccent) { Text("✦ AI에게 질문") }
@@ -234,8 +248,11 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             if (d.transcript != null && !settings.bridgeConfigured)
                 TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
             when (tab) {
-                0 -> SummaryTab(summary, r.stateReason, r.userNote, vm, chips, selectedChip, moments, effective,
-                    onAdd = { sheet = "template" }, onPhoto = { rel -> photoView = rel }) { sheet = "note" }
+                0 -> SummaryTab(r.id, summary, r.stateReason, r.userNote, vm, chips, selectedChip, moments, effective,
+                    hasTimedTranscript = hasTimedTranscript,
+                    onAdd = { sheet = "template" }, onPhoto = { rel -> photoView = rel },
+                    onOpenMoments = { sheet = "moments" }, onEditMoment = { editingMoment = it },
+                    onCopy = { item -> copy(item, "할 일") }, onCalendar = { calendarFor = it }) { sheet = "note" }
                 1 -> if (summary == null) Text("요약이 완료되면 마인드맵이 표시됩니다.", Modifier.padding(16.dp))
                 else {
                     if (summary.mindmap == null) TextButton({ sheet = "ai" }, enabled = settings.bridgeCapabilities.mindmap) {
@@ -274,10 +291,19 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
         "replace" -> FindReplaceSheet(effective, vm, ::close)
         "speakers" -> SpeakerSheet(effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close)
         "moment" -> MomentSheet(momentAt, vm, ::close)
+        "moments" -> MomentsSheet(
+            moments, effective, hasTimedTranscript, positionMs,
+            onSeek = ::seek,
+            onPhoto = { rel -> close(); photoView = rel },
+            onEdit = { editingMoment = it; close() },
+            onDismiss = ::close,
+        )
         "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "전사문, 요약, 메모와 대화가 삭제됩니다. 원본 파일은 그대로 남으며 자동으로 다시 나타나지 않습니다. 공유로 가져온 사본은 함께 삭제됩니다.", "삭제", { vm.delete(); close() }, ::close)
     }
 
     photoView?.let { rel -> PhotoViewer(vm.photoFile(rel)) { photoView = null } }
+    editingMoment?.let { m -> MomentEditSheet(m, vm) { editingMoment = null } }
+    calendarFor?.let { item -> CalendarDraftSheet(item) { calendarFor = null } }
     renameFor?.let { speaker ->
         val speakers = d.transcript?.speakers.orEmpty()
         RenameDialog(
@@ -337,26 +363,80 @@ private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Uni
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryTab(
+    recordingId: Long,
     s: SummaryResult?, reason: String?, note: String?, vm: DetailViewModel,
     chips: List<SummaryChip>, selected: SummaryChip?, moments: List<io.github.stopthinkingman.kirok.data.db.MomentEntity>,
     utterances: List<io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance>,
-    onAdd: () -> Unit, onPhoto: (String) -> Unit, edit: () -> Unit,
+    hasTimedTranscript: Boolean,
+    onAdd: () -> Unit, onPhoto: (String) -> Unit, onOpenMoments: () -> Unit, onEditMoment: (io.github.stopthinkingman.kirok.data.db.MomentEntity) -> Unit,
+    onCopy: (String) -> Unit, onCalendar: (String) -> Unit,
+    edit: () -> Unit,
 ) {
+    var todoMenu by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (chips.isNotEmpty()) {
             val wifiWaiting by vm.wifiWaiting.collectAsState()
             SummaryChipsRow(chips, selected, { vm.selectedSummary.value = it.row.id }, onAdd, vm::setPrimary, vm::regenerate, vm::deleteSummary, wifiWaiting)
             SummaryStaleNotice(selected, moments.size, vm::regenerate)
         }
-        GtCard(Modifier.fillMaxWidth(), onClick = edit) {
-            Text(if (note.isNullOrBlank()) "+ 메모 추가" else "내 메모", style = Gt.type.supporting)
-            if (!note.isNullOrBlank()) Text(note)
+        val directCounts = remember(moments, note) {
+            io.github.stopthinkingman.kirok.data.moments.MomentRules.directCounts(
+                moments.map { io.github.stopthinkingman.kirok.data.moments.MomentRules.kind(it.text, it.photoPath) },
+                hasNote = !note.isNullOrBlank(),
+            )
         }
-        if (moments.isNotEmpty()) MomentsCard(moments, vm, onPhoto)
+        val memoCount = directCounts.memo
+        val markCount = directCounts.mark
+        val coverage = io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner.notesCoverage(moments, note)
+        var directToggled by rememberSaveable(recordingId) { mutableStateOf<Boolean?>(null) }
+        var hadContent by rememberSaveable(recordingId) { mutableStateOf(memoCount > 0 || markCount > 0) }
+        LaunchedEffect(memoCount, markCount) {
+            val has = memoCount > 0 || markCount > 0
+            if (has && !hadContent && directToggled == null) directToggled = true
+            hadContent = has
+        }
+        val directOpen = directToggled ?: (s == null)
+        if (memoCount == 0 && markCount == 0) {
+            GtCard(Modifier.fillMaxWidth(), onClick = { if (directToggled == null) directToggled = true; edit() }) {
+                Text("+ 메모 추가", style = Gt.type.supporting)
+            }
+        } else {
+            GtCard(Modifier.fillMaxWidth(), onClick = { directToggled = !directOpen }) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .semantics { contentDescription = if (directOpen) "직접 작성 접기" else "직접 작성 펼치기" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GtIcon(GtIcons.edit, null, tint = Gt.colors.textSecondary, size = 20.dp)
+                    Text("직접 작성", style = Gt.type.supporting, modifier = Modifier.weight(1f))
+                    Text("메모 $memoCount · 표시 $markCount", style = Gt.type.caption, color = Gt.colors.textSecondary)
+                    GtIcon(if (directOpen) GtIcons.expandLess else GtIcons.expandMore, null, tint = Gt.colors.textSecondary, size = 22.dp)
+                }
+            }
+            io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner.notesCoverageNotice(coverage)?.let { notice ->
+                Text(notice, style = Gt.type.caption, color = Gt.colors.textSecondary)
+            }
+            if (directOpen) {
+                GtCard(Modifier.fillMaxWidth(), onClick = edit) {
+                    Text(if (note.isNullOrBlank()) "+ 메모 추가" else "내 메모", style = Gt.type.supporting)
+                    if (!note.isNullOrBlank()) Text(note)
+                }
+                if (moments.isNotEmpty()) MomentsCard(moments, utterances, hasTimedTranscript, vm, onPhoto, onOpenMoments, onEditMoment)
+            }
+        }
         val checks by vm.checkedTodos.collectAsState()
         if (s == null) {
             Text(reason ?: "아직 요약이 없습니다. 전사문 탭에서 내용을 확인할 수 있습니다.")
             return@Column
+        }
+        val aiName = selected?.row?.templateName?.takeIf { it.isNotBlank() } ?: s.type.labelKo
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GtIcon(GtIcons.autoAwesome, null, tint = Gt.colors.textAccent, size = 20.dp)
+            Column(Modifier.weight(1f)) {
+                Text("AI 요약 · $aiName", style = MaterialTheme.typography.titleSmall)
+                Text("AI가 만든 내용이라 틀릴 수 있어요", style = Gt.type.caption, color = Gt.colors.textSecondary)
+            }
         }
         SectionCard("핵심 요약") {
             Text(s.summary)
@@ -374,6 +454,13 @@ private fun SummaryTab(
                         if (section.isTodo) Checkbox(key in checks, { vm.toggleTodo(key) })
                         Text(if (section.isTodo) item else "• $item", Modifier.weight(1f))
                         EvidenceChip(s.evidenceFor(section, i), utterances, vm::jumpTo)
+                        if (section.isTodo) Box {
+                            GtIconButton(GtIcons.moreVert, "더보기", { todoMenu = key })
+                            DropdownMenu(todoMenu == key, { todoMenu = null }) {
+                                if (key !in checks) DropdownMenuItem({ Text("일정 만들기") }, { todoMenu = null; onCalendar(item) })
+                                DropdownMenuItem({ Text("복사") }, { todoMenu = null; onCopy(item) })
+                            }
+                        }
                     }
                 }
             }
