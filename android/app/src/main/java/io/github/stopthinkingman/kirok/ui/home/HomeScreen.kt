@@ -225,7 +225,7 @@ fun HomeScreen(
                     io.github.stopthinkingman.kirok.ui.UpdateBanner()
                 }
                 item(key = "status") {
-                    StatusLine(spent, settings.monthlyBudgetMicros, bridge) { statusSheet = true }
+                    StatusLine(bridge) { statusSheet = true }
                 }
                 if (openRecorder != null) item(key = "checklist") {
                     StartChecklistCard(
@@ -505,7 +505,7 @@ private fun RecordingCard(
 }
 
 @Composable
-private fun StatusLine(spent: Long, budget: Long, bridge: BridgeIndicator, onClick: () -> Unit) {
+private fun StatusLine(bridge: BridgeIndicator, onClick: () -> Unit) {
     val c = Gt.colors
     val (dot, label) = when (bridge) {
         BridgeIndicator.ONLINE -> c.success to "PC 연결됨"
@@ -519,7 +519,7 @@ private fun StatusLine(spent: Long, budget: Long, bridge: BridgeIndicator, onCli
     ) {
         Box(Modifier.size(8.dp).clip(GtShapes.full).background(dot))
         Spacer(Modifier.width(GtSpace.sm))
-        Text("$label · 이번 달 ${Money.format(spent)} / ${Money.format(budget)}", style = Gt.type.supporting.tnum(), color = c.textSecondary)
+        Text(label, style = Gt.type.supporting, color = c.textSecondary)
     }
 }
 

@@ -50,7 +50,6 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
-import io.github.stopthinkingman.kirok.ui.onboarding.KeyRules
 import io.github.stopthinkingman.kirok.ui.onboarding.openUrl
 import io.github.stopthinkingman.kirok.ui.templates.AutoRuleEditor
 import io.github.stopthinkingman.kirok.ui.theme.Gt
@@ -183,7 +182,7 @@ fun SettingsSectionScreen(section: SettingsSection, settings: AppSettings, onBac
             SettingsSection.VOICE -> VoiceSettingsGroup(settings, messages = messages, open = open)
             SettingsSection.DATA -> DataSection(open)
             SettingsSection.NETWORK -> NetworkSection(settings)
-            SettingsSection.HELP -> HelpSection()
+            SettingsSection.HELP -> HelpSection(open)
             SettingsSection.PRIVACY -> PrivacySection()
             SettingsSection.ABOUT -> AboutSection(open)
             SettingsSection.LICENSES -> LicensesSection()
@@ -330,18 +329,45 @@ private fun NetworkSection(settings: AppSettings) {
 }
 
 @Composable
-private fun HelpSection() {
+private fun HelpSection(open: (String) -> Unit) {
     val context = LocalContext.current
     val repo = context.graph.settings
     val save = rememberSave()
     val shown = stringResource(R.string.help_checklist_shown)
-    SettingsGroup(footer = stringResource(R.string.help_disclaimer)) {
-        SettingsRow(stringResource(R.string.help_checklist), onClick = {
-            save { repo.setChecklistHidden(false) }
-            Toast.makeText(context, shown, Toast.LENGTH_SHORT).show()
-        })
-        SettingsRow(stringResource(R.string.help_key), chevron = true, onClick = { openUrl(context, KeyRules.AI_STUDIO_URL) })
+    var selectedGuide by remember { mutableStateOf<ApiKeyGuides.ProviderGuide?>(null) }
+
+    selectedGuide?.let { guide ->
+        ApiKeyGuideSheet(
+            provider = guide,
+            onDismiss = { selectedGuide = null },
+            onOpenStt = {
+                selectedGuide = null
+                open(SettingsSection.STT.path)
+            },
+        )
     }
+
+    SettingsGroup {
+        SettingsRow(
+            stringResource(R.string.help_checklist),
+            subtitle = stringResource(R.string.help_checklist_sub),
+            onClick = {
+                save { repo.setChecklistHidden(false) }
+                Toast.makeText(context, shown, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+    SettingsGroup(header = stringResource(R.string.help_key), footer = ApiKeyGuides.NO_KEY_NOTE) {
+        ApiKeyGuides.providers.forEach { provider ->
+            SettingsRow(
+                title = provider.name,
+                subtitle = provider.subtitle,
+                chevron = true,
+                onClick = { selectedGuide = provider },
+            )
+        }
+    }
+    SettingsFooter(stringResource(R.string.help_disclaimer))
 }
 
 @Composable

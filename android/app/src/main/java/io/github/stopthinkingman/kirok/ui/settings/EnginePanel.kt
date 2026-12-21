@@ -83,6 +83,10 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     val repo = context.graph.settings
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<SttEngineId?>(null) }
+    var guideSheet by remember { mutableStateOf<ApiKeyGuides.ProviderGuide?>(null) }
+    guideSheet?.let { guide ->
+        ApiKeyGuideSheet(provider = guide, onDismiss = { guideSheet = null })
+    }
     fun select(id: SttEngineId) {
         scope.launch {
             repo.selectEngine(id)
@@ -115,7 +119,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     }
     if (auto || (s.sttEngine == SttEngineId.GEMINI && !onboarding)) {
         SecretField("Gemini API 키", s.geminiApiKey) { scope.launch { repo.setGeminiApiKey(it) } }
-        TextButton({ openUrl(context, "https://aistudio.google.com/apikey") }) { Text("Gemini 키 발급 방법") }
+        TextButton({ guideSheet = ApiKeyGuides.byId("gemini") }) { Text("Gemini 키 발급 안내") }
     }
     if (auto || s.sttEngine == SttEngineId.MAI_2_5) {
         GtSegmented(listOf("OpenRouter", "Azure Foundry"), s.maiProvider.ordinal, {
@@ -136,7 +140,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             val valid = value.isEmpty() || (value.length >= 8 && value.all { it.code in 33..126 } && (!azure || validAzureEndpoint(endpoint)))
             if (!valid) Text("키 형식과 HTTPS 리소스 주소를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
             Row {
-                TextButton({ openUrl(context, if (azure) "https://portal.azure.com/" else "https://openrouter.ai/settings/keys") }) { Text("키 발급") }
+                TextButton({ guideSheet = ApiKeyGuides.forMaiProvider(s.maiProvider) }) { Text("키 발급 안내") }
                 TextButton({ scope.launch { repo.setMaiKey(s.maiProvider, value, endpoint) } },
                     enabled = valid && (value != saved || azure && endpoint != s.azureEndpoint)) { Text("저장") }
             }

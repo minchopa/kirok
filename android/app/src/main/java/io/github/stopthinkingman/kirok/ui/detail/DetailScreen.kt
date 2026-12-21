@@ -243,7 +243,6 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                 GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it })
             }
             val wifiWaiting by vm.wifiWaiting.collectAsState()
-            d.transcript?.let { Text("전사 엔진 · " + (it.engine ?: "gemini-transcribe-1"), style = MaterialTheme.typography.bodySmall) }
             StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, wifiWaiting = wifiWaiting)
             if (d.transcript != null && !settings.bridgeConfigured)
                 TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
