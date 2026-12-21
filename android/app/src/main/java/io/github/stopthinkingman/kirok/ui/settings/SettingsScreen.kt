@@ -335,6 +335,7 @@ private fun HelpSection(open: (String) -> Unit) {
     val save = rememberSave()
     val shown = stringResource(R.string.help_checklist_shown)
     var selectedGuide by remember { mutableStateOf<ApiKeyGuides.ProviderGuide?>(null) }
+    var localGuideOpen by remember { mutableStateOf(false) }
 
     selectedGuide?.let { guide ->
         ApiKeyGuideSheet(
@@ -342,6 +343,15 @@ private fun HelpSection(open: (String) -> Unit) {
             onDismiss = { selectedGuide = null },
             onOpenStt = {
                 selectedGuide = null
+                open(SettingsSection.STT.path)
+            },
+        )
+    }
+    if (localGuideOpen) {
+        LocalSttGuideSheet(
+            onDismiss = { localGuideOpen = false },
+            onOpenStt = {
+                localGuideOpen = false
                 open(SettingsSection.STT.path)
             },
         )
@@ -366,6 +376,14 @@ private fun HelpSection(open: (String) -> Unit) {
                 onClick = { selectedGuide = provider },
             )
         }
+    }
+    SettingsGroup(header = "무료 PC 로컬 전사 안내") {
+        SettingsRow(
+            title = ApiKeyGuides.localCohereGuide.name,
+            subtitle = ApiKeyGuides.localCohereGuide.subtitle,
+            chevron = true,
+            onClick = { localGuideOpen = true },
+        )
     }
     SettingsFooter(stringResource(R.string.help_disclaimer))
 }

@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -82,8 +83,8 @@ const DefaultMaxSummaryJobsPerHour = 30
 func Default() *Config {
 	return &Config{
 		Summary:       SummaryConfig{MaxJobsPerHour: DefaultMaxSummaryJobsPerHour},
-		Updates:       UpdatesConfig{Repo: "Stopthinkingman/kirok", TimeoutSec: 120},
-		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", MaxBodyMB: 50, TimeoutSec: 600},
+		Updates:       UpdatesConfig{Repo: "minchopa/kirok", TimeoutSec: 120},
+		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", TranscriptMode: "clean", MaxBodyMB: 50, TimeoutSec: 600},
 		Backup:        DefaultBackup(),
 		Listen:        "127.0.0.1:8787",
 		FallbackOrder: append([]string(nil), DefaultFallbackOrder...),
@@ -165,6 +166,7 @@ func merge(dst, src *Config) {
 	dst.Summary = src.Summary
 	dst.Updates = src.Updates
 	dst.Transcribe = src.Transcribe
+	dst.Transcribe.TranscriptMode = strings.ToLower(strings.TrimSpace(dst.Transcribe.TranscriptMode))
 	dst.Backup = src.Backup
 	dst.Sinks = src.Sinks
 	dst.PublicURL = src.PublicURL
@@ -258,12 +260,13 @@ func Save(path string, cfg *Config) error {
 }
 
 type TranscribeConfig struct {
-	Enabled    bool   `yaml:"enabled"`
-	URL        string `yaml:"url"`
-	Model      string `yaml:"model"`
-	APIKey     string `yaml:"api_key,omitempty"`
-	MaxBodyMB  int    `yaml:"max_body_mb"`
-	TimeoutSec int    `yaml:"timeout_sec"`
+	Enabled        bool   `yaml:"enabled"`
+	URL            string `yaml:"url"`
+	Model          string `yaml:"model"`
+	TranscriptMode string `yaml:"transcript_mode,omitempty"`
+	APIKey         string `yaml:"api_key,omitempty"`
+	MaxBodyMB      int    `yaml:"max_body_mb"`
+	TimeoutSec     int    `yaml:"timeout_sec"`
 }
 
 func (c TranscribeConfig) Validate() error {
@@ -279,6 +282,10 @@ func (c TranscribeConfig) Validate() error {
 	}
 	if c.TimeoutSec < 1 || int64(c.TimeoutSec) > int64((1<<63-1)/time.Second)-30 || c.Model == "" {
 		return errors.New("invalid transcribe.timeout_sec or model")
+	}
+	mode := strings.ToLower(strings.TrimSpace(c.TranscriptMode))
+	if mode != "" && mode != "clean" && mode != "verbatim" {
+		return errors.New("transcribe.transcript_mode must be clean or verbatim")
 	}
 	return nil
 }

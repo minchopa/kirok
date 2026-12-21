@@ -11,7 +11,7 @@
 - 멀티 전사 엔진 선택 — 용도와 예산에 따라 원하는 전사 엔진을 자유롭게 골라 씁니다.
   - 이 폰에서 전사(무료, 온디바이스): API 키와 인터넷 없이 기기에서 모델을 내려받아 전사합니다(한국어: SenseVoice, Whisper Tiny, Whisper Large v3 Turbo, Nemotron 3.5 / 영어 전용: Parakeet 묶음). 상류 릴리스에서 SHA-256·크기를 검증해 내려받으며 앱에는 포함하지 않습니다. 전사 모델 선택 화면에서 용량·예상 시간·라이선스를 확인하고 느린 모델은 충전 중 실행 설정을 켤 수 있습니다. 화자 분리(베타)와 화자 수 지정(자동/2~6명)을 지원합니다. SenseVoice는 별도 모델 라이선스(FunASR Model Open Source License Agreement v1.1)를 따르므로 GitHub 판에서만 제공하고 Google Play 판에서는 숨깁니다(Play 판 기본 모델은 Nemotron 3.5).
   - 클라우드 API (본인 키): Google Gemini · MAI-Transcribe 2.5(OpenRouter/Azure) · Gemini + MAI 자동 선택 모드를 지원하며 화자 분리·단어 타임스탬프가 있는 전사문을 만듭니다(문장을 누르면 해당 위치부터 재생).
-  - PC 로컬 전사 (선택): `kirok-bridge`를 통해 PC의 로컬 전사 백엔드(Cohere 등)로 전사할 수도 있습니다.
+  - PC 로컬 전사 (선택): `kirok-bridge`를 통해 PC의 로컬 전사 백엔드(Cohere Transcribe 2.0 Nano 등)로 전사할 수도 있습니다.
 - 요약·마인드맵·AI 질문 (PC 브리지 연결 시) — 통화·회의·강의·메모 템플릿, 내 템플릿, 여러 녹음에 한꺼번에 질문. API 비용 0원 모드 프리셋으로 전사는 이 폰, 요약은 PC 구독으로 맞추고 준비 체크리스트(모델·PC 연결·CLI 로그인)를 볼 수 있습니다.
 - 직접 작성과 AI 요약 구분 — 요약 탭에서 내 메모·표시를 "직접 작성"으로 묶어 접고 펼치며, 50개를 넘으면 요약에 반영된 개수를 안내합니다. 플레이어 바의 표시 버튼으로 중요한 순간을 모아 보고 이전/다음으로 이동하며, 할 일의 더보기에서 캘린더 일정 초안을 열 수 있습니다. 녹음 화면에는 최근 순간 칩이 표시됩니다.
 - PC 자동 저장 — PC 브리지가 요약을 Markdown 폴더·Hindsight·Notion(PC 설정에서 켠 경우)에 자동 저장합니다. 통화 녹음은 기본 제외되며 PC 설정에서 싱크별 `include_call: true`를 명시한 대상에만 저장됩니다. 녹음별 "PC 자동 저장 제외" 토글과 "PC에 다시 저장"·여러 녹음 일괄 저장이 있습니다. 시간당 요약 호출 상한(`summary.max_jobs_per_hour`, 기본 30)으로 구독 CLI 반복 호출을 제한하며, 초과 시 대기 후 재개합니다. Notion 토큰은 PC 환경변수 `KIROK_NOTION_TOKEN`으로만 읽습니다. Hindsight로 보낸 내용은 사실 추출 과정에서 외부 AI 서비스로 전송될 수 있습니다.
@@ -29,7 +29,7 @@
  휴대폰 (Kirok)                                    개발자 서버: 없음
  ├─ 녹음 오디오 ──(선택 1)──▶ 이 폰의 온디바이스 전사 (무료, 오디오가 기기를 떠나지 않음)
  ├─ 녹음 오디오 ──(선택 2)──▶ 클라우드 STT API (본인 키: Gemini · MAI-Transcribe 2.5 · 자동 선택)
- ├─ 녹음 오디오 ──(선택 3)──▶ 내 PC의 kirok-bridge 로컬 전사 (Cohere 등, 선택)
+ ├─ 녹음 오디오 ──(선택 3)──▶ 내 PC의 kirok-bridge 로컬 전사 (Cohere Transcribe 2.0 Nano 등, 선택)
  └─ 전사 텍스트 ──HTTPS───▶ 내 PC의 kirok-bridge    (선택, Tailscale 개인 네트워크)
                                ├─▶ PC에 로그인된 내 구독 AI CLI로 요약
                                ├─▶ PC 자동 저장: Markdown · Hindsight · Notion (PC에서 켠 경우만; 통화는 명시한 대상만)

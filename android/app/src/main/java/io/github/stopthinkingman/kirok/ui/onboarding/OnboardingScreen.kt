@@ -65,7 +65,7 @@ const val CONSENT_TEXT =
         "• '이 폰에서 전사(무료)' 선택 시 녹음 오디오는 이 기기 안에서만 전사되며 밖으로 전송되지 않습니다. 전사 모델 파일만 처음 한 번 내려받습니다.\n" +
         "• Gemini 선택 시 녹음 오디오는 전사를 위해 사용자 본인의 Google Gemini API 키로 Google에 전송됩니다. 전사가 끝나면 업로드한 원격 파일은 즉시 삭제를 요청합니다.\n" +
         "• MAI 선택 시 오디오와 용어는 OpenRouter와 Microsoft Azure 또는 Azure로 직접 전송되며 보관은 제공자 정책을 따릅니다.\n" +
-        "• 로컬 Cohere 선택 시 오디오는 본인 PC 브리지로 전송됩니다.\n" +
+        "• Cohere Transcribe 2.0 Nano (PC 로컬) 선택 시 오디오는 본인 PC 브리지로 전송됩니다.\n" +
         "• 전사 텍스트는 정리(요약)를 위해 사용자가 직접 연결한 본인 PC 브리지로 전송됩니다. PC 브리지를 연결하지 않으면 전송되지 않습니다.\n" +
         "• 원본 녹음·전사문·요약은 이 기기에만 저장됩니다. 개발자 서버는 없으며 어떤 데이터도 수집하지 않습니다.\n" +
         "• 통화 녹음에는 상대방의 음성이 포함됩니다. 관련 법령과 상대방의 동의 여부를 확인해 주세요.\n" +
@@ -238,8 +238,8 @@ private fun KeyPasteStep(initial: String, onSaved: (String) -> Unit) {
 
 @Composable
 private fun BridgeStep(settings: AppSettings, onFinish: () -> Unit) {
-    Text(if (settings.sttEngine == SttEngineId.LOCAL_COHERE) "로컬 전사를 위해 PC를 연결하세요" else stringResource(R.string.ob_bridge_title), style = MaterialTheme.typography.titleMedium)
-    if (settings.sttEngine == SttEngineId.LOCAL_COHERE) Text("PC 브리지에서 로컬 전사를 켜야 해요.")
+    Text(if (settings.sttEngine == SttEngineId.LOCAL_COHERE) "PC 로컬 전사를 위해 PC를 연결하세요" else stringResource(R.string.ob_bridge_title), style = MaterialTheme.typography.titleMedium)
+    if (settings.sttEngine == SttEngineId.LOCAL_COHERE) Text("PC 브리지에서 Cohere Transcribe 2.0 Nano (PC 로컬) 전사를 켜야 해요.")
     else Text(stringResource(R.string.ob_bridge_body))
     if (!settings.bridgeConfigured) {
         GtButton(stringResource(R.string.ob_bridge_later), onFinish, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)

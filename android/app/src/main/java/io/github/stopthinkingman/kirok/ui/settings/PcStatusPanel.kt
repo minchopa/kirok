@@ -103,7 +103,13 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
                 }
             }
         }
-        val sinks = (health?.capabilities ?: s.bridgeCapabilities).sinks
+        val caps = health?.capabilities ?: s.bridgeCapabilities
+        val sinks = caps.sinks
+        Text(
+            if (caps.transcribe) "PC 로컬 전사 켜짐 · ${EngineCards.localModelLabel(caps.transcribeEngine)}"
+            else "PC 로컬 전사 꺼짐 · PC 설정에서 Cohere Transcribe 2.0 Nano를 켤 수 있어요",
+            style = Gt.type.body,
+        )
         Text(
             if (sinks.isEmpty()) "PC 자동 저장이 꺼져 있어요 · PC 설정에서 켜면 여기에 표시됩니다"
             else "PC가 요약을 ${sinks.joinToString(", ") { sinkLabel(it) }}에 자동 저장 중",

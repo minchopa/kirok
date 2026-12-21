@@ -56,11 +56,11 @@ func TestUpdatesProxy(t *testing.T) {
 		}
 		var data string
 		switch strings.Join(args, " ") {
-		case "api repos/Stopthinkingman/kirok/releases/latest":
+		case "api repos/minchopa/kirok/releases/latest":
 			data = `{"tag_name":"v1","name":"Kirok","body":"notes","author":"secret","assets":[{"id":1,"name":"test.apk","size":3,"url":"secret"},{"id":2,"name":"SHA256SUMS","size":4},{"id":3,"name":"test.zip","size":2},{"id":4,"name":"../test.apk","size":1},{"id":5,"name":"big.apk","size":157286401}]}`
-		case "api repos/Stopthinkingman/kirok/releases/assets/1 -H Accept: application/octet-stream":
+		case "api repos/minchopa/kirok/releases/assets/1 -H Accept: application/octet-stream":
 			data = "apk"
-		case "api repos/Stopthinkingman/kirok/releases/assets/2 -H Accept: application/octet-stream":
+		case "api repos/minchopa/kirok/releases/assets/2 -H Accept: application/octet-stream":
 			data = "hash"
 		default:
 			t.Fatalf("unexpected command %v", args)
@@ -77,8 +77,8 @@ func TestUpdatesProxy(t *testing.T) {
 	for _, name := range []string{"%2e%2e%2ftest.apk", "a..apk", "a%5Cb.apk", "a/b.apk", "test.zip", "big.apk", "missing.apk"} {
 		get(asset+name, true, 404)
 	}
-	fail = "repos/Stopthinkingman/kirok/releases/assets/1"
+	fail = "repos/minchopa/kirok/releases/assets/1"
 	get(asset+"test.apk", true, 502)
-	fail = "repos/Stopthinkingman/kirok/releases/latest"
+	fail = "repos/minchopa/kirok/releases/latest"
 	get(latest, true, 502)
 }

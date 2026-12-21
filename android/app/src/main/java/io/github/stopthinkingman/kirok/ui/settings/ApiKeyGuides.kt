@@ -92,7 +92,25 @@ object ApiKeyGuides {
     )
 
     const val NO_KEY_NOTE =
-        "이 폰에서 전사(무료)와 PC 로컬 전사는 API 키가 필요하지 않습니다. 요약·마인드맵·AI 질문은 API 키 없이 PC 브리지에 로그인된 본인 AI 구독을 사용합니다."
+        "이 폰에서 전사(무료)와 Cohere Transcribe 2.0 Nano (PC 로컬) 전사는 API 키가 필요하지 않습니다. 요약·마인드맵·AI 질문은 API 키 없이 PC 브리지에 로그인된 본인 AI 구독을 사용합니다."
+
+    const val BRIDGE_LOCAL_STT_URL = "https://github.com/minchopa/kirok/blob/main/bridge/README.md"
+
+    val localCohereGuide = ProviderGuide(
+        id = "local_cohere",
+        name = "Cohere Transcribe 2.0 Nano (PC 로컬)",
+        subtitle = "API 키 불필요 · 내 PC에서 무료 로컬 전사",
+        usage = "용도: PC 로컬 전사 (kirok-bridge · 무료)",
+        url = BRIDGE_LOCAL_STT_URL,
+        urlLabel = "github.com/minchopa/kirok · bridge/README.md",
+        buttonLabel = "PC 로컬 전사 설정 가이드 열기",
+        steps = listOf(
+            "PC에서 Cohere Transcribe 2.0 Nano 로컬 러너(cohere-transcribe-nano.service)를 실행합니다(127.0.0.1 전용, 유휴 시 메모리 자동 해제).",
+            "PC의 ~/.config/kirok-bridge/config.yaml에서 transcribe.enabled: true와 model: CohereLabs/cohere-transcribe-2.0-nano를 설정하고 kirok-bridge를 재시작합니다.",
+            "설정 > AI 분석 및 PC 브리지에서 PC를 연결한 뒤, 설정 > 전사 모델에서 Cohere Transcribe 2.0 Nano (PC 로컬)을 선택합니다.",
+        ),
+        note = "외장 GPU가 없는 PC에서도 CPU(float32)로 빠르게 한국어를 전사하며 10ms 단어 타임스탬프를 지원하고, PC 브리지 설정에서 clean/verbatim 모드를 선택할 수 있습니다. 화자 구분과 용어집은 적용되지 않습니다.",
+    )
 
     fun byId(id: String): ProviderGuide? = providers.firstOrNull { it.id == id }
 
@@ -153,6 +171,64 @@ internal fun ApiKeyGuideSheet(
             }
             Text(
                 "입력한 키는 Android Keystore로 암호화되어 이 기기에만 저장됩니다.",
+                style = Gt.type.supporting,
+                color = Gt.colors.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LocalSttGuideSheet(
+    onDismiss: () -> Unit,
+    onOpenStt: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val guide = ApiKeyGuides.localCohereGuide
+    GtBottomSheet(
+        onDismiss = onDismiss,
+        title = guide.name,
+        actions = {
+            Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+                GtButton(
+                    text = guide.buttonLabel,
+                    onClick = {
+                        if (!openUrl(context, guide.url)) {
+                            Toast.makeText(
+                                context,
+                                "브라우저를 열 수 없어요. ${guide.url} 주소를 직접 열어 주세요.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (onOpenStt != null) {
+                    GtButton(
+                        text = "전사 모델 설정으로 이동",
+                        onClick = onOpenStt,
+                        modifier = Modifier.fillMaxWidth(),
+                        variant = ButtonVariant.Secondary,
+                    )
+                }
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+            GtBadge(guide.usage, Tone.SUCCESS)
+            Text("안내 문서: ${guide.urlLabel}", style = Gt.type.supporting, color = Gt.colors.textSecondary)
+            GtCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    guide.steps.forEachIndexed { index, step ->
+                        Text("${index + 1}. $step", style = Gt.type.body, color = Gt.colors.textPrimary)
+                    }
+                }
+            }
+            guide.note?.let {
+                Text(it, style = Gt.type.supporting, color = Gt.colors.textSecondary)
+            }
+            Text(
+                "API 키가 필요 없으며 오디오는 Tailscale 개인 네트워크를 통해 본인 PC로만 전송됩니다.",
                 style = Gt.type.supporting,
                 color = Gt.colors.textSecondary,
             )

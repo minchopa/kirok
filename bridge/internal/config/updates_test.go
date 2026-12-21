@@ -15,7 +15,7 @@ func TestUpdatesConfig(t *testing.T) {
 		return Load(path)
 	}
 	cfg, err := load("enabled: true")
-	if err != nil || cfg.Updates != (UpdatesConfig{Enabled: true, Repo: "Stopthinkingman/kirok", TimeoutSec: 120}) {
+	if err != nil || cfg.Updates != (UpdatesConfig{Enabled: true, Repo: "minchopa/kirok", TimeoutSec: 120}) {
 		t.Fatal("defaults", err)
 	}
 	for _, bad := range []string{"repo: a/..", "repo: a/b/c", "repo: ../kirok", "repo: a/b?token", "repo: -a/b", "timeout_sec: 0"} {

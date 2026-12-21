@@ -35,6 +35,14 @@ var client = &http.Client{
 const (
 	uploadIdle  = 60 * time.Second
 	uploadChunk = 1 << 20
+	maxInFlight = 2
+)
+
+var (
+	inflightSem     = make(chan struct{}, maxInFlight)
+	errBodyTooLarge = errors.New("runner body too large")
+	errRunnerBusy   = errors.New("runner busy")
+	errBadRequest   = errors.New("runner bad request")
 )
 
 // uploadDeadlines extends the connection deadlines while a (possibly slow) upload makes progress.
@@ -101,6 +109,13 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	if r.ContentLength > limit {
 		return nil, 413, "body_too_large"
 	}
+	select {
+	case inflightSem <- struct{}{}:
+		defer func() { <-inflightSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		return nil, 429, "transcribe_busy"
+	}
 	dl := newUploadDeadlines(w, timeout)
 	r.Body = http.MaxBytesReader(w, &uploadReader{r: r.Body, d: dl}, limit)
 	// Spill large files to temporary storage so fields can arrive in any order.
@@ -131,16 +146,36 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	}
 	defer file.Close()
 	language := r.PostForm.Get("language")
+	transcriptMode := strings.ToLower(strings.TrimSpace(r.PostForm.Get("transcript_mode")))
+	if transcriptMode == "" {
+		transcriptMode = strings.ToLower(strings.TrimSpace(c.TranscriptMode))
+	}
 	// mode is a client hint. The runner only receives supported STT fields.
 	if len(language) > 64 || len(r.PostForm.Get("mode")) > 64 {
+		return nil, 400, "bad_request"
+	}
+	if transcriptMode != "" && transcriptMode != "clean" && transcriptMode != "verbatim" {
 		return nil, 400, "bad_request"
 	}
 	dl.extend()
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	result, err := forward(ctx, c, file, files[0], language)
+	result, err := forward(ctx, c, file, files[0], language, transcriptMode)
+	if errors.Is(err, errBodyTooLarge) {
+		return nil, 413, "body_too_large"
+	}
+	if errors.Is(err, errRunnerBusy) {
+		w.Header().Set("Retry-After", "5")
+		return nil, 429, "transcribe_busy"
+	}
+	if errors.Is(err, errBadRequest) {
+		return nil, 400, "bad_request"
+	}
 	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 		return nil, 504, "transcribe_timeout"
+	}
+	if errors.Is(err, context.Canceled) || r.Context().Err() == context.Canceled {
+		return nil, 499, "client_cancelled"
 	}
 	if err != nil {
 		return nil, 502, "transcribe_failed"
@@ -148,7 +183,7 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	return result, 200, ""
 }
 
-func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *multipart.FileHeader, language string) (*Result, error) {
+func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *multipart.FileHeader, language, transcriptMode string) (*Result, error) {
 	// Build only the envelope in memory and stream the file between its halves.
 	var buf bytes.Buffer
 	m := multipart.NewWriter(&buf)
@@ -157,6 +192,9 @@ func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *
 	m.WriteField("timestamp_granularities[]", "word")
 	if language != "" {
 		m.WriteField("language", language)
+	}
+	if transcriptMode != "" {
+		m.WriteField("transcript_mode", transcriptMode)
 	}
 	m.CreateFormFile("file", strings.NewReplacer("\r", "_", "\n", "_").Replace(h.Filename))
 	split := buf.Len()
@@ -177,10 +215,17 @@ func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *
 	}
 	defer resp.Body.Close()
 	invalid := errors.New("invalid runner response")
-	if resp.StatusCode == 504 {
+	switch resp.StatusCode {
+	case 200:
+	case 400:
+		return nil, errBadRequest
+	case 413:
+		return nil, errBodyTooLarge
+	case 429:
+		return nil, errRunnerBusy
+	case 504:
 		return nil, context.DeadlineExceeded
-	}
-	if resp.StatusCode != 200 {
+	default:
 		return nil, invalid
 	}
 	const maxResponse = 16 << 20

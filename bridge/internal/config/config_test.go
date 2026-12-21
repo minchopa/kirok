@@ -190,3 +190,24 @@ func TestUpgradedConfigWithoutCallKeySavesNoCalls(t *testing.T) {
 		t.Fatalf("calls saved: markdown %d, hindsight %d", len(entries), hits.Load())
 	}
 }
+
+func TestTranscribeConfigDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if cfg.Transcribe.Model != "CohereLabs/cohere-transcribe-2.0-nano" || cfg.Transcribe.TranscriptMode != "clean" {
+		t.Fatalf("unexpected transcribe defaults: %+v", cfg.Transcribe)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("token: t\ntranscribe:\n  enabled: true\n  transcript_mode: Verbatim \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil || !loaded.Transcribe.Enabled || loaded.Transcribe.TranscriptMode != "verbatim" {
+		t.Fatalf("load verbatim: %+v err=%v", loaded, err)
+	}
+	if err := os.WriteFile(path, []byte("token: t\ntranscribe:\n  enabled: true\n  transcript_mode: invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("invalid transcript_mode should be rejected")
+	}
+}

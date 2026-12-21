@@ -77,6 +77,7 @@ class SettingsSummaryTest {
         assertEquals("키록 PC 로컬 전사", SettingsSummary.headline(base.copy(sttEngine = SttEngineId.LOCAL_COHERE)))
         assertEquals("키록 API 전사", SettingsSummary.headline(base))
         assertEquals("로컬 전사 · SenseVoice", SettingsSummary.transcriptionLine(phone, "SenseVoice"))
+        assertEquals("PC 로컬 · Cohere 2.0 Nano", SettingsSummary.transcriptionLine(base.copy(sttEngine = SttEngineId.LOCAL_COHERE), null))
         assertEquals("Gemini 전사", SettingsSummary.transcriptionLine(base, null))
         assertEquals("PC 브리지 미연결", SettingsSummary.bridgeLine(phone, null))
         assertEquals("백업 꺼짐", SettingsSummary.backupLine(phone))

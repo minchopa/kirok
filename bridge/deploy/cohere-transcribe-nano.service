@@ -1,0 +1,42 @@
+# systemd --user unit for the Cohere Transcribe 2.0 Nano local CPU STT runner.
+#
+# Install:
+#   install -Dm755 scripts/cohere-transcribe-runner.py ~/.local/opt/cohere-transcribe-nano/runner.py
+#   install -Dm644 deploy/cohere-transcribe-nano.service ~/.config/systemd/user/cohere-transcribe-nano.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now cohere-transcribe-nano
+#
+# Binds strictly to 127.0.0.1:8000 (loopback only) for kirok-bridge.
+# Uses float32 on CPU for 7-8x real-time speed and automatically unloads the model
+# after 150 seconds of inactivity to release RAM back to the host.
+
+[Unit]
+Description=Cohere Transcribe 2.0 Nano local CPU STT runner for kirok-bridge
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/opt/ffmpeg:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=COHERE_HOST=127.0.0.1
+Environment=COHERE_PORT=8000
+Environment=COHERE_DTYPE=float32
+Environment=COHERE_TRANSCRIPT_MODE=clean
+Environment=COHERE_IDLE_UNLOAD_SEC=150
+Environment=COHERE_MAX_UPLOAD_MB=100
+Environment=COHERE_MAX_DURATION_SEC=7200
+Environment=COHERE_MAX_INFLIGHT=2
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+EnvironmentFile=-%h/.config/kirok-bridge/cohere.env
+ExecStart=%h/.local/opt/cohere-transcribe-nano/.venv/bin/python %h/.local/opt/cohere-transcribe-nano/runner.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Guard host RAM while leaving headroom above ~3.3 GiB float32 peak RSS
+MemoryHigh=5G
+MemoryMax=6G
+
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

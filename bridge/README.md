@@ -350,9 +350,30 @@ HTTP 202의 `queued`는 큐에 추가된 목적지 수입니다. 최종 저장 �
 
 ## PC 로컬 전사 (v0.4.1, 기본 OFF)
 
-### Cohere Transcribe 2.0 Nano 실행
+### Cohere Transcribe 2.0 Nano 실행 (CPU 기본 러너)
 
-NVIDIA GPU와 GPU 지원 Docker가 있는 PC에서 [vLLM 모델 카드](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano-vllm)의 서버를 루프백에만 공개합니다. `--trust-remote-code`는 모델 저장소의 코드를 실행하므로 출처를 확인하세요.
+외장 GPU가 없는 일반 PC(CPU)에서도 [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)(Apache 2.0) 공식 프로덕션 러너(`scripts/cohere-transcribe-runner.py`)를 루프백(`127.0.0.1:8000`) 전용으로 띄울 수 있습니다.
+
+- `dtype=float32` 기본(AVX2 CPU에서 실시간 대비 7~8배속), 유휴 `150초` 경과 시 모델·메모리를 자동 해제(`gc.collect()` + `malloc_trim`)하고 새 요청 시 자동 재로드합니다.
+- `ffmpeg`로 `.m4a`/`.mp3`/`.ogg`/`.wav` 등을 16kHz mono WAV로 변환하고, 35초를 넘는 긴 오디오는 단일 추론 락 아래 청크 1개씩 순차 처리하며 10ms 단위 단어·세그먼트 타임스탬프를 오프셋 합산해 반환합니다.
+- 기본 `transcript_mode`는 `clean`(추임새·반복 정리)이며 요청이나 설정으로 `verbatim`도 선택할 수 있습니다.
+
+CPU 전용 Python 3.11+ 가상 환경을 만들 때는 `torch`와 `torchaudio`를 둘 다 CPU 휠 인덱스로 설치해야 CUDA 라이브러리 오류가 나지 않습니다.
+
+```sh
+python3 -m venv ~/.local/opt/cohere-transcribe-nano/.venv
+~/.local/opt/cohere-transcribe-nano/.venv/bin/pip install \
+  --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+~/.local/opt/cohere-transcribe-nano/.venv/bin/pip install \
+  'transformers[audio]>=5.27.0' accelerate fastapi python-multipart uvicorn
+
+install -Dm755 scripts/cohere-transcribe-runner.py ~/.local/opt/cohere-transcribe-nano/runner.py
+install -Dm644 deploy/cohere-transcribe-nano.service ~/.config/systemd/user/cohere-transcribe-nano.service
+systemctl --user daemon-reload
+systemctl --user enable --now cohere-transcribe-nano
+```
+
+NVIDIA GPU와 GPU 지원 Docker가 있는 PC에서는 [vLLM 모델 카드](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano-vllm)의 서버를 루프백에만 공개하는 방법도 선택할 수 있습니다. `--trust-remote-code`는 모델 저장소의 코드를 실행하므로 출처를 확인하세요.
 
 ```sh
 docker run --rm --gpus all --ipc host -p 127.0.0.1:8000:8000 \
@@ -360,49 +381,19 @@ docker run --rm --gpus all --ipc host -p 127.0.0.1:8000:8000 \
   -e VLLM_USE_V2_MODEL_RUNNER=1 -e VLLM_MAX_AUDIO_DECODE_DURATION_S=4000 \
   -e VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=200 -e VLLM_MAX_AUDIO_DECODE_BYTES=536870912 \
   vllm/vllm-openai:cohere-asr-v2 CohereLabs/cohere-transcribe-2.0-nano-vllm \
-  --served-model-name cohere --trust-remote-code
-```
-
-[Transformers 모델](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)을 직접 실행할 수도 있습니다. Python 3.11 이상 가상 환경에서 아래 예시를 `runner.py`로 저장합니다. 짧은 WAV 파일로 연결을 확인하는 예시로 단어 정렬은 생략합니다.
-
-```python
-import tempfile
-from fastapi import FastAPI, UploadFile, Form
-from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq
-
-app = FastAPI()
-name = "CohereLabs/cohere-transcribe-2.0-nano"
-processor = AutoProcessor.from_pretrained(name)
-model = AutoModelForSpeechSeq2Seq.from_pretrained(name, device_map="auto")
-
-@app.post("/v1/audio/transcriptions")
-def transcribe(file: UploadFile, language: str = Form("ko")):
-    with tempfile.TemporaryDirectory() as tmp:
-        path = tmp + "/audio.wav"
-        with open(path, "wb") as audio:
-            audio.write(file.file.read())
-        inputs = processor.apply_transcription_request(path, language=language)
-        inputs = inputs.to(model.device, dtype=model.dtype)
-        tokens = model.generate(**inputs)
-        text = processor.decode(tokens, skip_special_tokens=True,
-                                audio_chunk_index=inputs["audio_chunk_index"])[0]
-        return dict(text=text, language=language, words=[])
-```
-
-```sh
-python -m pip install 'transformers[torch,audio]>=5.27.0' accelerate fastapi python-multipart uvicorn
-python -m uvicorn runner:app --host 127.0.0.1 --port 8000
+  --served-model-name CohereLabs/cohere-transcribe-2.0-nano --trust-remote-code
 ```
 
 ### 브리지 연결
 
-페어링 후 `~/.config/kirok-bridge/config.yaml`의 다음 섹션을 수정하고 `kirok-bridge serve`를 다시 실행합니다. vLLM에서는 위 별칭을 사용합니다. Transformers 예시에서는 `model`을 기본값인 `CohereLabs/cohere-transcribe-2.0-nano`로 설정합니다.
+페어링 후 `~/.config/kirok-bridge/config.yaml`의 다음 섹션을 수정하고 `kirok-bridge serve`를 다시 실행합니다.
 
 ```yaml
 transcribe:
   enabled: true
   url: http://127.0.0.1:8000/v1/audio/transcriptions
-  model: cohere
+  model: CohereLabs/cohere-transcribe-2.0-nano
+  transcript_mode: clean  # clean(기본) 또는 verbatim
   api_key: ""  # 러너가 인증을 요구할 때만 설정
   max_body_mb: 50  # multipart 전체, 최대 200 MiB
   timeout_sec: 600
@@ -413,19 +404,19 @@ transcribe:
 ```sh
 curl -H "Authorization: Bearer $KIROK_TOKEN" http://127.0.0.1:8787/v1/health
 curl -H "Authorization: Bearer $KIROK_TOKEN" -F file=@speech.wav -F language=ko \
-  -F mode=meeting http://127.0.0.1:8787/v1/transcribe
+  -F transcript_mode=clean http://127.0.0.1:8787/v1/transcribe
 ```
 
-`capabilities.transcribe`와 `transcribe_model`은 설정 상태를 표시하며 러너 가동 여부는 실제 전사로 확인합니다. `language`와 `mode`는 선택 사항이며 `mode`는 러너로 전달하지 않습니다. 큰 파일은 임시 디스크를 거쳐 전송되고 요청 종료 시 삭제됩니다. 응답은 `{"text":"안녕","words":[{"word":"안녕","start":0,"end":1.2}],"language":"ko","model":"cohere"}` 형식이며 시각 단위는 초입니다. 단어 정보가 없으면 전체 길이가 있을 때 한 구간으로 반환하고 길이도 없으면 빈 배열을 반환합니다. 비활성 시 503, 크기 초과 시 413, 러너 실패 시 502, 시간 초과 시 504를 반환합니다.
+`capabilities.transcribe`와 `transcribe_model`은 설정 상태를 표시하며 러너 가동 여부는 실제 전사로 확인합니다. `language`, `transcript_mode`(`clean`/`verbatim`), `mode`는 선택 사항이며 `mode`는 러너로 전달하지 않습니다. 큰 파일은 임시 디스크를 거쳐 전송되고 요청 종료 시 삭제됩니다. 응답은 `{"text":"안녕","words":[{"word":"안녕","start":0,"end":1.2}],"language":"ko","model":"CohereLabs/cohere-transcribe-2.0-nano"}` 형식이며 시각 단위는 초입니다. 단어 정보가 없으면 전체 길이가 있을 때 한 구간으로 반환하고 길이도 없으면 빈 배열을 반환합니다. 비활성 시 503, 크기 초과 시 413, 러너 실패 시 502, 시간 초과 시 504를 반환합니다.
 
 ## 비공개 GitHub 릴리스 업데이트 (v0.4.2, 기본 OFF)
 
-브리지를 실행하는 PC 계정으로 `gh auth login`을 완료하고 `gh api repos/Stopthinkingman/kirok/releases/latest --jq .tag_name`으로 읽기 권한을 확인하세요. 아래 설정에서 `enabled`를 `true`로 변경한 뒤 브리지를 다시 시작하면 페어링된 기기가 최신 릴리스 설명과 설치 파일을 받을 수 있습니다.
+브리지를 실행하는 PC 계정으로 `gh auth login`을 완료하고 `gh api repos/minchopa/kirok/releases/latest --jq .tag_name`으로 읽기 권한을 확인하세요. 아래 설정에서 `enabled`를 `true`로 변경한 뒤 브리지를 다시 시작하면 페어링된 기기가 최신 릴리스 설명과 설치 파일을 받을 수 있습니다.
 
 ```yaml
 updates:
   enabled: false
-  repo: Stopthinkingman/kirok
+  repo: minchopa/kirok
   gh_path: ""       # 비워 두면 PATH에서 gh 탐색. 필요하면 절대 경로 지정
   timeout_sec: 120  # 요청별 제한 시간. 다운로드 시 최신 릴리스 조회 포함
 ```

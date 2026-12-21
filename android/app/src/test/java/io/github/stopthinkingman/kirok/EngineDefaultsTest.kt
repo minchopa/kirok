@@ -3,6 +3,7 @@ package io.github.stopthinkingman.kirok
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.network.stt.*
 import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
+import io.github.stopthinkingman.kirok.ui.settings.EngineCards
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
@@ -29,8 +30,13 @@ class EngineDefaultsTest {
         val s = AppSettings(consentGiven = true, sttEngine = SttEngineId.LOCAL_COHERE, consentedEngines = setOf("local"),
             bridgeUrl = "https://example.invalid", bridgeToken = "test")
         assertEquals(LOCAL_DISABLED, s.transcribeNotReadyReason)
-        val caps = BridgeClient.parseCapabilities(Json.parseToJsonElement("""{"transcribe":true,"transcribe_model":"nano"}"""))
+        val caps = BridgeClient.parseCapabilities(Json.parseToJsonElement("""{"transcribe":true,"transcribe_model":"CohereLabs/cohere-transcribe-2.0-nano"}"""))
         assertNull(s.copy(bridgeCapabilities = caps).transcribeNotReadyReason)
-        assertEquals("nano", caps.transcribeEngine)
+        assertEquals("CohereLabs/cohere-transcribe-2.0-nano", caps.transcribeEngine)
+        assertEquals("Cohere Transcribe 2.0 Nano", EngineCards.localModelLabel(caps.transcribeEngine))
+        assertEquals("Cohere Transcribe 2.0 Nano", EngineCards.localModelLabel("cohere-transcribe-2.0-nano"))
+        assertEquals("Cohere Transcribe 2.0 Nano", EngineCards.localModelLabel(null))
+        assertEquals("custom-stt", EngineCards.localModelLabel("custom-stt"))
+        assertEquals("Cohere Transcribe 2.0 Nano (PC 로컬)", EngineCards.cards.getValue(SttEngineId.LOCAL_COHERE).title)
     }
 }

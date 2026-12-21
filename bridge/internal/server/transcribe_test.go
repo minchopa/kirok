@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ func TestTranscribe(t *testing.T) {
 	s := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
 	defer s.Close()
 	handler := s.Handler()
+	var modeMu sync.Mutex
+	var lastMode string
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok-123" {
 			t.Error("incorrect runner authorization")
@@ -36,8 +39,12 @@ func TestTranscribe(t *testing.T) {
 		}
 		defer file.Close()
 		data, _ := io.ReadAll(file)
-		if string(data) != "audio" || r.FormValue("language") != "ko" || r.FormValue("model") != c.Model || r.FormValue("response_format") != "verbose_json" || r.FormValue("timestamp_granularities[]") != "word" {
-			t.Error("wrong upload")
+		gotMode := r.FormValue("transcript_mode")
+		modeMu.Lock()
+		lastMode = gotMode
+		modeMu.Unlock()
+		if string(data) != "audio" || r.FormValue("language") != "ko" || r.FormValue("model") != c.Model || r.FormValue("response_format") != "verbose_json" || r.FormValue("timestamp_granularities[]") != "word" || (gotMode != "clean" && gotMode != "verbatim") {
+			t.Errorf("wrong upload: mode=%q", gotMode)
 		}
 		switch r.URL.Path {
 		case "/slow":
@@ -47,6 +54,12 @@ func TestTranscribe(t *testing.T) {
 			}
 		case "/redirect":
 			http.Redirect(w, r, "/ok", 307)
+		case "/too-large":
+			http.Error(w, "runner-secret too large", 413)
+		case "/busy":
+			http.Error(w, "runner-secret busy", 429)
+		case "/bad-req":
+			http.Error(w, "runner-secret bad lang", 400)
 		case "/error":
 			http.Error(w, "runner-secret transcript", 500)
 		case "/bad":
@@ -93,7 +106,15 @@ func TestTranscribe(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	post("/ok", 0, 200, `"words":[{"word":"안녕","start":0,"end":1.2}],"language":"ko","model":"`+c.Model)
+	modeMu.Lock()
+	if lastMode != "clean" {
+		t.Errorf("default transcript_mode: got %q, want clean", lastMode)
+	}
+	modeMu.Unlock()
 	post("/ok", 1<<20, 413, "body_too_large")
+	post("/too-large", 0, 413, "body_too_large")
+	post("/busy", 0, 429, "transcribe_busy")
+	post("/bad-req", 0, 400, "bad_request")
 	for _, path := range []string{"/redirect", "/error", "/bad"} {
 		post(path, 0, 502, "transcribe_failed")
 	}
@@ -104,6 +125,100 @@ func TestTranscribe(t *testing.T) {
 			t.Errorf("allowed %s", url)
 		}
 	}
+	c.URL = mock.URL + "/ok"
+	// Request-level transcript_mode override, case normalization, and validation
+	sendMode := func(tm string, wantStatus int, wantForwarded string) {
+		modeMu.Lock()
+		lastMode = ""
+		modeMu.Unlock()
+		var b bytes.Buffer
+		m := multipart.NewWriter(&b)
+		f, _ := m.CreateFormFile("file", "test.wav")
+		f.Write([]byte("audio"))
+		m.WriteField("language", "ko")
+		if tm != "" {
+			m.WriteField("transcript_mode", tm)
+		}
+		m.Close()
+		r := httptest.NewRequest("POST", "/v1/transcribe", &b)
+		r.Header.Set("Content-Type", m.FormDataContentType())
+		r.Header.Set("Authorization", "Bearer tok-123")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != wantStatus {
+			t.Errorf("transcript_mode=%q: got %d, want %d (%s)", tm, w.Code, wantStatus, w.Body.String())
+		}
+		if wantForwarded != "" {
+			modeMu.Lock()
+			got := lastMode
+			modeMu.Unlock()
+			if got != wantForwarded {
+				t.Errorf("transcript_mode=%q: runner got %q, want %q", tm, got, wantForwarded)
+			}
+		}
+	}
+	sendMode("verbatim", 200, "verbatim")
+	sendMode("VERBATIM", 200, "verbatim")
+	sendMode(" Clean ", 200, "clean")
+	sendMode("invalid", 400, "")
+}
+
+func TestTranscribeConcurrencyLimit(t *testing.T) {
+	cfg := config.Default()
+	cfg.Token = "tok-123"
+	c := &cfg.Transcribe
+	c.Enabled = true
+	c.MaxBodyMB = 1
+	c.TimeoutSec = 5
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+		io.WriteString(w, `{"text":"ok","words":[]}`)
+	}))
+	defer runner.Close()
+	c.URL = runner.URL
+
+	s := New(cfg, nil, nil, func(context.Context) []provider.Status { return nil })
+	defer s.Close()
+	handler := s.Handler()
+
+	doReq := func() *httptest.ResponseRecorder {
+		var b bytes.Buffer
+		m := multipart.NewWriter(&b)
+		f, _ := m.CreateFormFile("file", "t.wav")
+		f.Write([]byte("audio"))
+		m.Close()
+		r := httptest.NewRequest("POST", "/v1/transcribe", &b)
+		r.Header.Set("Content-Type", m.FormDataContentType())
+		r.Header.Set("Authorization", "Bearer tok-123")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			defer wg.Done()
+			w := doReq()
+			if w.Code != 200 {
+				t.Errorf("in-flight req got %d: %s", w.Code, w.Body.String())
+			}
+		}()
+	}
+	<-entered
+	<-entered
+	// Third concurrent request must be rejected immediately with 429 transcribe_busy.
+	busy := doReq()
+	if busy.Code != 429 || !strings.Contains(busy.Body.String(), "transcribe_busy") {
+		t.Errorf("3rd concurrent req: got %d %s", busy.Code, busy.Body.String())
+	}
+	close(release)
+	wg.Wait()
 }
 
 func TestTranscribeSlowUploadOutlivesServerDeadlines(t *testing.T) {

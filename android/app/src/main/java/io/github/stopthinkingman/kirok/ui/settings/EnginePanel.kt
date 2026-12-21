@@ -37,9 +37,9 @@ internal object EngineCards {
             "약 $0.10/시간 · 초고속 배치", "다인원 화자 분리", "용어 사전 1,000개",
             "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간",
             "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
-        SttEngineId.LOCAL_COHERE to Card("로컬 Cohere Transcribe 2.0 Nano", "무료 · PC 브리지",
-            "$0 무료 · 완전 로컬", "화자 분리 미지원", "단어 타임스탬프",
-            "API 요금 없이 내 PC에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지"),
+        SttEngineId.LOCAL_COHERE to Card("Cohere Transcribe 2.0 Nano (PC 로컬)", "무료 · PC 브리지",
+            "$0 무료 · 완전 로컬", "화자 분리 미지원", "10ms 단어 타임스탬프",
+            "API 키·요금 없이 내 PC(CPU/GPU)에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지"),
         SttEngineId.ON_DEVICE to Card("이 폰에서 전사(무료)", "무료 · 온디바이스",
             "$0 무료 · 인터넷 불필요", "화자 분리 베타", "모델 선택·내려받기",
             "API 키 없이 이 폰에서 모델을 골라 내려받아 직접 전사합니다. 요약은 PC가 있어야 합니다.", "이 기기 안"),
@@ -52,6 +52,16 @@ internal object EngineCards {
         diarizeMaxMs == null -> "화자 분리 지원"
         diarizeMaxMs >= 3_600_000L -> "${diarizeMaxMs / 3_600_000L}시간 이하 화자 분리"
         else -> "${diarizeMaxMs / 60_000L}분 이하 화자 분리"
+    }
+
+    fun localModelLabel(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return "Cohere Transcribe 2.0 Nano"
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower == "cohere-transcribe-2.0-nano" || lower == "coherelabs/cohere-transcribe-2.0-nano") {
+            return "Cohere Transcribe 2.0 Nano"
+        }
+        return trimmed
     }
 
     fun cardFor(id: SttEngineId, s: AppSettings): Card {
@@ -84,8 +94,12 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<SttEngineId?>(null) }
     var guideSheet by remember { mutableStateOf<ApiKeyGuides.ProviderGuide?>(null) }
+    var localGuideOpen by remember { mutableStateOf(false) }
     guideSheet?.let { guide ->
         ApiKeyGuideSheet(provider = guide, onDismiss = { guideSheet = null })
+    }
+    if (localGuideOpen) {
+        LocalSttGuideSheet(onDismiss = { localGuideOpen = false })
     }
     fun select(id: SttEngineId) {
         scope.launch {
@@ -156,24 +170,35 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     }
     if (s.sttEngine == SttEngineId.LOCAL_COHERE) {
         val ready = s.bridgeConfigured && s.bridgeCapabilities.transcribe
+        val modelLabel = EngineCards.localModelLabel(s.bridgeCapabilities.transcribeEngine)
         GtBadge(when {
             !s.bridgeConfigured -> "PC 브리지 미연결"
-            ready -> "준비됨 · " + (s.bridgeCapabilities.transcribeEngine ?: s.sttEngine.wire)
+            ready -> "준비됨 · $modelLabel"
             else -> "PC에서 로컬 전사가 꺼져 있어요"
         }, if (ready) Tone.SUCCESS else Tone.WARNING)
-        Text("화자 구분과 용어집은 적용되지 않아요. PC 브리지에서 로컬 전사를 켜고 연결을 확인하세요.", style = Gt.type.supporting)
-        if (s.bridgeConfigured) TextButton({
-            scope.launch {
-                try {
-                    val health = context.graph.bridgeProbe(s.bridgeUrl, s.bridgeToken).health()
-                    repo.setBridgeCapabilities(s, health.capabilities)
-                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (_: Exception) {
-                    repo.setBridgeCapabilities(s, s.bridgeCapabilities.copy(transcribe = false))
+        Text(
+            "Cohere Transcribe 2.0 Nano (PC 로컬)은 API 키 없이 내 PC에서 10ms 단어 타임스탬프로 전사합니다. 화자 구분과 용어집은 적용되지 않아요.",
+            style = Gt.type.supporting,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(GtSpace.xs)) {
+            if (s.bridgeConfigured) TextButton({
+                scope.launch {
+                    try {
+                        val health = context.graph.bridgeProbe(s.bridgeUrl, s.bridgeToken).health()
+                        repo.setBridgeCapabilities(s, health.capabilities)
+                        messages?.showSnackbar(
+                            if (health.capabilities.transcribe) "PC 로컬 전사(${EngineCards.localModelLabel(health.capabilities.transcribeEngine)})가 준비됐어요."
+                            else "PC 브리지는 연결됐지만 로컬 전사가 꺼져 있어요.",
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) {
+                        repo.setBridgeCapabilities(s, s.bridgeCapabilities.copy(transcribe = false))
+                        messages?.showSnackbar("PC 브리지에 연결할 수 없어요. PC와 Tailscale 연결을 확인해 주세요.")
+                    }
                 }
-            }
-        }) { Text("연결 다시 확인") }
-        if (!ready) TextButton({ openUrl(context, "https://github.com/minchopa/kirok/tree/main/bridge") }) { Text("PC 설정 방법") }
+            }) { Text("연결 다시 확인") }
+            TextButton({ localGuideOpen = true }) { Text("PC 로컬 전사 안내") }
+        }
         if (!onboarding && !s.bridgeConfigured) io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection(s.bridgeUrl, s.bridgeToken)
     }
 }

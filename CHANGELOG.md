@@ -1,5 +1,10 @@
 # 업데이트 기록 (Changelog)
 
+## v0.9.2
+- `Cohere Transcribe 2.0 Nano (PC 로컬)` 전사 정식 지원: `kirok-bridge`에 CPU 전용 프로덕션 로컬 STT 러너(`float32`, 유휴 메모리 자동 해제, `ffmpeg` 디코딩, 35초 초과 순차 청킹, 10ms 단어·세그먼트 타임스탬프, `clean`/`verbatim` 모드)와 `systemd --user` 서비스 추가
+- `kirok-bridge`에서 `transcript_mode`(`clean`/`verbatim`) 전달 지원 및 기본 업데이트 저장소(`updates.repo`)를 `minchopa/kirok`으로 정리
+- 앱의 전사 모델·AI 분석 및 PC 브리지·도움말 화면에서 `Cohere Transcribe 2.0 Nano (PC 로컬)` 상태 표시와 설정 안내 추가
+
 ## v0.9.1
 - 설정 > 도움말 및 전사 모델 화면의 API 키 발급 안내에 실제 지원하는 제공사 3종(Google Gemini AI Studio · OpenRouter · Microsoft Azure Foundry Speech)의 공식 경로·발급 단계·용도 안내 추가
 - 녹음 상세 화면 상단에 표시되던 불필요한 전사 엔진 문구 제거

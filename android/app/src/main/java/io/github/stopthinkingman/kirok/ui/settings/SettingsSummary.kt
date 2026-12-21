@@ -73,7 +73,7 @@ object SettingsSummary {
     /** Summary card line 1: where transcription runs. */
     fun transcriptionLine(s: AppSettings, onDeviceModel: String?): String = when (s.sttEngine) {
         SttEngineId.ON_DEVICE -> "로컬 전사 · " + engine(s, onDeviceModel)
-        SttEngineId.LOCAL_COHERE -> "PC 로컬 전사"
+        SttEngineId.LOCAL_COHERE -> "PC 로컬 · Cohere 2.0 Nano"
         else -> engine(s, onDeviceModel) + " 전사"
     }
 
