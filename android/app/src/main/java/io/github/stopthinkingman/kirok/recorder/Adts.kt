@@ -104,5 +104,16 @@ object RecorderStorage {
     const val MIN_START_BYTES = 200L * 1024 * 1024
     const val STOP_BELOW_BYTES = 50L * 1024 * 1024
     fun canStart(free: Long) = free >= MIN_START_BYTES
-    fun mustStop(free: Long) = free < STOP_BELOW_BYTES
+    /** Saving needs room for a temporary M4A and the MediaStore copy, each about as large as the recording so far. */
+    fun mustStop(free: Long, partBytes: Long = 0) = free < STOP_BELOW_BYTES + 2 * partBytes
+}
+
+/** Ends a recording whose microphone keeps failing, instead of showing "녹음 중" while nothing is recorded. */
+class ReadErrorLimit(private val max: Int = 100) {
+    private var errors = 0
+    /** [n] = result of AudioRecord.read; true once [max] reads in a row failed (about 2 s at 20 ms each). */
+    fun failed(n: Int): Boolean {
+        errors = if (n < 0) errors + 1 else 0
+        return errors >= max
+    }
 }

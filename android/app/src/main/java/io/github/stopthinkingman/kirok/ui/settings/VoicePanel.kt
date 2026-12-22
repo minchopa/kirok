@@ -74,6 +74,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var notice by remember { mutableStateOf(false) }
+    var offConfirm by remember { mutableStateOf(false) }
     var modelSheet by remember { mutableStateOf(false) }
     var enroll by remember { mutableStateOf(false) }
     val profiles by g.voiceStore.observeProfiles().collectAsState(initial = emptyList())
@@ -103,13 +104,25 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         }
     }
 
+    // The privacy policy promises that turning this off erases the voice fingerprints. Leaving the screen does not stop it.
+    if (offConfirm) GtConfirmDialog(
+        "음성 지문을 끌까요?",
+        "등록된 목소리 ${profiles.size}명과 녹음별 음성 지문이 이 기기에서 바로 지워지며 되돌릴 수 없습니다. " +
+            "녹음, 전사문, 화자 이름은 그대로 남습니다. 이미 만든 백업에 든 음성 지문은 지워지지 않습니다.",
+        "끄고 지우기", {
+            offConfirm = false
+            val download = job
+            g.voiceLearner.turnOffInBackground { download?.cancelAndJoin() }
+        }, { offConfirm = false }, destructive = true,
+    )
+
     if (notice) GtConfirmDialog(
         "음성 지문을 켤까요?",
         "화자 음성 지문(생체 정보 성격의 임베딩)은 이 기기에만 저장하며, 전사문·요약 서버로 전송하지 않습니다. " +
             "모델은 필요할 때만 내려받고(약 ${spec.sizeBytes / 1_048_576} MB), 설정에서 끄거나 등록된 목소리를 삭제하면 즉시 지워집니다.",
         "켜기", {
             notice = false
-            scope.launch { repo.setVoiceIdEnabled(true) }
+            scope.launch { g.voiceLearner.turnOn() }
             if (!g.voiceModels.isReady(spec)) startDownload(spec)
         }, { notice = false }, destructive = false,
     )
@@ -124,10 +137,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         SettingsRow("이름 자동 표시") {
             GtSwitch(settings.voiceIdEnabled, { on ->
                 if (on) notice = true
-                else scope.launch {
-                    job?.cancelAndJoin()
-                    repo.setVoiceIdEnabled(false)
-                }
+                else offConfirm = true
             })
         }
         if (settings.voiceIdEnabled) {
@@ -149,9 +159,10 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open("voices") })
         SettingsRow("다른 사람 목소리 등록", chevron = true, onClick = { open("voices/add") })
         SettingsRow("내 목소리 등록", chevron = true, onClick = {
-            if (!g.voiceModels.isReady(spec)) {
+            if (!settings.voiceIdEnabled) say(io.github.stopthinkingman.kirok.voice.VoiceLearner.OFF)
+            else if (!g.voiceModels.isReady(spec)) {
                 say("음성 모델을 먼저 내려받아 주세요")
-                if (settings.voiceIdEnabled) startDownload(spec)
+                startDownload(spec)
             } else enroll = true
         })
     }

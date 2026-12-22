@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -63,8 +64,9 @@ fun MomentsCard(
 @Composable
 fun MomentSheet(tMs: Long, vm: DetailViewModel, close: () -> Unit) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf("") }
-    var shot by remember { mutableStateOf<Uri?>(null) }
+    // Saved: the activity may be recreated while the camera app is open.
+    var text by rememberSaveable { mutableStateOf("") }
+    var shot by rememberSaveable { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = shot
         if (ok && uri != null) vm.attachPhoto(tMs, uri, deleteSource = true)

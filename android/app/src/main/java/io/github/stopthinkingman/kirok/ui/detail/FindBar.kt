@@ -15,8 +15,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -58,7 +65,14 @@ fun FindBar(
     onNext: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Set by the magnifier only: opening from a search result must not raise the keyboard. */
+    requestFocus: Boolean = false,
+    onFocusRequested: () -> Unit = {},
+    onShown: (Boolean) -> Unit = {},
 ) {
+    DisposableEffect(Unit) { onShown(true); onDispose { onShown(false) } }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val prev = FindRules.prevIndex(index, total)
     val next = FindRules.nextIndex(index, total)
     BoxWithConstraints(
@@ -66,8 +80,17 @@ fun FindBar(
     ) {
         val twoRows = FindBarLayout.twoRows(maxWidth.value.toInt() + 2 * FindBarLayout.PADDING_DP)
         val field: @Composable (Modifier) -> Unit = { m ->
+            // Started together with the field, which is composed during layout: before that there is nothing to focus.
+            LaunchedEffect(requestFocus) {
+                if (requestFocus) {
+                    withFrameNanos { }
+                    focus.requestFocus()
+                    keyboard?.show()
+                    onFocusRequested()
+                }
+            }
             OutlinedTextField(
-                query, onQueryChange, m.widthIn(min = FindBarLayout.MIN_FIELD_DP.dp),
+                query, onQueryChange, m.widthIn(min = FindBarLayout.MIN_FIELD_DP.dp).focusRequester(focus),
                 singleLine = true,
                 placeholder = { Text("찾기", maxLines = 1) },
                 textStyle = MaterialTheme.typography.bodyMedium,

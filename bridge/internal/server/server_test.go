@@ -316,7 +316,7 @@ func TestSinkDeliveryIsolation(t *testing.T) {
 	defer ts.Close()
 	auth := "Bearer " + token
 	_, health := do(t, "GET", ts.URL+"/v1/health", auth, nil)
-	if names := health["capabilities"].(map[string]any)["sinks"].([]any); len(names) != 1 || names[0] != "hindsight" {
+	if names := health["capabilities"].(map[string]any)["sinks"].([]any); len(names) != 1 || names[0] != "other" {
 		t.Fatal(names)
 	}
 	for _, key := range []string{"skip", "save", "save"} {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,5 +200,20 @@ func TestCallsExcludedUnlessExplicitlyTrue(t *testing.T) {
 	yes, no := true, false
 	if !(Options{Calls: &yes}).CallsEnabled() || (Options{Calls: &no}).CallsEnabled() || (Options{}).CallsEnabled() {
 		t.Fatal("calls alias / default")
+	}
+}
+
+func TestPublicNames(t *testing.T) {
+	var c Config
+	c.Markdown.Enabled, c.Hindsight.Enabled, c.Notion.Enabled = true, true, true
+	d := New(c)
+	defer d.Close()
+	if got := d.PublicNames(); !slices.Equal(got, []string{"markdown", OtherName, "notion"}) {
+		t.Fatal(got)
+	}
+	none := New(Config{})
+	defer none.Close()
+	if got := none.PublicNames(); got == nil || len(got) != 0 {
+		t.Fatal(got)
 	}
 }

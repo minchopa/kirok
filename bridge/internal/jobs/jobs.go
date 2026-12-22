@@ -194,10 +194,7 @@ func (m *Manager) pruneRateLocked(now time.Time) {
 func ResolveOrder(cfg *config.Config, preferred string, requested []string) ([]string, error) {
 	base := requested
 	if len(base) == 0 {
-		base = cfg.FallbackOrder
-	}
-	if len(base) == 0 {
-		base = config.DefaultFallbackOrder
+		base = cfg.Order()
 	}
 	candidates := base
 	if preferred != "" {

@@ -437,6 +437,8 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 graph.settings.setRestoreInProgress(false)
                 val now = graph.settings.current()
                 io.github.stopthinkingman.kirok.worker.WorkScheduler.resumeAfterRestore(context, now.consentGiven && now.onboardingDone)
+                // The backup may hold voice fingerprints although the user has turned them off.
+                graph.voiceLearner.eraseLeftoversInBackground()
             }
         }
     }

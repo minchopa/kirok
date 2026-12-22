@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +87,9 @@ type worker struct {
 	queue             chan Record
 }
 
+// OtherName stands for a destination without a public name.
+const OtherName = "other"
+
 type Dispatcher struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -127,6 +131,21 @@ func (d *Dispatcher) Names() []string {
 	names := []string{}
 	for _, w := range d.workers {
 		names = append(names, w.Name())
+	}
+	return names
+}
+
+// PublicNames is what /v1/health tells the app: the destinations it has a
+// label for by name, any further one as OtherName.
+func (d *Dispatcher) PublicNames() []string {
+	names := []string{}
+	for _, n := range d.Names() {
+		if n != "markdown" && n != "notion" {
+			n = OtherName
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
 	}
 	return names
 }

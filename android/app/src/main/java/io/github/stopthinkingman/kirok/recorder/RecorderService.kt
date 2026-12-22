@@ -129,6 +129,7 @@ class RecorderService : Service() {
 
         running = true
         stopRequested = false
+        recordError = null
         _state.value = Ui(Status.STARTING)
         startJob = scope.launch {
             val s = try {
@@ -208,7 +209,7 @@ class RecorderService : Service() {
                 },
             )
             withContext(Dispatchers.Main.immediate) {
-                _state.value = Ui(lastRecordingId = outcome.recordingId, message = outcome.message)
+                _state.value = Ui(lastRecordingId = outcome.recordingId, message = outcome.message ?: recordError)
                 shutdown()
             }
         }
@@ -311,6 +312,9 @@ class RecorderService : Service() {
 
     @Volatile private var encodedSamples = 0L
 
+    /** Why the audio loop ended early; shown after the part recorded so far is saved. Main thread only. */
+    private var recordError: String? = null
+
     @SuppressLint("MissingPermission")
     private fun loop(part: File) {
         val rate = Adts.SAMPLE_RATE
@@ -335,8 +339,10 @@ class RecorderService : Service() {
             var lastFlush = SystemClock.elapsedRealtime()
             var lastStorage = lastFlush
             var lastUi = 0L
+            val readErrors = ReadErrorLimit()
             while (!stopRequested) {
                 val n = rec.read(pcm, 0, pcm.size)
+                if (readErrors.failed(n)) error("AudioRecord.read=$n")
                 if (n <= 0) { if (n < 0) SystemClock.sleep(20); continue }
                 val paused = synchronized(policy) { policy.paused }
                 if (!paused) feed(codec, pcm, n, false)
@@ -354,15 +360,19 @@ class RecorderService : Service() {
                 }
                 if (t - lastStorage >= 30_000) {
                     lastStorage = t
-                    if (RecorderStorage.mustStop(filesDir.usableSpace)) {
-                        main.post { alert("저장 공간이 부족해 녹음을 끝내고 저장했어요"); stop() }
+                    if (RecorderStorage.mustStop(filesDir.usableSpace, part.length())) {
+                        main.post { alert("저장 공간이 부족해 녹음을 끝내고 저장하고 있어요"); stop() }
                     }
                 }
             }
             feed(codec, ByteArray(0), 0, true)
             drain(codec, info, output, true)
         } catch (e: Exception) {
-            main.post { _state.update { it.copy(message = "녹음 중 오류: ${e.javaClass.simpleName}") }; stop() }
+            main.post {
+                recordError = "녹음 중 오류가 나서 여기까지만 저장했어요 (${e.javaClass.simpleName})"
+                alert("녹음 중 오류가 나서 녹음을 끝냈어요")
+                stop()
+            }
         } finally {
             runCatching { out?.flush(); out?.fd?.sync() }
             runCatching { out?.close() }

@@ -83,6 +83,8 @@ data class BridgeCapabilities(
     val backupAudioMb: Int = 0,
     // ---- bridge v0.6.0 automatic save sinks
     val sinks: List<String> = emptyList(),
+    /** bridge 0.7.2 `PUT /v1/providers/order`. */
+    @SerialName("provider_order") val providerOrder: Boolean = false,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 

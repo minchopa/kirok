@@ -31,6 +31,8 @@ class KirokApp : Application() {
         appScope.launch {
             // §6.4 중단 복구: before anything else touches the DB or the attachments directory.
             restoreInterrupted = runCatching { graph.backup.recoverOnStart() }.getOrDefault(false)
+            // Fingerprints left although the switch is off. After the recovery: a cut-off restore still blocks it.
+            graph.voiceLearner.eraseLeftoversInBackground()
             val firstInstall = runCatching { packageManager.getPackageInfo(packageName, 0).firstInstallTime }
                 .getOrDefault(System.currentTimeMillis())
             graph.settings.ensureInstallTimestamp(firstInstall)

@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.7.1 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.7.1" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.7.2 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.7.2" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -296,6 +296,20 @@ providers:
 
 통화 폴더 녹음은 분류 결과와 관계없이 `include_call: true`(또는 `calls: true`)를 명시한 싱크에만 저장됩니다. 기본값은 `false`라 값이 없는 싱크(기존 설정 파일 포함)에는 통화 녹음이 저장되지 않습니다.
 
+### v0.7.2 구독 CLI 순서 변경
+
+`PUT /v1/providers/order`는 앱에서 구독 CLI의 시도 순서를 바꿉니다. 다른 경로와 같은 Bearer 인증을 쓰고 본문은 4KB까지 받습니다.
+
+```json
+{"fallback_order":["claude","agy","codex"]}
+```
+
+- 지금 순서에 있는 CLI를 정확히 한 번씩 모두 적어야 합니다. 빠진 이름, 중복, 모르는 이름, 빈 목록은 400 `bad_order`이고, 다른 필드가 있거나 JSON이 아니면 400 `bad_request`입니다. 이 요청으로 CLI를 켜고 끄거나 명령·경로·모델을 바꿀 수는 없습니다.
+- 성공하면 저장된 순서를 `{"fallback_order":[…]}`로 돌려줍니다. 재시작 없이 그다음에 접수되는 요약·정리·보정·질문부터 적용되며, 이미 접수된 작업은 접수할 때의 순서를 유지합니다. 요청에 `provider`나 `fallback_order`가 실려 오면 지금처럼 그 값이 먼저입니다.
+- 설정 파일에서는 `fallback_order`만 바꿉니다. 토큰, 싱크, 주석, 모르는 키는 남지만 빈 줄과 들여쓰기는 정리될 수 있습니다. 저장하지 못하면 500 `save_failed`이고 순서는 그대로입니다.
+- 브리지를 켠 뒤 설정 파일에서 CLI를 넣거나 뺐다면 409 `config_changed`를 돌려줍니다. 브리지를 다시 시작한 뒤 바꾸세요.
+- `GET /v1/health`의 `capabilities.provider_order`가 true일 때 쓸 수 있고, 현재 순서는 `fallback_order`에 있습니다.
+
 ## CLI 실행 방식 (이 PC 버전에서 `--help`로 확인)
 
 | 제공자 | 명령 | 입력 |
@@ -323,12 +337,6 @@ sinks:
     dir: "~/Notes/Kirok"
     include_call: false   # 통화 녹음도 저장하려면 true (기본 false)
     include_transcript: true
-  hindsight:
-    enabled: false
-    url: "http://127.0.0.1:8888"
-    bank: shared
-    include_call: false   # 통화 녹음도 저장하려면 true (기본 false)
-    include_transcript: false
   notion:
     enabled: false
     data_source_id: "YOUR_DATA_SOURCE_ID"
@@ -338,14 +346,14 @@ sinks:
 
 - Markdown / Obsidian — 절대 경로나 `~/`로 시작하는 개인 폴더를 지정합니다. 서비스에서 쓸 수 있는 홈 디렉터리 아래를 권장합니다. YAML 메타데이터, 요약, 결정·할 일, 제공된 마인드맵과 선택한 전사문을 저장합니다. 같은 녹음·템플릿의 파일명은 유지하며 본문 편집이 감지되면 별도 파일을 만듭니다.
 - Google Drive — 데스크톱 앱의 동기화 폴더를 `dir`로 지정합니다. Windows에서는 YAML에 작은따옴표로 감싼 절대 경로를 쓰세요. Linux에서는 `rclone config`로 Drive 원격 저장소를 `drive`로 등록한 뒤 `rclone copy "$HOME/Notes/Kirok" drive:Kirok`을 실행합니다. 필요하면 사용자 타이머로 주기적으로 실행하세요. 로컬에서 지운 파일도 원격에 남습니다.
-- Hindsight — 루프백 주소만 지원합니다. 같은 문서 ID는 교체합니다. 서버가 추출에 외부 AI를 사용하면 내용이 그 서비스로도 전송됩니다.
+- 직접 연결한 다른 도구 — 이미 설정에 넣어 둔 이 PC의 다른 도구는 지금처럼 계속 저장됩니다. 그 도구가 외부 AI를 사용하면 내용이 그 서비스로도 전송될 수 있습니다.
 - Notion — 내부 통합에 대상 데이터 소스 읽기·삽입·수정 권한을 주고 제목 열과 `Kirok ID` 텍스트 열을 준비합니다. 데이터 소스 ID를 위에 입력하고 환경변수 `KIROK_NOTION_TOKEN`에 통합 토큰을 설정합니다. 제공된 systemd 사용자 유닛은 권한 0600의 `~/.config/kirok-bridge/env` 파일에서 `KIROK_NOTION_TOKEN=값`을 읽습니다. [Notion 페이지 API](https://developers.notion.com/reference/post-page)를 사용해 새 페이지를 작성한 뒤 같은 ID의 이전 페이지를 휴지통으로 보냅니다. 기존 페이지에 직접 추가한 메모도 함께 이동합니다.
 
 앱에서 녹음을 삭제해도 사본은 남습니다. 각 저장소에서 직접 삭제하세요. 통화 등 민감한 자료를 외부 서비스로 보내기 전에 참여자의 동의 여부를 확인하세요.
 
 ### API
 
-인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환하고, `providers`에는 각 CLI의 설치·로그인·`last_ok_at`·`last_error`가 실립니다. 브리지 시작 시 공식 CLI의 버전과 로그인 상태를 CLI 자체의 상태 명령으로 자가 진단하고(인증 파일을 읽지 않음), 확인된 실패가 있는 CLI는 요약에서 건너뜁니다. `summary.max_jobs_per_hour`(기본 30)로 시간당 새 요약 요청을 제한하며 초과 시 429 `rate_limited`와 `Retry-After`를 돌려줍니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
+인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 목록을 반환하고(`markdown`, `notion`, 그 밖의 저장 대상은 `other`), `providers`에는 각 CLI의 설치·로그인·`last_ok_at`·`last_error`가 실립니다. 브리지 시작 시 공식 CLI의 버전과 로그인 상태를 CLI 자체의 상태 명령으로 자가 진단하고(인증 파일을 읽지 않음), 확인된 실패가 있는 CLI는 요약에서 건너뜁니다. `summary.max_jobs_per_hour`(기본 30)로 시간당 새 요약 요청을 제한하며 초과 시 429 `rate_limited`와 `Retry-After`를 돌려줍니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
 
 수동 재전달은 같은 Bearer 인증으로 `POST /v1/sinks/deliver`에 아래 형식의 JSON을 보냅니다. 원래의 템플릿, 녹음 식별자, 메타데이터와 완료된 `result`를 사용하세요. 사용자 템플릿은 `custom_template.name`도 필요합니다. 식별자는 `recording_id`, `idempotency_key`의 첫 콜론 앞 부분, 전사문 해시 순으로 선택하며 앞 16자를 사용합니다.
 
@@ -387,6 +395,15 @@ install -Dm755 scripts/cohere-transcribe-runner.py ~/.local/opt/cohere-transcrib
 install -Dm644 deploy/cohere-transcribe-nano.service ~/.config/systemd/user/cohere-transcribe-nano.service
 systemctl --user daemon-reload
 systemctl --user enable --now cohere-transcribe-nano
+```
+
+### 러너 업데이트 (브리지 0.7.2)
+
+0.7.2에서 러너도 바뀌었습니다. 단어 시각을 맞추지 못한 구간의 전사문이 앱에서 빠지던 문제를 고친 것이며, 브리지 실행 파일만 바꾸면 적용되지 않습니다. PC 로컬 전사를 쓰고 있다면 진행 중인 전사가 없을 때 `bridge/` 폴더에서 러너 파일을 다시 설치하고 서비스를 재시작하세요. 가상 환경과 모델은 다시 받지 않아도 됩니다.
+
+```sh
+install -Dm755 scripts/cohere-transcribe-runner.py ~/.local/opt/cohere-transcribe-nano/runner.py
+systemctl --user restart cohere-transcribe-nano
 ```
 
 NVIDIA GPU와 GPU 지원 Docker가 있는 PC에서는 [vLLM 모델 카드](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano-vllm)의 서버를 루프백에만 공개하는 방법도 선택할 수 있습니다. `--trust-remote-code`는 모델 저장소의 코드를 실행하므로 출처를 확인하세요.

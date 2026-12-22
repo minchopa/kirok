@@ -77,20 +77,26 @@ fun DetailScreen(
     var menu by remember { mutableStateOf(false) }
     var renameFor by remember { mutableStateOf<String?>(null) }
     var photoView by remember { mutableStateOf<String?>(null) }
-    var sheet by remember { mutableStateOf("") }
-    var seed by remember { mutableStateOf("") }
+    var sheet by rememberSaveable { mutableStateOf("") }
+    var seed by rememberSaveable { mutableStateOf("") }
     var edited by remember { mutableStateOf<String?>(null) }
     var jump by remember { mutableStateOf<Long?>(null) }
     // M2 단어 등록 추천: snackbar [등록] and the one-time notice before the first registration.
     val snackbar = remember { SnackbarHostState() }
     val snackScope = rememberCoroutineScope()
     var termNotice by remember { mutableStateOf<Long?>(null) }
-    var momentAt by remember { mutableStateOf(0L) }
+    var momentAt by rememberSaveable { mutableStateOf(0L) }
     var editingMoment by remember { mutableStateOf<io.github.stopthinkingman.kirok.data.db.MomentEntity?>(null) }
     var calendarFor by remember { mutableStateOf<String?>(null) }
     var findOpen by rememberSaveable(initialQuery) { mutableStateOf(!initialQuery.isNullOrBlank()) }
     var findQuery by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.orEmpty()) }
+    // Not saved: after a rotation the keyboard does not come back by itself.
+    var findFocus by remember { mutableStateOf(false) }
+    var findShown by remember { mutableStateOf(false) }
     var guessViewOpen by remember { mutableStateOf(false) }
+    // Views of the transcript tab, kept here so that the magnifier can close them in the same step as it opens the find.
+    var guessMode by rememberSaveable(id) { mutableStateOf(false) }
+    var polishMode by rememberSaveable(id) { mutableStateOf(false) }
 
     LaunchedEffect(tab) { onMap(tab == 1) }
     var loaded by remember(id) { mutableStateOf(false) }
@@ -102,6 +108,10 @@ fun DetailScreen(
             Text("녹음을 불러오는 중이거나 삭제된 녹음입니다.", Modifier.padding(padding).padding(16.dp))
         }
         return
+    }
+    // The transcript tab always starts with the transcript itself.
+    LaunchedEffect(tab, d.transcript == null) {
+        if (tab != DetailUiRules.TRANSCRIPT_TAB || d.transcript == null) { guessMode = false; polishMode = false }
     }
     val r = d.rec
     val title = r.title ?: r.displayName
@@ -214,12 +224,19 @@ fun DetailScreen(
     }
     GtScaffold("", large = false, snackbarHostState = snackbar, navigationIcon = { GtBackButton(onBack) }, actions = {
         GtIconButton(if (r.starred) GtIcons.starFilled else GtIcons.star, "고정", { vm.toggleStar() })
+        if (DetailUiRules.showFind(d.transcript != null)) GtIconButton(GtIcons.search, DetailUiRules.FIND_LABEL, {
+            val press = DetailUiRules.pressFind(tab, findOpen, findShown)
+            tab = press.tab
+            if (press.original) { guessMode = false; polishMode = false }
+            findOpen = press.open
+            findFocus = press.focus
+            if (!press.open) findQuery = ""
+        })
         GtIconButton(GtIcons.share, "공유", { sheet = "export" })
         Box {
             GtIconButton(GtIcons.moreVert, "더보기", { menu = true })
             DropdownMenu(menu, { menu = false }) {
                 if (d.transcript != null) DropdownMenuItem({ Text("요약 추가") }, { menu = false; sheet = "template" })
-                if (d.transcript != null) DropdownMenuItem({ Text("찾기") }, { menu = false; tab = 2; findOpen = true })
                 if (d.transcript?.words?.isNotEmpty() == true) {
                     DropdownMenuItem({ Text("찾아 바꾸기") }, { menu = false; sheet = "replace" })
                     DropdownMenuItem({ Text("화자 관리") }, { menu = false; sheet = "speakers" })
@@ -312,8 +329,11 @@ fun DetailScreen(
                     d.transcript, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump,
                     findOpen = findOpen, findQuery = findQuery,
                     onFindQueryChange = { findQuery = it },
-                    onFindClose = { findOpen = false; findQuery = "" },
+                    onFindClose = { findOpen = false; findQuery = ""; findFocus = false },
+                    findFocus = findFocus, onFindFocused = { findFocus = false }, onFindShown = { findShown = it },
                     onGuessViewOpen = { guessViewOpen = it },
+                    guessMode = guessMode, onGuessMode = { guessMode = it },
+                    polishMode = polishMode, onPolishMode = { polishMode = it },
                 ) { jump = null }
             }
         }
@@ -547,7 +567,9 @@ private fun TranscriptTab(
     onSpeakers: () -> Unit,
     vm: DetailViewModel, copy: (String) -> Unit, ask: (String) -> Unit, jump: Long?,
     findOpen: Boolean, findQuery: String, onFindQueryChange: (String) -> Unit, onFindClose: () -> Unit,
+    findFocus: Boolean, onFindFocused: () -> Unit, onFindShown: (Boolean) -> Unit,
     onGuessViewOpen: (Boolean) -> Unit,
+    guessMode: Boolean, onGuessMode: (Boolean) -> Unit, polishMode: Boolean, onPolishMode: (Boolean) -> Unit,
     consumed: () -> Unit,
 ) {
     if (t == null) {
@@ -556,8 +578,6 @@ private fun TranscriptTab(
     // M2 추측 보정: only PENDING rows made for the current text are shown; nothing reaches the transcript until accepted.
     val pendingGuesses by vm.pendingGuesses.collectAsState()
     val guesses = remember(pendingGuesses, eff) { io.github.stopthinkingman.kirok.data.guess.GuessStore.visible(pendingGuesses, eff) }
-    var guessMode by rememberSaveable { mutableStateOf(false) }
-    var polishMode by rememberSaveable { mutableStateOf(false) }
     val guessViewOpen = guessMode && !polishMode
     // Tell the screen so it can hide the ask FAB over the guess bar; leaving the tab clears it.
     DisposableEffect(guessViewOpen) { onGuessViewOpen(guessViewOpen); onDispose { onGuessViewOpen(false) } }
@@ -573,8 +593,8 @@ private fun TranscriptTab(
         GuessView(
             eff, guesses, aliases, timed = t.words.isNotEmpty(),
             onAccept = vm::acceptGuesses, onReject = vm::rejectGuesses, onSeek = onSeek,
-            back = { guessMode = false },
-            onPolish = if (t.words.isNotEmpty()) ({ guessMode = false; polishMode = true }) else null,
+            back = { onGuessMode(false) },
+            onPolish = if (t.words.isNotEmpty()) ({ onGuessMode(false); onPolishMode(true) }) else null,
             correct = correct, onCorrect = { vm.startCorrect(eff) }, onCancelCorrect = vm::cancelCorrect,
         )
         return
@@ -615,9 +635,10 @@ private fun TranscriptTab(
                 onPrev = { prev?.let { findIndex = it } },
                 onNext = { next?.let { findIndex = it } },
                 onClose = onFindClose,
+                requestFocus = findFocus, onFocusRequested = onFindFocused, onShown = onFindShown,
             )
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                TranscriptViewChips(0, guesses.size, {}, { guessMode = true }, null)
+                TranscriptViewChips(0, guesses.size, {}, { onGuessMode(true) }, null)
             }
             Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Text(highlighted(baseText, ranges, currentIn(0, baseText)), style = MaterialTheme.typography.bodyLarge)
@@ -701,7 +722,7 @@ private fun TranscriptTab(
             if (u.speakerEdited) GtListRow("원래 화자로", onClick = { apply(null) })
         }
     }
-    if (polishMode) { PolishedView(eff, aliases, vm, onSeek, guessCount = guesses.size, onGuess = { polishMode = false; guessMode = true }) { polishMode = false }; return }
+    if (polishMode) { PolishedView(eff, aliases, vm, onSeek, guessCount = guesses.size, onGuess = { onPolishMode(false); onGuessMode(true) }) { onPolishMode(false) }; return }
     val speakers = remember(eff) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(eff) }
     val listState = rememberLazyListState()
     val current = utterances.indexOfLast { it.startMs <= positionMs }
@@ -743,10 +764,11 @@ private fun TranscriptTab(
             onPrev = { prevFind?.let(::jumpToFind) },
             onNext = { nextFind?.let(::jumpToFind) },
             onClose = onFindClose,
+            requestFocus = findFocus, onFocusRequested = onFindFocused, onShown = onFindShown,
         )
         LazyColumn(state = listState, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                TranscriptViewChips(0, guesses.size, {}, { guessMode = true }, { polishMode = true }) {
+                TranscriptViewChips(0, guesses.size, {}, { onGuessMode(true) }, { onPolishMode(true) }) {
                     FilterChip(only, { only = !only }, { ChipLabel("하이라이트만 보기") })
                 }
                 if (speakers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

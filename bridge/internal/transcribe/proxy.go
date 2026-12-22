@@ -32,8 +32,10 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// uploadIdle is a variable so tests can shorten it.
+var uploadIdle = 60 * time.Second
+
 const (
-	uploadIdle  = 60 * time.Second
 	uploadChunk = 1 << 20
 	maxInFlight = 2
 )
@@ -66,6 +68,14 @@ func (d *uploadDeadlines) extend() {
 	_ = d.rc.SetReadDeadline(now.Add(d.readIdle))
 	_ = d.rc.SetWriteDeadline(now.Add(d.writeIdle))
 	d.since, d.lastAt = 0, now
+}
+
+// uploadDone keeps only the write deadline. net/http keeps a background read open after the
+// body to notice a disconnect, and an expired read deadline there cancels the request while
+// the runner is still working.
+func (d *uploadDeadlines) uploadDone() {
+	_ = d.rc.SetReadDeadline(time.Time{})
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.writeIdle))
 }
 
 func (d *uploadDeadlines) progress(n int) {
@@ -157,7 +167,7 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	if transcriptMode != "" && transcriptMode != "clean" && transcriptMode != "verbatim" {
 		return nil, 400, "bad_request"
 	}
-	dl.extend()
+	dl.uploadDone()
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	result, err := forward(ctx, c, file, files[0], language, transcriptMode)

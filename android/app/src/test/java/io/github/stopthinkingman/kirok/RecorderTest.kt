@@ -99,6 +99,14 @@ class RecorderTest {
         assertTrue(RecorderStorage.canStart(200L shl 20))
         assertTrue(RecorderStorage.mustStop(49L shl 20))
         assertFalse(RecorderStorage.mustStop(51L shl 20))
+        // Saving a 100 MB recording needs two more copies of it.
+        assertTrue(RecorderStorage.mustStop(249L shl 20, partBytes = 100L shl 20))
+        assertFalse(RecorderStorage.mustStop(250L shl 20, partBytes = 100L shl 20))
+    }
+
+    @Test fun repeatedReadErrorsEndTheRecording() {
+        val limit = io.github.stopthinkingman.kirok.recorder.ReadErrorLimit(max = 3)
+        assertEquals(listOf(false, false, false, false, false, true), listOf(-3, -3, 4096, -3, -3, -3).map(limit::failed))
     }
 
     // ---- §5.6 calls

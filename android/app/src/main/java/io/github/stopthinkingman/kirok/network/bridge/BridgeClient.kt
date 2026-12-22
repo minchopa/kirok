@@ -87,11 +87,22 @@ class BridgeClient(
             else -> emptyList()
         }
         val ok = obj.bool("ok") ?: (obj.str("status")?.lowercase() in setOf("ok", "healthy"))
-        val order = (obj["fallback_order"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         return BridgeHealth(
-            ok = ok, version = obj.str("version"), providers = providers, fallbackOrder = order,
+            ok = ok, version = obj.str("version"), providers = providers, fallbackOrder = obj.order(),
             capabilities = parseCapabilities(obj["capabilities"]),
         )
+    }
+
+    private fun JsonObject.order(): List<String> =
+        (this["fallback_order"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+    /** Saves the order the bridge tries its CLIs in and returns the saved one (`PUT /v1/providers/order`, 0.7.2). */
+    suspend fun setProviderOrder(order: List<String>): List<String> {
+        val url = requireBase().newBuilder().addPathSegments("v1/providers/order").build()
+        val body = JsonObject(mapOf("fallback_order" to JsonArray(order.map(::JsonPrimitive))))
+        gateSend()
+        val saved = execute(Request.Builder().url(url).put(body.toString().toRequestBody(JSON)).build()).order()
+        return saved.ifEmpty { throw BridgeException.Protocol("브리지 응답에 순서가 없습니다") }
     }
 
     /**
@@ -359,6 +370,7 @@ class BridgeClient(
                 backupAudioMb = int((o["limits"] as? JsonObject)?.get("backup_audio_mb")),
                 sinks = (o["sinks"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
+                providerOrder = flag("provider_order"),
             )
         }
     }

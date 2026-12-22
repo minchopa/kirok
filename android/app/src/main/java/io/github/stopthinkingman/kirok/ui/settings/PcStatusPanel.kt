@@ -3,7 +3,11 @@ package io.github.stopthinkingman.kirok.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -13,10 +17,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
@@ -25,13 +33,7 @@ import io.github.stopthinkingman.kirok.network.bridge.ProviderStatus
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import kotlinx.coroutines.CancellationException
-
-private fun sinkLabel(name: String): String = when (name.lowercase()) {
-    "markdown" -> "Markdown"
-    "hindsight" -> "Hindsight"
-    "notion" -> "Notion"
-    else -> name
-}
+import kotlinx.coroutines.launch
 
 private fun providerLine(p: ProviderStatus): String = when {
     !p.installed -> "설치되지 않음"
@@ -41,7 +43,8 @@ private fun providerLine(p: ProviderStatus): String = when {
     else -> "설치됨 · 로그인 확인 안 됨"
 }
 
-/** Settings > PC 브리지: subscription CLI status (read-only) and active automatic-save destinations. */
+/** Settings > PC 브리지: subscription CLI status, their order and active automatic-save destinations. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PcSubscriptionStatus(s: AppSettings) {
     val context = LocalContext.current
@@ -51,6 +54,27 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
+    var order by remember { mutableStateOf<List<String>>(emptyList()) }
+    var saving by remember { mutableStateOf(false) }
+    var orderError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun move(name: String, up: Boolean) {
+        val before = order
+        val wanted = PcStatusRules.moved(before, name, up) ?: return
+        if (saving) return
+        saving = true
+        orderError = null
+        order = wanted
+        scope.launch {
+            try {
+                val r = PcStatusRules.saveOrder(before, wanted) { g.bridgeProbe(s.bridgeUrl, s.bridgeToken, g::bridgeSendAllowed).setProviderOrder(it) }
+                order = r.order
+                orderError = r.error
+            } finally {
+                saving = false
+            }
+        }
+    }
     LaunchedEffect(s.bridgeUrl, s.bridgeToken, tick) {
         if (!s.bridgeConfigured) {
             health = null
@@ -63,6 +87,8 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
         try {
             val h = g.bridgeProbe(s.bridgeUrl, s.bridgeToken).health()
             health = h
+            order = h.fallbackOrder.distinct()
+            orderError = null
             if (h.capabilities != s.bridgeCapabilities) repo.setBridgeCapabilities(s, h.capabilities)
         } catch (e: CancellationException) {
             throw e
@@ -80,17 +106,28 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("구독 CLI 상태", style = Gt.type.label, modifier = Modifier.weight(1f))
-            TextButton(onClick = { tick++ }, enabled = !loading) { Text(if (loading) "확인 중…" else "다시 확인") }
+            TextButton(onClick = { tick++ }, enabled = !loading && !saving) { Text(if (loading) "확인 중…" else "다시 확인") }
         }
-        val providers = health?.providers.orEmpty()
+        val providers = PcStatusRules.sorted(health?.providers.orEmpty(), order)
+        val canReorder = PcStatusRules.canReorder(health?.capabilities?.providerOrder == true, order)
         if (providers.isEmpty()) {
             Text(error ?: if (loading) "확인 중…" else "CLI 상태를 확인하지 못했어요", style = Gt.type.supporting)
         } else {
             providers.forEach { p ->
                 Column {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(p.name, style = Gt.type.body, modifier = Modifier.weight(1f))
-                        Text(providerLine(p), style = Gt.type.supporting)
+                        // The status goes below the name when the arrows leave too little room beside it.
+                        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm, Alignment.Start)) {
+                            Text(p.name, style = Gt.type.body)
+                            Text(providerLine(p), style = Gt.type.supporting)
+                        }
+                        if (canReorder && p.name in order) for (up in listOf(true, false)) {
+                            val possible = !saving && !loading && PcStatusRules.moved(order, p.name, up) != null
+                            IconButton(
+                                { move(p.name, up) }, enabled = possible,
+                                modifier = Modifier.size(GtSpace.touch).semantics { contentDescription = "${p.name} 순서 ${if (up) "위로" else "아래로"}" },
+                            ) { Text(if (up) "▲" else "▼", Modifier.clearAndSetSemantics { }) }
+                        }
                     }
                     val facts = listOfNotNull(
                         p.version,
@@ -103,6 +140,7 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
                 }
             }
         }
+        orderError?.let { Text(it, style = Gt.type.supporting, color = MaterialTheme.colorScheme.error) }
         val caps = health?.capabilities ?: s.bridgeCapabilities
         val sinks = caps.sinks
         Text(
@@ -110,18 +148,8 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
             else "PC 로컬 전사 꺼짐 · PC 설정에서 Cohere Transcribe 2.0 Nano를 켤 수 있어요",
             style = Gt.type.body,
         )
-        Text(
-            if (sinks.isEmpty()) "PC 자동 저장이 꺼져 있어요 · PC 설정에서 켜면 여기에 표시됩니다"
-            else "PC가 요약을 ${sinks.joinToString(", ") { sinkLabel(it) }}에 자동 저장 중",
-            style = Gt.type.body,
-        )
-        Text(
-            "Hindsight로 저장한 내용은 사실 추출 과정에서 Hindsight에 설정된 외부 AI 서비스로 전송될 수 있습니다.",
-            style = Gt.type.supporting,
-        )
-        Text(
-            "PC에 설치된 공식 CLI를 그대로 실행하며 로그인 정보에 접근하지 않습니다. 각 서비스 약관과 사용량 한도는 사용자 계정에 적용됩니다. CLI 순서와 사용 여부는 PC 설정 파일에서만 바꿀 수 있어요.",
-            style = Gt.type.supporting,
-        )
+        Text(PcStatusRules.sinksLine(sinks), style = Gt.type.body)
+        PcStatusRules.sinksNote(sinks)?.let { Text(it, style = Gt.type.supporting) }
+        Text(PcStatusRules.footer(canReorder), style = Gt.type.supporting)
     }
 }

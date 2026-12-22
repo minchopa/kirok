@@ -409,6 +409,94 @@ class BackupClientTest {
         assertArrayEquals(audio, dest.readBytes())
         assertEquals(2, requests.size)
     }
+
+    /** Fails after [good] bytes, like a file whose provider goes away. */
+    private class BrokenStream(private val data: ByteArray, private val good: Int) : java.io.InputStream() {
+        private var pos = 0
+        override fun read(): Int = if (pos >= good) throw java.io.IOException("simulated read failure") else data[pos++].toInt() and 0xFF
+    }
+
+    private fun runWith(
+        db: BackupTestDb, c: BackupClient = client(), route: () -> Boolean = { true }, allowed: (Long) -> Boolean = { true },
+        open: (Int) -> java.io.InputStream?,
+    ) = runBlocking {
+        val port = object : PcBackup.AudioPort {
+            override suspend fun allowed(sizeBytes: Long) = allowed(sizeBytes)
+            override suspend fun routeAllowed() = route()
+            override fun open(uri: String) = open(uri.substringAfterLast('/').toInt())
+        }
+        PcBackup(db, BackupExporter(db, staging, { null }, emptyList(), false), staging, c, stateFile, port)
+            .run(PcBackup.Options(DeviceInfo("a".repeat(32)), null, null))
+    }
+
+    /** Every way the first original can fail locally. The number of opens so far tells hashing (1) from sending (2+). */
+    @Test
+    fun unreadableAudioDoesNotBlockTheFilesBehindItAndIsSentOnceReadable() {
+        val a1 = ByteArray(300) { 1 }
+        val a2 = ByteArray(400) { 2 }
+        val failures = mapOf<String, (Int) -> java.io.InputStream?>(
+            "cannot be opened" to { null },
+            "permission lost" to { throw SecurityException("simulated") },
+            "breaks while hashing" to { BrokenStream(a1, 100) },
+            "gone before sending" to { n -> if (n == 1) ByteArrayInputStream(a1) else null },
+            "breaks while sending" to { n -> if (n == 1) ByteArrayInputStream(a1) else BrokenStream(a1, 100) },
+            "shorter while sending" to { n -> ByteArrayInputStream(if (n == 1) a1 else a1.copyOf(200)) },
+        )
+        for ((name, fail) in failures) {
+            stored.clear(); stateFile.delete()
+            val db = db(a1, a2)
+            var opens = 0
+            val first = runWith(db) { n -> if (n == 1) fail(++opens) else ByteArrayInputStream(a2) }
+            assertTrue("$name: $first", first is PcBackup.Outcome.Done)
+            assertTrue(name, BackupFormat.sha256(a2) in stored)
+            assertFalse(name, BackupFormat.sha256(a1) in stored)
+            first as PcBackup.Outcome.Done
+            assertFalse("$name: nothing to repeat every minute", first.timedOut || first.held)
+            runWith(db) { n -> ByteArrayInputStream(if (n == 1) a1 else a2) }
+            assertTrue("$name: sent once readable", BackupFormat.sha256(a1) in stored)
+            db.close()
+        }
+    }
+
+    @Test
+    fun networkErrorWhileSendingAudioIsNotTakenForAnUnreadableFile() {
+        val a1 = ByteArray(300) { 1 }
+        val a2 = ByteArray(400) { 2 }
+        val db = db(a1, a2)
+        val normal = server.dispatcher
+        server.dispatcher = object : ContinueDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if ("/audio/" in request.requestUrl!!.encodedPath) {
+                    MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                } else normal.dispatch(request)
+        }
+        var openedSecond = false
+        val e = runCatching {
+            runWith(db) { n -> if (n == 2) openedSecond = true; ByteArrayInputStream(if (n == 1) a1 else a2) }
+        }.exceptionOrNull()
+        assertTrue("got $e", e is BridgeException.Offline)
+        assertFalse("the run stops at the first network error", openedSecond)
+        db.close()
+    }
+
+    @Test
+    fun audioHeldForWifiCountsAsHeldNotAsUnreadable() {
+        val a1 = ByteArray(300) { 1 }
+        val db = db(a1)
+        val out = runWith(db, route = { false }) { ByteArrayInputStream(a1) } as PcBackup.Outcome.Done
+        assertEquals(1, out.audioPending)
+        assertTrue(out.held)
+        assertFalse(out.timedOut)
+        // The size in the DB may be unknown or stale: the real one is asked about before the file is sent.
+        db.exec("UPDATE recordings SET sizeBytes = 0")
+        val asked = mutableListOf<Long>()
+        val again = runWith(db, allowed = { asked += it; it < 300 }) { ByteArrayInputStream(a1) } as PcBackup.Outcome.Done
+        assertEquals(listOf(0L, 300L), asked)
+        assertTrue(again.held)
+        assertTrue(stored.none { it == BackupFormat.sha256(a1) })
+        db.close()
+    }
+
     /** Simulates a recording row that cannot be read even column-by-column. */
     private class FailingRecordingSql(private val db: BackupTestDb, private val failId: Long) : BackupSql by db {
         override fun query(sql: String, args: List<Any?>): List<SqlRow> {

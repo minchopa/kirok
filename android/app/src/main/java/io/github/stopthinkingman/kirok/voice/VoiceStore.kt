@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.voice
 
 import androidx.room.withTransaction
+import io.github.stopthinkingman.kirok.data.backup.RoomBackupSql
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
 import io.github.stopthinkingman.kirok.data.db.SpeakerVoiceEntity
@@ -17,7 +18,12 @@ class VoiceNameTaken(message: String = "이미 같은 이름의 목소리가 있
  * Local voice profile/sample storage. Vectors are stored little-endian float32 blobs; every mutation runs in one
  * Room transaction. Profiles are only created by explicit user actions (alias save / self enrollment / merge).
  */
-class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = System::currentTimeMillis) {
+class VoiceStore(
+    private val db: AppDatabase,
+    /** The setting, asked again inside the transaction of every automatic write: a run may outlive the switch. */
+    private val enabled: suspend () -> Boolean = { true },
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     private val index = SearchIndexer(db)
     companion object {
         const val MAX_SAMPLES_PER_PROFILE = 8
@@ -144,6 +150,15 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         ids.forEach { db.voiceProfiles().delete(it) }
     }
 
+    /** Unlike [deleteAll] this also drops the embedding kept for every speaker of every recording. */
+    suspend fun eraseAll() = db.withTransaction {
+        VoiceErase.SQL.forEach { db.openHelper.writableDatabase.execSQL(it) }
+    }
+
+    /** [VoiceErase.eraseLeftovers] on this database. */
+    suspend fun eraseLeftovers(turnedOff: suspend () -> Boolean): Boolean =
+        VoiceErase.eraseLeftovers(RoomBackupSql(db), { block -> db.withTransaction { block() } }, turnedOff)
+
     suspend fun profilesForModel(modelId: String): List<VoiceMatcher.Profile> {
         val profiles = db.voiceProfiles().all()
         val samples = db.voiceSamples().all().filter { it.modelId == modelId }.groupBy { it.profileId }
@@ -159,8 +174,8 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         }
     }
 
-    suspend fun saveSpeakerVoice(entity: SpeakerVoiceEntity) {
-        db.speakerVoices().upsert(entity)
+    suspend fun saveSpeakerVoice(entity: SpeakerVoiceEntity) = db.withTransaction {
+        if (enabled()) db.speakerVoices().upsert(entity)
     }
 
     suspend fun setSpeakerDecision(recordingId: Long, speaker: String, decision: String) {
@@ -168,6 +183,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
     }
 
     suspend fun applyVoiceAlias(recordingId: Long, speaker: String, profileId: Long, alias: String) = db.withTransaction {
+        if (!enabled() || db.voiceProfiles().get(profileId) == null) return@withTransaction
         val now = clock()
         db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId))
         db.recordings().bumpTranscriptRev(listOf(recordingId), now)

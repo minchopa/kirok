@@ -144,7 +144,10 @@ class TranscribeQueueTest {
         assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Network(java.io.IOException("x"))))
         assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Http(503, "")))
         assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Http(400, "expired")))
-        assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Auth("HTTP 403")))
+        assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Http(429, "")))
+        assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Auth("no key"))) // no answer at all
+        assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Auth("HTTP 401", 401)))
+        assertFalse(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Auth("HTTP 403", 403)))
         assertTrue(TranscribeQueue.keepRemoteNameAfterDeleteFailure(IllegalStateException()))
         assertFalse(TranscribeQueue.keepRemoteNameAfterDeleteFailure(GeminiException.Http(404, "")))
     }

@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.10.0"
+        versionCode = 20
+        versionName = "0.10.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -204,8 +204,22 @@ android.sourceSets.getByName("androidTest").assets.srcDir("$projectDir/src/test/
 val rustCrate = rootProject.file("rust/kirok-audio")
 val rustJniLibs = layout.buildDirectory.dir("rustJniLibs")
 val rustEnabled = (findProperty("kirok.rust") as String?) != "false"
+// Panic messages embed source paths. Everything below the builder's own folders gets a neutral name, so that no local
+// path (user name) ends up in the APK. The folders are asked from the environment: nothing here is specific to one PC.
+val rustPathFlags: List<String> = run {
+    val home = System.getProperty("user.home")
+    fun dir(env: String, default: String) = System.getenv(env)?.takeIf { it.isNotBlank() } ?: "$home/$default"
+    // rustc uses the last matching prefix: the general one first.
+    listOf(
+        home to "/home",
+        rootProject.projectDir.parent to "/kirok",
+        dir("CARGO_HOME", ".cargo") to "/cargo",
+        dir("RUSTUP_HOME", ".rustup") to "/rustup",
+    ).flatMap { (path, name) -> listOf(path, File(path).canonicalPath).distinct().map { "--remap-path-prefix=$it=$name" } }
+}
 val buildRustAudio = tasks.register<Exec>("buildRustAudio") {
     onlyIf { rustEnabled }
+    inputs.property("rustPathFlags", rustPathFlags)
     workingDir = rustCrate
     inputs.dir(rustCrate.resolve("src"))
     inputs.file(rustCrate.resolve("Cargo.toml"))
@@ -218,6 +232,16 @@ val buildRustAudio = tasks.register<Exec>("buildRustAudio") {
         "cargo", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-P", "33",
         "-o", rustJniLibs.get().asFile.path, "build", "--release", "--locked", "-j", "3",
     )
+    // Cargo reads flags from one source only, the environment first. Flags set there are kept and extended; otherwise
+    // they are given per target. The linker and the 16 KB page size do not depend on them: cargo-ndk passes its own.
+    val separator = "\u001f"
+    val own = System.getenv("CARGO_ENCODED_RUSTFLAGS")?.split(separator)
+        ?: System.getenv("RUSTFLAGS")?.split(" ")
+    inputs.property("rustOwnFlags", own.orEmpty())
+    if (own != null) environment("CARGO_ENCODED_RUSTFLAGS", (own.filter { it.isNotBlank() } + rustPathFlags).joinToString(separator))
+    else for (target in listOf("aarch64-linux-android", "armv7-linux-androideabi")) {
+        args("--config", "target.$target.rustflags=[${rustPathFlags.joinToString(",") { "'$it'" }}]")
+    }
 }
 // Only registered when enabled, so a .so left in build/rustJniLibs by an earlier build is not packaged.
 if (rustEnabled) android.sourceSets.getByName("main").jniLibs.srcDir(rustJniLibs)

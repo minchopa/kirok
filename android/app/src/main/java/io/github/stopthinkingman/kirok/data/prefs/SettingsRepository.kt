@@ -444,6 +444,15 @@ class SettingsRepository internal constructor(
 
     // ---- v0.4.1 voice fingerprint
     suspend fun setVoiceIdEnabled(v: Boolean) = store.edit { it[K.VOICE_ID] = v }
+    /**
+     * The user turned voice fingerprints off and no restore is running. A switch that was never set is not "off" here: it
+     * looks the same as lost settings, or as a new phone whose restored voices wait for the switch. A settings file that
+     * cannot be read throws (this store has no corruption handler that would replace it with defaults).
+     */
+    suspend fun voiceTurnedOff(): Boolean {
+        val p = store.data.first()
+        return p[K.VOICE_ID] == false && p[K.RESTORE_IN_PROGRESS] != true
+    }
     suspend fun setVoiceModelId(id: String) = store.edit { it[K.VOICE_MODEL] = id }
     suspend fun setVoiceBackupPc(v: Boolean) = store.edit { it[K.VOICE_BACKUP_PC] = v }
 

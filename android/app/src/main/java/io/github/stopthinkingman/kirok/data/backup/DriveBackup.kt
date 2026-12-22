@@ -11,6 +11,7 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveStore
 import io.github.stopthinkingman.kirok.network.gdrive.UploadMeta
 import io.github.stopthinkingman.kirok.network.gdrive.UploadOutcome
 import io.github.stopthinkingman.kirok.network.gdrive.UploadStatus
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -79,6 +80,8 @@ class DriveBackup(
             val archiveUploaded: Boolean,
             val audioUploaded: Int,
             val audioPending: Int,
+            /** The run stopped at its time limit: continue soon. False = the rest waits for the network. */
+            val timedOut: Boolean = false,
         ) : Outcome()
         object Held : Outcome()
         object EmptyGuard : Outcome()
@@ -259,7 +262,9 @@ class DriveBackup(
                 val root = resolveRoot(cfg)
                 val currentAudioFolder = liveAudioFolder(store.list(AUDIO_ROOT_Q, SPACE), root)?.also { audioFolderId = it }
                 val have = uploadedAudio(store.list(AUDIO_Q, SPACE), currentAudioFolder)
-                val todo = rows.filter { (it.sha256 to keyId) !in have }
+                // A half-sent file first: preparing any other file would throw its part and session away.
+                val started = state.audioPending?.sha
+                val todo = rows.filter { (it.sha256 to keyId) !in have }.sortedByDescending { it.sha256 == started }
                 left = todo.size
                 if (todo.isNotEmpty()) {
                     onAudioStage()
@@ -267,23 +272,32 @@ class DriveBackup(
                         left = todo.size - i
                         if (clock() > options.deadlineMs) { audioPending += todo.size - i; break }
                         if (!UploadPolicy.unmeteredAllowed(route(), cfg.wifiOnly)) { audioPending += todo.size - i; break }
-                        if (freeSpace() < a.sizeBytes + AUDIO_FREE_MARGIN) { audioPending += todo.size - i; break }
                         if (config().restoreInProgress) return Outcome.Restoring
                         workDir.mkdirs()
                         var ap = state.audioPending?.takeIf {
                             it.sha == a.sha256 && it.keyId == keyId && it.size == part.length() && part.isFile
                         }
                         if (ap == null) {
+                            // Too large for the free space now: smaller files may still fit; tried again next run.
+                            if (freeSpace() < a.sizeBytes + AUDIO_FREE_MARGIN) continue
                             if (state.audioPending != null) {
                                 state = state.copy(audioPending = null)
                                 DriveBackupState.save(stateFile, state)
                             }
                             part.delete()
-                            val written = runCatching { writeAudioPart(a, key, part) }.getOrNull()
+                            val written = try {
+                                writeAudioPart(a, key, part)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
                             if (written == null) {
+                                // Only local files are touched here, so this is never the network: the original is
+                                // unreadable now (deleted, permission lost). It must not hold up the files behind it and
+                                // is not remembered, so a later run that can read it uploads it.
                                 part.delete()
-                                audioPending += todo.size - i
-                                break
+                                continue
                             }
                             if (written.sha != a.sha256) {
                                 part.delete()
@@ -316,7 +330,7 @@ class DriveBackup(
                 audioPending += left
             }
         }
-        return Outcome.Done(recordings, archiveUploaded, audioUploaded, audioPending)
+        return Outcome.Done(recordings, archiveUploaded, audioUploaded, audioPending, timedOut = audioPending > 0 && clock() > options.deadlineMs)
     }
 
     private suspend fun uploadArchive(p: DriveBackupState.PendingArchive, key: BackupCrypto.Keyed?, deadlineMs: Long): Up {
@@ -546,6 +560,21 @@ class DriveBackup(
     )
 
     companion object {
+        /** Deletes every id; one failure does not stop the rest. Returns how many could not be deleted. */
+        suspend fun deleteEach(ids: List<String>, delete: suspend (String) -> Unit): Int {
+            var failed = 0
+            for (id in ids) {
+                try {
+                    delete(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            return failed
+        }
+
         const val SPACE = "drive"
         const val PLAIN = "plain"
         const val ROOT_NAME = "Kirok 백업"

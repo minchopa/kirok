@@ -106,7 +106,13 @@ object TranscribeQueue {
     fun submissionUnknown(r: RecordingEntity) =
         r.state == RecordingState.TRANSCRIBING && r.interactionId == null
 
-    /** Only a confirmed deletion or an already absent file permits forgetting the name. */
+    /** Only a confirmed deletion or a file this key cannot reach (404, 403) permits forgetting the name. */
     fun keepRemoteNameAfterDeleteFailure(failure: Throwable): Boolean =
-        failure !is GeminiException.Http || failure.code != 404
+        (failure as? GeminiException)?.fileGone != true
+
+    /** Runs [delete]; true when the stored name may be forgotten. */
+    suspend fun remoteNameSettled(delete: suspend () -> Unit): Boolean {
+        val failure = runCatching { delete() }.exceptionOrNull() ?: return true
+        return !keepRemoteNameAfterDeleteFailure(failure)
+    }
 }

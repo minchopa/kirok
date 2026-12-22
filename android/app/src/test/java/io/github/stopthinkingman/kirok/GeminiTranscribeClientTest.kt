@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok
 
+import io.github.stopthinkingman.kirok.data.budget.NetworkRoute
+import io.github.stopthinkingman.kirok.data.budget.UploadDecision
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
@@ -92,6 +95,63 @@ class GeminiTranscribeClientTest {
         AudioSource("통화 녹음 홍길동_241213_153012.m4a", "audio/mp4", bytes.size.toLong()) { ByteArrayInputStream(bytes) }
     }
 
+    @Test
+    fun wrongOrUnknownSizeUploadsTheWholeFileOnce() = runBlocking {
+        val sizes = listOf(10, chunk, chunk * 2, chunk * 2 + 10)
+        for (real in sizes) for (declared in listOf(0L, -1L, 5L, real - 1L, real + 0L, real + 1L, real + chunk * 3L, chunk.toLong())) {
+            requests.clear(); bodies.clear()
+            val data = ByteArray(real) { 1 }
+            client().uploadFile(AudioSource("a.m4a", "audio/mp4", declared) { ByteArrayInputStream(data) })
+            val where = "real $real, declared $declared"
+            val start = requests.indexOfLast { it.path == "/upload/v1beta/files" }
+            assertEquals(where, "$real", requests[start].getHeader("X-Goog-Upload-Header-Content-Length"))
+            val parts = requests.drop(start + 1)
+            assertEquals(where, real.toLong(), parts.sumOf { it.bodySize })
+            assertEquals("$where: one finalize in all", 1, requests.count { "finalize" in it.getHeader("X-Goog-Upload-Command").orEmpty() })
+            assertTrue(where, "finalize" in parts.last().getHeader("X-Goog-Upload-Command")!!)
+            assertTrue("$where: every part but the last is a full chunk", parts.dropLast(1).all { it.bodySize == chunk.toLong() })
+        }
+    }
+
+    @Test
+    fun emptyOrChangingAudioIsNeverFinalized() = runBlocking {
+        val empty = runCatching { client().uploadFile(AudioSource("a", "audio/mp4", 0) { ByteArrayInputStream(ByteArray(0)) }) }.exceptionOrNull()
+        assertTrue("got $empty", empty is GeminiException.FileProcessingFailed)
+        assertTrue(requests.isEmpty())
+        var size = 10
+        val changing = runCatching { client().uploadFile(AudioSource("a", "audio/mp4", 5) { ByteArrayInputStream(ByteArray(size++)) }) }.exceptionOrNull()
+        assertTrue("got $changing", changing is GeminiException.Network)
+        assertFalse(requests.any { "finalize" in it.getHeader("X-Goog-Upload-Command").orEmpty() })
+    }
+
+    /** What the worker gives the Wi-Fi/cellular limit and every engine's length header. */
+    @Test
+    fun realLengthIsUsedForLimits() {
+        val open = { ByteArrayInputStream(ByteArray(300)) }
+        assertEquals(300L, AudioSource.lengthOf(0, { -1L }, open))
+        assertEquals(300L, AudioSource.lengthOf(20, { throw java.io.IOException() }, open))
+        assertEquals(400L, AudioSource.lengthOf(20, { 400L }, open))
+        assertEquals(20L, AudioSource.lengthOf(20, { 0L }) { throw java.io.FileNotFoundException() })
+        val limit = 100L
+        val decision = UploadPolicy.decide(AudioSource.lengthOf(0, { 0L }, open), NetworkRoute.METERED, limit)
+        assertTrue("$decision", decision is UploadDecision.WaitForUnmetered)
+    }
+
+    @Test
+    fun onlyAMissingInteractionIsForgotten() = runBlocking {
+        val gone = runCatching { client().resume("no-such", null) }.exceptionOrNull() as GeminiException
+        assertTrue(gone.interactionGone)
+        assertFalse(gone.retryable)
+        assertTrue(gone.messageKo, "비용" in gone.messageKo)
+        assertTrue(GeminiException.InteractionFailed("").interactionGone)
+        // A 404 from any other call says nothing about a stored job.
+        val file = runCatching { client().getFile("files/none") }.exceptionOrNull() as GeminiException
+        for (e in listOf(file, GeminiException.Http(429, ""), GeminiException.Http(500, ""), GeminiException.Auth(""), GeminiException.PollTimeout(""))) {
+            assertFalse(e.interactionGone)
+            assertFalse(e.messageKo, "이전 전사 작업" in e.messageKo)
+        }
+    }
+
     @Test fun lostResponseStopsRestartBeforeAnotherPost() = runBlocking {
         disconnect = true
         var row = RecordingEntity(mediaUri = "a", displayName = "a", source = RecordingSource.VOICE,
@@ -116,13 +176,13 @@ class GeminiTranscribeClientTest {
     }
 
     @Test fun onlySuccessfulOrAbsentDeleteClearsName() = runBlocking {
-        for (code in listOf(401, 403, 500, 404, 200)) {
+        for (code in listOf(401, 429, 500, 403, 404, 200)) {
             deletionStatus = code
             var cleared = false
             client().resume("int-1", "files/abc", object : TranscribeListener {
                 override suspend fun onRemoteFileDeleted(remoteFileName: String) { cleared = true }
             })
-            assertEquals(code == 404 || code == 200, cleared)
+            assertEquals("$code", code in listOf(403, 404, 200), cleared)
         }
     }
 

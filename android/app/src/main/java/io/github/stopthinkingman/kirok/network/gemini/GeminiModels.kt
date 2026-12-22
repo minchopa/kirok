@@ -28,6 +28,27 @@ class AudioSource(
     ) : this(displayName, mimeType, sizeBytes, open) {
         this.uri = uri
     }
+
+    companion object {
+        /**
+         * The real length of an original. The size a provider or MediaStore reports can be 0 or stale, and size limits
+         * and length headers must not rest on that. [stat] = the open file's own length (0 or less when unknown);
+         * without one the stream is read once. Unreadable: [declared], and the upload itself reports why.
+         */
+        fun lengthOf(declared: Long, stat: () -> Long, open: () -> InputStream): Long =
+            runCatching(stat).getOrDefault(0L).takeIf { it > 0 } ?: runCatching { count(open) }.getOrDefault(declared)
+
+        fun count(open: () -> InputStream): Long = open().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) return@use total
+                total += n
+            }
+            total
+        }
+    }
 }
 
 data class RemoteFile(val name: String, val uri: String?, val mimeType: String?, val state: String?)
@@ -61,10 +82,24 @@ sealed class GeminiException(message: String, val retryable: Boolean, cause: Thr
     class Network(cause: Throwable) : GeminiException("네트워크 오류: ${cause.message}", retryable = true, cause)
     class Protocol(message: String) : GeminiException(message, retryable = false)
 
+    /** Gemini no longer has the stored interaction (expired, or the key belongs to another project now). */
+    class InteractionGone(code: Int) : GeminiException("interaction not found ($code)", retryable = false)
+
+    /** Resuming the stored interaction can never succeed: a retry has to submit the audio again. */
+    val interactionGone: Boolean get() = this is InteractionFailed || this is InteractionGone
+
+    /**
+     * Answer to a Files API request: this key cannot reach the file (any more). An expired file (48 h) and one of
+     * another project answer 403 as well as 404. 401, 429, 5xx, a lost connection and a missing key say nothing about
+     * the file. Only for files: a 403 for an interaction must not lead to a second, billed submission.
+     */
+    val fileGone: Boolean get() = this is Http && code == 404 || this is Auth && code == 403
+
     /** Korean user-facing explanation. */
     val messageKo: String
         get() = when (this) {
             is Auth -> "Gemini API 키가 올바르지 않거나 권한이 없습니다. 설정에서 키를 확인해 주세요."
+            is InteractionGone -> "Gemini에 이전 전사 작업이 남아 있지 않습니다. '다시 시도'를 누르면 오디오를 다시 보내며 비용이 다시 발생할 수 있습니다."
             is Http -> when {
                 code == 429 -> "Gemini API 사용 한도에 걸렸습니다. 잠시 후 자동으로 다시 시도합니다."
                 code >= 500 -> "Gemini 서버 오류($code). 잠시 후 자동으로 다시 시도합니다."

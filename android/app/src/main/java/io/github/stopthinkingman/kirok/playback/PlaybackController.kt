@@ -106,7 +106,10 @@ class PlaybackController(private val appContext: Context) {
         publish()
     }
 
-    fun setSpeed(speed: Float) { controller?.let { it.setPlaybackSpeed(speed); publish() } }
+    fun setSpeed(speed: Float) {
+        // Right after the first play() the controller is still connecting: queue it behind that play.
+        if (controller != null || future != null) withController { it.setPlaybackSpeed(speed); publish() }
+    }
 
     /** Stop, clear the notification and let the service end. */
     fun close() {

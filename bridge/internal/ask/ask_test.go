@@ -235,6 +235,28 @@ func TestAskSuccessAndFallbackOnce(t *testing.T) {
 	}
 }
 
+func TestAskSkipsUnusableCLIsWithoutUsingAttempts(t *testing.T) {
+	provider.UpdateHealth([]provider.Status{
+		{Name: "agy", Enabled: true}, {Name: "claude", Enabled: true},
+		{Name: "codex", Enabled: true, Installed: true},
+	})
+	defer provider.ResetRuntime()
+	agy, claude, codex := &fake{name: "agy", fn: okFn}, &fake{name: "claude", fn: okFn}, &fake{name: "codex", fn: okFn}
+	e := exec(agy, claude, codex)
+	resp, err := e.Ask(context.Background(), req(), []string{"agy", "claude", "codex"})
+	if err != nil || resp.ProviderUsed != "codex" {
+		t.Fatalf("got %+v, %v", resp, err)
+	}
+	_, err = e.Ask(context.Background(), req(), []string{"agy", "claude"})
+	var f *Failure
+	if !errors.As(err, &f) || f.Code != provider.CodeProviderUnavailable {
+		t.Fatalf("want provider unavailable, got %v", err)
+	}
+	if agy.calls.Load()+claude.calls.Load() != 0 {
+		t.Error("skipped CLIs must not run")
+	}
+}
+
 func TestAskBusy(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})

@@ -76,7 +76,7 @@ class AppGraph(context: Context) {
     /** Recording playback through the media session service (notification, lock screen, mini player). */
     val playback by lazy { io.github.stopthinkingman.kirok.playback.PlaybackController(appContext) }
     /** v0.4.1 local voice fingerprint. */
-    val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(db) }
+    val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(db, enabled = { settings.current().voiceIdEnabled }) }
     val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(appContext, http) { settings.current().wifiOnly } }
     val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }
     val voiceIdentifier by lazy { io.github.stopthinkingman.kirok.voice.VoiceIdentifier(this) }
@@ -177,8 +177,8 @@ class AppGraph(context: Context) {
         BridgeClient(http = askHttp, baseUrl = s.bridgeUrl, token = s.bridgeToken, sendAllowed = ::bridgeSendAllowed)
 
     /** Short-timeout client for health checks so the UI indicator never hangs. */
-    fun bridgeProbe(url: String, token: String): BridgeClient = BridgeClient(
+    fun bridgeProbe(url: String, token: String, sendAllowed: suspend () -> Boolean = { true }): BridgeClient = BridgeClient(
         http = http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build(),
-        baseUrl = url, token = token,
+        baseUrl = url, token = token, sendAllowed = sendAllowed,
     )
 }

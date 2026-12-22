@@ -556,10 +556,15 @@ func (e *Executor) execute(ctx context.Context, start time.Time, req Request, or
 
 	schema := SchemaFor(req)
 	type attempt struct{ name, code, msg string }
-	var attempts []attempt
+	var attempts, skipped []attempt
 	for _, name := range order {
 		if len(attempts) >= MaxAttempts || ctx.Err() != nil {
 			break
+		}
+		// A CLI known to be missing or signed out must not use up an attempt.
+		if code, msg, skip := provider.SkipReason(name); skip {
+			skipped = append(skipped, attempt{name, code, msg})
+			continue
 		}
 		p := e.factory(name)
 		if p == nil {
@@ -597,6 +602,9 @@ func (e *Executor) execute(ctx context.Context, start time.Time, req Request, or
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if len(attempts) == 0 {
+		attempts = skipped
 	}
 	if len(attempts) == 0 {
 		return nil, &Failure{Status: http.StatusBadGateway, Code: provider.CodeProviderUnavailable, Message: "no provider attempted"}

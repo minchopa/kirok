@@ -13,7 +13,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 11` / `versionName 0.6.0`
+- 현재 버전: `versionCode 20` / `versionName 0.10.1`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -142,7 +142,7 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
    - 앱 이름 `Kirok` / 한국어 `키록`. 이름·아이콘·스크린숏에 Google·Samsung·Gemini 상표를 쓰지 않는다.
    - 설명에 비제휴 고지: "Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다."
    - 개인정보처리방침 URL: 저장소의 [`PRIVACY_POLICY.md`](../PRIVACY_POLICY.md) 공개 URL.
-5. 데이터 보안 양식: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 이 폰 안에서만(온디바이스))으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Hindsight·Notion)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
+5. 데이터 보안 양식: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 이 폰 안에서만(온디바이스))으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Notion 등)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
 6. 권한·정책 신고
    - `FOREGROUND_SERVICE_DATA_SYNC` · `FOREGROUND_SERVICE_MEDIA_PROCESSING`: 업로드·전사가 실제로 진행되는 동안만 사용(온디바이스 전사는 Android 15+에서 미디어 처리 유형 우선).
    - `FOREGROUND_SERVICE_MICROPHONE` / `RECORD_AUDIO`: 사용자가 시작한 앱 안 녹음 중에만 사용.

@@ -146,6 +146,7 @@ class RedTeamP1Test {
         val muxResult: () -> Long = { 100 },
         val publishResult: () -> Int = { 1 },
         val existing: FinalizeFlow.Existing? = null,
+        val deadUri: String? = null,
     ) : FinalizeFlow.Steps {
         val log = mutableListOf<String>()
         var partDeleted = false
@@ -154,7 +155,10 @@ class RedTeamP1Test {
         override fun mux(): Long = muxResult().also { log += "mux" }
         override fun deletePending(uri: String) { log += "deletePending" }
         override suspend fun createPending() = "content://media/external_primary/audio/media/9".also { pendingUri = it; log += "create" }
-        override fun writeAndHash(uri: String) = "sha".also { log += "write" }
+        override fun writeAndHash(uri: String): String {
+            if (uri == deadUri) throw java.io.FileNotFoundException(uri)
+            return "sha".also { log += "write" }
+        }
         override suspend fun insertRow(uri: String, sha: String, durationMs: Long) = 5L.also { log += "insert" }
         override fun publish(uri: String) = publishResult().also { log += "publish=$it" }
         override suspend fun queueOrSkip(id: Long, durationMs: Long) { log += "queue" }
@@ -167,6 +171,14 @@ class RedTeamP1Test {
         assertFalse("the .part must survive", steps.partDeleted)
         assertTrue("keep" in steps.log)
         assertFalse("finish" in steps.log)
+    }
+
+    @Test fun `a vanished pending item is replaced by a new one`() {
+        val steps = FakeSteps(pendingUri = "content://x/1", deadUri = "content://x/1")
+        assertEquals(5L, runBlocking { FinalizeFlow.run(steps) }.recordingId)
+        assertEquals(listOf("mux", "deletePending", "create", "write", "insert", "publish=1", "queue", "finish"), steps.log)
+        // A new item that cannot be written (storage full) still keeps the .part.
+        incomplete(FakeSteps(deadUri = "content://media/external_primary/audio/media/9"))
     }
 
     @Test fun `muxer stop failure keeps the part file and the session`() {

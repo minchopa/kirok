@@ -157,8 +157,13 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
         photoAt = null
     }
 
+    // Only a recording this screen saw running opens its detail; one stopped from the notification earlier does not.
+    var sawRecording by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(ui.status) { if (ui.status != RecorderService.Status.IDLE) sawRecording = true }
     LaunchedEffect(ui.lastRecordingId) {
         ui.lastRecordingId?.let { id ->
+            if (!sawRecording) { RecorderService.consumeLastRecording(); return@let }
+            sawRecording = false
             val ms: Long = context.graph.db.recordings().get(id)?.durationMs ?: 0L
             val row = context.graph.db.recordings().get(id)
             val wifi = if (io.github.stopthinkingman.kirok.data.budget.WifiWait.showsWaiting(context.graph.settings.current().wifiOnly, io.github.stopthinkingman.kirok.util.NetworkGate.route(context))) " · ${io.github.stopthinkingman.kirok.data.budget.WifiWait.QUEUED_SNACK}" else ""

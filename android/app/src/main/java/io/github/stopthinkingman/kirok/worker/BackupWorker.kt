@@ -15,7 +15,7 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
-import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.backup.AudioFollowUp
 import io.github.stopthinkingman.kirok.util.NetworkGate
 import kotlinx.coroutines.CancellationException
 
@@ -72,9 +72,9 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 if (o.audioPending > 0) {
                     val s = g.settings.current()
                     val wifiOnly = s.wifiOnly || s.backupAudioWifiOnly
-                    WorkScheduler.scheduleBackupOnWifi(ctx, wifiOnly) // held by the network gate
-                    // … or stopped by the time limit. Off Wi-Fi a follow-up would only be held again every few minutes.
-                    if (UploadPolicy.routeAllowed(NetworkGate.route(ctx), wifiOnly)) WorkScheduler.scheduleBackupFollowUp(ctx, 60_000)
+                    val next = AudioFollowUp(o.timedOut, o.held)
+                    if (next.onNetwork) WorkScheduler.scheduleBackupOnWifi(ctx, wifiOnly)
+                    if (next.soon(NetworkGate.route(ctx), wifiOnly)) WorkScheduler.scheduleBackupFollowUp(ctx, 60_000)
                 }
                 // Edits made while this run was serializing are still marked: one more (debounced) pass.
                 else if (g.backup.dirtyCount() > 0) WorkScheduler.scheduleBackupFollowUp(ctx)

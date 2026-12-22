@@ -119,6 +119,14 @@ func TestSummaryHourlyDefaultAndOverride(t *testing.T) {
 	if err != nil || cfg.Summary.MaxJobsPerHour != 5 {
 		t.Fatal(cfg, err)
 	}
+	// 0 turns the limit off and must survive a save, e.g. by `kirok-bridge pair`.
+	cfg.Summary.MaxJobsPerHour = 0
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(path); err != nil || cfg.Summary.MaxJobsPerHour != 0 {
+		t.Fatal("hourly limit 0 was lost on save")
+	}
 	if err := os.WriteFile(path, []byte("token: t\nsummary:\n  max_jobs_per_hour: -1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,4 +218,33 @@ func TestTranscribeConfigDefaultsAndValidation(t *testing.T) {
 	if _, err := Load(path); err == nil {
 		t.Fatal("invalid transcript_mode should be rejected")
 	}
+}
+
+// A destination that is no longer documented keeps working for those who set it up.
+func TestUndocumentedSinkSurvivesLoadSaveAndOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "token: t\nsinks:\n  hindsight:\n    enabled: true\n    url: http://127.0.0.1:1234\n    bank: mine\n    include_call: true\n    include_transcript: true\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) *Config {
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(when, err)
+		}
+		h := cfg.Sinks.Hindsight
+		if !h.Enabled || h.URL != "http://127.0.0.1:1234" || h.Bank != "mine" || !h.CallsEnabled() || h.IncludeTranscript == nil || !*h.IncludeTranscript {
+			t.Fatalf("%s: %+v", when, h)
+		}
+		return cfg
+	}
+	cfg := check("loaded")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg = check("saved")
+	if err := cfg.SaveOrder(path, []string{"codex", "claude", "agy"}); err != nil {
+		t.Fatal(err)
+	}
+	check("order saved")
 }

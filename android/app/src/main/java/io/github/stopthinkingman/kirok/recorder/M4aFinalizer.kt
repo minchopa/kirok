@@ -16,6 +16,7 @@ import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.util.Hashing
 import io.github.stopthinkingman.kirok.util.MediaUris
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -243,8 +244,19 @@ object FinalizeFlow {
             return Outcome(null, 0)
         }
         val id = try {
-            val uri = steps.pendingUri ?: steps.createPending()
-            val sha = steps.writeAndHash(uri)
+            val inherited = steps.pendingUri
+            var uri = inherited ?: steps.createPending()
+            val sha = try {
+                steps.writeAndHash(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The item left by an earlier attempt may be gone (MediaStore drops old pending items): use a new one.
+                if (inherited == null) throw e
+                steps.deletePending(uri)
+                uri = steps.createPending()
+                steps.writeAndHash(uri)
+            }
             val id = steps.insertRow(uri, sha, durationMs)
             publishOrKeep(steps, uri)
             id

@@ -37,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.7.1"
+var Version = "0.7.2"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -56,6 +56,9 @@ type Server struct {
 	backupTiming backupTiming
 
 	hc *healthCache
+
+	// configPath is where a new provider order is saved; empty = the order cannot be changed.
+	configPath string
 }
 
 // New builds a Server. health may be nil to use provider.Check. a may be
@@ -126,6 +129,9 @@ func (s *Server) Handler() http.Handler {
 	if s.ask != nil {
 		mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	}
+	if s.configPath != "" {
+		mux.HandleFunc("PUT /v1/providers/order", s.handleProviderOrder)
+	}
 	s.registerBackup(mux)
 	// Unauthenticated liveness probe; reveals nothing.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -169,14 +175,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"providers":      providers,
-		"fallback_order": s.cfg.FallbackOrder,
+		"fallback_order": s.cfg.Order(),
 		"version":        Version,
 		"capabilities": map[string]any{
 			"auto_interview": true, "speaker_labels": true,
 			"updates":          s.updates.Config.Enabled,
 			"transcribe":       s.cfg.Transcribe.Enabled && s.cfg.Transcribe.Validate() == nil,
 			"transcribe_model": s.cfg.Transcribe.Model,
-			"sinks":            s.dispatcher.Names(),
+			"sinks":            s.dispatcher.PublicNames(),
+			"provider_order":   s.configPath != "",
 			"ask":              s.ask != nil,
 			"mindmap":          true,
 			"templates":        summary.Templates(),

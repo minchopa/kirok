@@ -26,6 +26,7 @@ import io.github.stopthinkingman.kirok.network.gemini.TranscribeListener
 import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.gemini.VocabularyMerger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -110,6 +111,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED }?.let { return needsAction(rec, s, it) }
         val rate = s.effectiveMicrosPerMinute(engine)
         val estimate = BudgetGuard(rate).estimateMicros(rec.durationMs)
+        // Size limits and length headers use the real length: rec.sizeBytes can be 0 or stale. It is not written back
+        // (duplicate detection compares the size the provider reports).
+        val audioBytes = if (engine == SttEngineId.ON_DEVICE) rec.sizeBytes else audioLength(rec)
         if (!resuming) {
             // B5: a restored row without its audio on this device can never be uploaded (and is never charged).
             if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
@@ -124,7 +128,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
                 // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs
                 // (resuming) are never held.
-                val upload = UploadPolicy.decide(rec.sizeBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
+                val upload = UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
                 if (upload is UploadDecision.WaitForUnmetered) {
                     g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
                     return Outcome.DEFERRED
@@ -162,7 +166,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                         throw EngineException("데이터 전송 동의가 필요합니다.")
                     if (engine == SttEngineId.LOCAL_COHERE && !latest.sameBridge(s))
                         throw EngineException("PC 브리지 연결이 변경됐습니다. 다시 시도해 주세요.")
-                    if (UploadPolicy.decide(rec.sizeBytes, NetworkGate.route(applicationContext),
+                    if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext),
                             latest.cellularLimitBytes, latest.wifiOnly) is UploadDecision.WaitForUnmetered)
                         throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true)
                 }
@@ -186,11 +190,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val audio = AudioSource(
             displayName = uploadName(rec.displayName),
             mimeType = rec.mimeType,
-            sizeBytes = rec.sizeBytes,
-            open = {
-                applicationContext.contentResolver.openInputStream(Uri.parse(rec.mediaUri))
-                    ?: throw java.io.FileNotFoundException(rec.mediaUri)
-            },
+            sizeBytes = audioBytes,
+            open = { openAudio(rec) },
             uri = rec.mediaUri,
         )
         val options = TranscriptionOptions(
@@ -209,7 +210,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     client.resume(rec.interactionId!!, rec.remoteFileName, listener, audio)
                 } catch (_: BridgeLocalSttClient.MissingJob) {
                     if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
-                    if (UploadPolicy.decide(rec.sizeBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
+                    if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
                         is UploadDecision.WaitForUnmetered) {
                         throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true)
                     }
@@ -254,6 +255,17 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } catch (e: SecurityException) {
             needsAction(rec, s, "오디오 파일 접근 권한이 없습니다. 권한을 다시 허용해 주세요.")
         }
+    }
+
+    private fun openAudio(rec: RecordingEntity): java.io.InputStream =
+        applicationContext.contentResolver.openInputStream(Uri.parse(rec.mediaUri)) ?: throw java.io.FileNotFoundException(rec.mediaUri)
+
+    private suspend fun audioLength(rec: RecordingEntity): Long = withContext(Dispatchers.IO) {
+        AudioSource.lengthOf(
+            declared = rec.sizeBytes,
+            stat = { applicationContext.contentResolver.openAssetFileDescriptor(Uri.parse(rec.mediaUri), "r")?.use { it.length } ?: 0L },
+            open = { openAudio(rec) },
+        )
     }
 
     private suspend fun onTranscribed(id: Long, name: String, t: Transcript, bridgeConfigured: Boolean, client: TranscribeEngine) {
@@ -355,7 +367,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             return Outcome.RETRY
         }
         // A failed interaction must not be resumed again; keep the transcript-less record for a manual retry.
-        if (e is GeminiException.InteractionFailed) g.recordings.update(rec.id) { it.copy(interactionId = null) }
+        // The same goes for one Gemini no longer has.
+        if (e.interactionGone) g.recordings.update(rec.id) { it.copy(interactionId = null) }
         return needsAction(rec, s, e.messageKo)
     }
 
@@ -409,16 +422,16 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     }
 
     /**
-     * Keep the name on failure, including when credentials need to be restored.
+     * Keep the name on failure, including when credentials need to be restored. A file this key cannot reach
+     * (404, 403) is settled: keeping its name would block every later upload of the recording.
      */
     private suspend fun deleteRemote(id: Long, remoteFileName: String, s: AppSettings): Boolean = withContext(NonCancellable) {
         val engine = EngineRef.engineOf(remoteFileName)
         if (engine == SttEngineId.GEMINI && !s.geminiConfigured ||
             engine == SttEngineId.LOCAL_COHERE && !s.bridgeConfigured) return@withContext false
-        val failure = runCatching { g.engine(engine, s).deleteRemote(remoteFileName) }.exceptionOrNull()
-        val keep = failure != null && TranscribeQueue.keepRemoteNameAfterDeleteFailure(failure)
-        if (!keep) g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
-        !keep
+        val settled = TranscribeQueue.remoteNameSettled { g.engine(engine, s).deleteRemote(remoteFileName) }
+        if (settled) g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
+        settled
     }
 
     /** Uploads left behind by earlier terminal failures whose DELETE failed (e.g. no network then). */

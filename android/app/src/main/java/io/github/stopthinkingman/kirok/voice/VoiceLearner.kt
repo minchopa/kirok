@@ -110,7 +110,10 @@ class VoiceLearner(private val graph: AppGraph, private val scope: CoroutineScop
             val name = VoiceStore.cleanName(rawName)
             val voiced = VoiceLearnRules.voiced(samples, count)
             if (voiced.size * 1000L / 16_000 < VoiceLearnRules.MIN_SPEECH_MS) return@withContext "말소리가 충분하지 않아요. 조금 더 길게 말해 주세요"
-            val spec = VoiceModels.byId(graph.settings.current().voiceModelId) ?: VoiceModels.default
+            val settings = graph.settings.current()
+            // Stored while off, it would be erased at the next start.
+            if (!settings.voiceIdEnabled) return@withContext OFF
+            val spec = VoiceModels.byId(settings.voiceModelId) ?: VoiceModels.default
             val file = graph.voiceModels.modelFile(spec)
             if (!graph.voiceModels.isReady(spec) || !file.isFile) return@withContext "음성 모델을 먼저 내려받아 주세요"
             val vector = VoiceEmbedder.open(file.toPath()).use { it.embedSamples(voiced) }
@@ -118,6 +121,21 @@ class VoiceLearner(private val graph: AppGraph, private val scope: CoroutineScop
             graph.voiceStore.addSample(profileId, spec.id, vector, VoiceThresholds.CHANNEL_MIC, voiced.size * 1000L / 16_000)
             null
         }
+    }
+
+    /** Turns the feature off and erases every fingerprint, after a running enrollment. The result is announced. */
+    fun turnOffInBackground(before: suspend () -> Unit = {}): Job = scope.launch {
+        before()
+        val done = lock.withLock { VoiceErase.turnOff(graph.voiceStore::eraseAll) { graph.settings.setVoiceIdEnabled(it) } }
+        announce(if (done) TURNED_OFF else TURN_OFF_FAILED)
+    }
+
+    /** Waits for a running erase, so that it never touches what is stored after the switch is on. */
+    suspend fun turnOn() = lock.withLock { graph.settings.setVoiceIdEnabled(true) }
+
+    /** App start and the end of a restore: see [VoiceErase.eraseLeftovers]. */
+    fun eraseLeftoversInBackground(): Job = scope.launch {
+        lock.withLock { graph.voiceStore.eraseLeftovers { graph.settings.voiceTurnedOff() } }
     }
 
     /** Recent speakers that can be enrolled with one tap (add-someone screen). */
@@ -197,6 +215,9 @@ class VoiceLearner(private val graph: AppGraph, private val scope: CoroutineScop
 
     companion object {
         const val SELF_NAME = "나"
+        const val OFF = "음성 지문이 꺼져 있어요. ‘이름 자동 표시’를 먼저 켜 주세요"
+        const val TURNED_OFF = "음성 지문을 끄고 이 기기에서 지웠습니다"
+        const val TURN_OFF_FAILED = "음성 지문을 지우지 못했습니다. 아직 꺼지지 않았으니 다시 시도해 주세요"
         private const val RECENT_RECORDINGS = 20
     }
 

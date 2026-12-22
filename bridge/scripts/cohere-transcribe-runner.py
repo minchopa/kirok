@@ -440,7 +440,6 @@ class ModelManager:
                                         "end": round(float(w_end) + start_s, 3),
                                     }
                                     chunk_words.append(word_entry)
-                                    all_words.append(word_entry)
                                 unaligned = row.get("unaligned_words") or []
                                 align_err = row.get("alignment_error")
                                 aligned_complete = bool(chunk_words) and not unaligned and align_err is None
@@ -461,6 +460,13 @@ class ModelManager:
 
                     if chunk_text:
                         all_texts.append(chunk_text)
+                        all_words.extend(
+                            _chunk_word_entries(
+                                chunk_words, aligned_complete, chunk_text, start_s, min(duration, end_s)
+                            )
+                            if want_timestamps
+                            else []
+                        )
                         _append_chunk_segments(
                             all_segments,
                             chunk_words=chunk_words if aligned_complete else [],
@@ -487,6 +493,20 @@ class ModelManager:
             self._in_flight = False
             self._last_used = time.monotonic()
             self._lock.release()
+
+
+def _chunk_word_entries(
+    chunk_words: list[dict[str, Any]],
+    aligned_complete: bool,
+    chunk_text: str,
+    start_s: float,
+    end_s: float,
+) -> list[dict[str, Any]]:
+    """Words of one chunk. The app builds its transcript from words only, so a chunk whose
+    alignment failed or is partial becomes one entry with the whole text instead of losing speech."""
+    if aligned_complete:
+        return chunk_words
+    return [{"word": chunk_text, "start": round(start_s, 3), "end": round(max(start_s, end_s), 3)}]
 
 
 def _append_chunk_segments(

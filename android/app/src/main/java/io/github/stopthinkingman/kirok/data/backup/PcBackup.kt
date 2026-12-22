@@ -5,6 +5,7 @@ import io.github.stopthinkingman.kirok.network.bridge.BridgeException
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 
 /**
  * One PC backup run (BACKUP_PLAN §6.1 ②–⑥), free of Android types so the whole flow runs on the JVM against a real
@@ -54,6 +55,10 @@ class PcBackup(
             /** Audio left for a later run (network gate, time limit). */
             val audioPending: Int,
             val skippedOversize: Int,
+            /** The run stopped at its time limit: continue soon. */
+            val timedOut: Boolean = false,
+            /** Part of [audioPending] waits for the network. Neither = the PC refused (audio off, storage full). */
+            val held: Boolean = false,
         ) : Outcome()
         /** Nothing committed: the device has no recordings while the PC holds a backup (§6.1 빈 스냅샷). */
         object EmptyGuard : Outcome()
@@ -141,17 +146,18 @@ class PcBackup(
         // ⑤ audio, one file at a time
         var uploaded = 0
         var pending = 0
+        var held = false
         val port = audio
         if (port != null) {
             val todo = candidates.filter { it.sha256 !in onBridge }.distinctBy { it.sha256 }
             for ((i, a) in todo.withIndex()) {
                 if (clock() > o.deadlineMs) { pending += todo.size - i; break }
                 if (a.sizeBytes > o.audioLimitBytes) continue
-                if (!port.allowed(a.sizeBytes)) { pending++; continue }
+                if (!port.allowed(a.sizeBytes)) { pending++; held = true; continue }
                 val ok = try {
                     putAudio(port, a, o.audioLimitBytes, sizes)
                 } catch (e: BridgeException.WifiOnlyHold) {
-                    pending++; continue
+                    pending++; held = true; continue
                 } catch (e: BridgeException.Api) {
                     if (e.code == "audio_disabled" || e.code == "backup_quota_exceeded") { pending += todo.size - i; break }
                     if (e.code == "body_too_large" || e.code == "hash_mismatch") false else throw e
@@ -164,10 +170,10 @@ class PcBackup(
             }
             // ⑥ same snapshot id again with the audio entries
             if (uploaded > 0) {
-                try { commit(o.device.id, snapshotId, ::manifest, onBridge, true) } catch (e: BridgeException.WifiOnlyHold) { pending++ }
+                try { commit(o.device.id, snapshotId, ::manifest, onBridge, true) } catch (e: BridgeException.WifiOnlyHold) { pending++; held = true }
             }
         }
-        return Outcome.Done(snapshotId, live, uploaded, pending, oversize)
+        return Outcome.Done(snapshotId, live, uploaded, pending, oversize, timedOut = pending > 0 && clock() > o.deadlineMs, held = held)
     }
 
     /**
@@ -177,17 +183,61 @@ class PcBackup(
      */
     private suspend fun putAudio(port: AudioPort, a: AudioCandidate, limit: Long, sizes: MutableMap<String, Long>): Boolean? {
         var length = 0L
-        val actual = port.open(a.mediaUri)?.use { input ->
-            val md = java.security.MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(64 * 1024)
-            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n); length += n }
-            with(BackupFormat) { md.digest().hex() }
+        val actual = try {
+            port.open(a.mediaUri)?.use { input ->
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(64 * 1024)
+                while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n); length += n }
+                with(BackupFormat) { md.digest().hex() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null // a local read only: never the network
         } ?: return null
         if (actual != a.sha256) return false
         if (length > limit) return null
-        client.putAudio(a.sha256, length, port::routeAllowed) { port.open(a.mediaUri) ?: throw java.io.IOException("unreadable") }
+        // The first answer was for the DB's size, which can be 0 or stale.
+        if (length != a.sizeBytes && !port.allowed(length)) throw BridgeException.WifiOnlyHold()
+        var source: SourceStream? = null
+        try {
+            client.putAudio(a.sha256, length, port::routeAllowed) { SourceStream(length) { port.open(a.mediaUri) }.also { source = it } }
+        } catch (e: BridgeException.Offline) {
+            // OkHttp reports a failed body like a failed connection; only the stream knows which one it was.
+            if (source?.broken != true) throw e
+            return null
+        }
         sizes[a.sha256] = length
         return true
+    }
+
+    /** The original while it is sent. [broken]: it could not be read, or is no longer [length] bytes long. */
+    private class SourceStream(private val length: Long, private val open: () -> InputStream?) : InputStream() {
+        @Volatile var broken = false
+            private set
+        private var total = 0L
+        private var input: InputStream? = null // opened on the first read, so that a failed open is seen here too
+
+        private fun <T> local(block: () -> T?): T = try {
+            block() ?: throw java.io.IOException("unreadable")
+        } catch (e: Exception) {
+            broken = true
+            throw e as? java.io.IOException ?: java.io.IOException(e)
+        }
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = local { (input ?: open().also { input = it })?.read(b, off, len) }
+            if (n > 0) total += n
+            if (total > length || n < 0 && total < length) broken = true
+            return n
+        }
+
+        override fun close() { input?.close() }
     }
 
     private suspend fun upload(sha: String) {

@@ -308,15 +308,19 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
                     try {
                         val s = repo.current()
                         val client = DriveClient(g.http, g.driveAuth)
-                        withContext(Dispatchers.IO) {
+                        val failed = withContext(Dispatchers.IO) {
                             if (kind == "own") {
                                 val mine = client.list(DriveBackup.ARCHIVE_Q).filter { it.appProperties[DriveBackup.APP_DEVICE] == s.backupDeviceId }
-                                mine.forEach { runCatching { client.delete(it.id) } }
+                                DriveBackup.deleteEach(mine.map { it.id }) { client.delete(it) }
                             } else {
                                 val all = client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveBackup.AUDIO_Q) +
                                     client.list(DriveBackup.AUDIO_ROOT_Q) + client.list(DriveBackup.ROOT_Q)
-                                all.forEach { runCatching { client.delete(it.id) } }
+                                DriveBackup.deleteEach(all.map { it.id }) { client.delete(it) }
                             }
+                        }
+                        if (failed > 0) {
+                            say("Google Drive 백업 ${failed}개를 지우지 못했습니다. 잠시 후 다시 시도해 주세요")
+                            return@launch
                         }
                         if (kind != "own") repo.setGdriveFolderId(null)
                         say(if (kind == "own") "이 기기의 Google Drive 백업을 삭제했습니다" else "Google Drive 백업을 삭제했습니다")

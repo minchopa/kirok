@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.network.gdrive.DriveException
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -20,6 +21,7 @@ import io.github.stopthinkingman.kirok.data.backup.BackupFormat
 import io.github.stopthinkingman.kirok.data.backup.BackupRunner
 import io.github.stopthinkingman.kirok.data.backup.BackupSnapshots
 import io.github.stopthinkingman.kirok.data.backup.DeviceInfo
+import io.github.stopthinkingman.kirok.data.backup.AudioFollowUp
 import io.github.stopthinkingman.kirok.data.backup.DriveBackup
 import io.github.stopthinkingman.kirok.data.backup.DriveBackupState
 import io.github.stopthinkingman.kirok.data.backup.DriveConfig
@@ -580,6 +582,98 @@ class DriveBackupTest {
     }
 
     @Test
+    fun unreadableAudioDoesNotBlockTheFilesBehindIt() = runBlocking {
+        val gone = ByteArray(300) { 1 }
+        val kept = ByteArray(400) { 2 }
+        val d = db(gone, kept)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val out = h.engine(audioPort(mapOf("content://media/external/audio/media/2" to kept))).run()
+        out as DriveBackup.Outcome.Done
+        assertEquals(1, out.audioUploaded)
+        assertEquals(0, out.audioPending)
+        assertEquals(BackupFormat.sha256(kept), h.store.files.values.single { it.props["kirokKind"] == "audio" }.name)
+        // Readable again: the next run sends it.
+        val both = mapOf("content://media/external/audio/media/1" to gone, "content://media/external/audio/media/2" to kept)
+        val next = h.engine(audioPort(both)).run() as DriveBackup.Outcome.Done
+        assertEquals(1, next.audioUploaded)
+        assertEquals(2, h.store.files.values.count { it.props["kirokKind"] == "audio" })
+        h.close()
+    }
+
+    @Test
+    fun anUnreadableFileKeepsTheHalfSentOneBehindIt() = runBlocking {
+        val gone = ByteArray(300) { 1 }
+        val kept = ByteArray(400) { 2 }
+        val d = db(gone, kept)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val port = audioPort(mapOf("content://media/external/audio/media/2" to kept))
+        h.store.uploadHandler = { _, meta, _, _ -> if (meta.appProperties["kirokKind"] == "audio") UploadOutcome.Incomplete(100) else null }
+        val first = h.engine(port).run() as DriveBackup.Outcome.Done
+        assertEquals(1, first.audioPending)
+        val session = DriveBackupState.load(h.stateFile).audioPending!!.sessionUri
+        val sessions = h.store.startUploads
+        h.store.uploadHandler = null
+        assertEquals(1, (h.engine(port).run() as DriveBackup.Outcome.Done).audioUploaded)
+        assertEquals("session $session was continued", sessions, h.store.startUploads)
+        h.close()
+    }
+
+    @Test
+    fun driveNetworkErrorOrHoldIsNotTakenForAnUnreadableFile() = runBlocking {
+        val a = ByteArray(300) { 1 }
+        val b = ByteArray(400) { 2 }
+        val d = db(a, b)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true)
+        h.rows = audioRows(d)
+        val port = audioPort(mapOf("content://media/external/audio/media/1" to a, "content://media/external/audio/media/2" to b))
+        var audioCalls = 0
+        fun failWith(e: Exception) {
+            audioCalls = 0
+            h.store.uploadHandler = { _, meta, _, _ -> if (meta.appProperties["kirokKind"] == "audio") { audioCalls++; throw e } else null }
+        }
+        failWith(DriveException.Offline(null))
+        assertTrue(runCatching { h.engine(port).run() }.exceptionOrNull() is DriveException.Offline)
+        assertEquals("the next file is not tried", 1, audioCalls)
+        failWith(WifiOnlyHoldException())
+        val held = h.engine(port).run() as DriveBackup.Outcome.Done
+        assertEquals(2, held.audioPending)
+        assertFalse(held.timedOut)
+        assertEquals(1, audioCalls)
+        h.store.uploadHandler = null
+        assertEquals(2, (h.engine(port).run() as DriveBackup.Outcome.Done).audioUploaded)
+        h.close()
+    }
+
+    @Test
+    fun followUpOnlyRepeatsWhatAnotherRunCanSend() {
+        val wifi = NetworkRoute.WIFI
+        val metered = NetworkRoute.METERED
+        fun next(timedOut: Boolean, held: Boolean) = AudioFollowUp(timedOut, held)
+        // Refused by the PC (audio off, full): no loop.
+        assertFalse(next(false, false).onNetwork)
+        assertFalse(next(false, false).soon(wifi, wifiOnly = false))
+        // Waiting for Wi-Fi: only when it is already back.
+        assertTrue(next(false, true).onNetwork)
+        assertFalse(next(false, true).soon(metered, wifiOnly = false))
+        assertTrue(next(false, true).soon(wifi, wifiOnly = true))
+        // Cut off by the time limit.
+        assertTrue(next(true, false).soon(wifi, wifiOnly = true))
+    }
+
+    @Test
+    fun deleteEachReportsFailuresAndGoesOn() = runBlocking {
+        val deleted = mutableListOf<String>()
+        val failed = DriveBackup.deleteEach(listOf("a", "b", "c")) { if (it == "b") error("503") else deleted += it }
+        assertEquals(1, failed)
+        assertEquals(listOf("a", "c"), deleted)
+    }
+
+    @Test
     fun audioHashMismatchIsNeverUploadedOrRetried() = runBlocking {
         val a = ByteArray(500) { 2 }
         val b = ByteArray(500) { 3 }
@@ -618,6 +712,7 @@ class DriveBackupTest {
         assertTrue(out.archiveUploaded)
         assertEquals(0, out.audioUploaded)
         assertEquals(1, out.audioPending)
+        assertTrue("the time limit continues soon", out.timedOut)
         assertEquals("audio session not started", 1, h.store.startUploads)
         h.close()
     }
@@ -634,6 +729,7 @@ class DriveBackupTest {
         assertTrue(out.archiveUploaded)
         assertEquals(0, out.audioUploaded)
         assertEquals(1, out.audioPending)
+        assertFalse("waiting for Wi-Fi arms no timer", out.timedOut)
         assertEquals(1, h.store.startUploads)
         assertEquals(0, h.store.audioUploads)
         h.close()

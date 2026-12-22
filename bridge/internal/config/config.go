@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -53,7 +55,7 @@ type ProviderConfig struct {
 
 // Config is the on-disk bridge configuration.
 type Config struct {
-	Summary       SummaryConfig    `yaml:"summary,omitempty"`
+	Summary       SummaryConfig    `yaml:"summary"`
 	Updates       UpdatesConfig    `yaml:"updates"`
 	Transcribe    TranscribeConfig `yaml:"transcribe"`
 	Backup        BackupConfig     `yaml:"backup"`
@@ -69,6 +71,10 @@ type Config struct {
 	AskTimeoutSec int                       `yaml:"ask_timeout_sec"`
 	QueueSize     int                       `yaml:"queue_size"`
 	Providers     map[string]ProviderConfig `yaml:"providers"`
+
+	// live is the order saved by the app since the start (see Order); saveMu serializes SaveOrder.
+	live   atomic.Pointer[[]string]
+	saveMu sync.Mutex
 }
 
 // SummaryConfig bounds automatic subscription CLI usage.

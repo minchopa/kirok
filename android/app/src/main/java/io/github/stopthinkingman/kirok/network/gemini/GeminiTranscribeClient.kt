@@ -27,6 +27,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.io.PushbackInputStream
 
 /**
  * Client for Gemini Files API (resumable upload) + Interactions API (`gemini-transcribe-1`).
@@ -133,20 +134,34 @@ class GeminiTranscribeClient(
     private suspend fun existing(name: String, listener: TranscribeListener): RemoteFile? = try {
         getFile(name)
     } catch (e: GeminiException) {
-        val gone = e is GeminiException.Http && e.code == 404 || e is GeminiException.Auth && e.code == 403
-        if (!gone) throw e
+        if (!e.fileGone) throw e
         deleteRemoteQuietly(name, listener)
         null
     }
 
+    /**
+     * The size given with [audio] may be unknown (0) or wrong, so it never decides where the file ends: only the end of
+     * the stream does. The length header is always the real length; when the two disagree nothing is finalized and the
+     * upload starts over once with the counted length.
+     */
     suspend fun uploadFile(audio: AudioSource): RemoteFile {
+        val declared = audio.sizeBytes.takeIf { it > 0 }
+        declared?.let { size -> uploadAs(audio, size)?.let { return it } }
+        val counted = AudioSource.count(audio.open)
+        if (counted == 0L) throw GeminiException.FileProcessingFailed("빈 오디오 파일")
+        return uploadAs(audio, counted)
+            ?: throw GeminiException.Network(IOException("보내는 동안 오디오 파일이 바뀌었습니다"))
+    }
+
+    /** Null, without a finalized file, when the stream turns out not to be [size] bytes long. */
+    private suspend fun uploadAs(audio: AudioSource, size: Long): RemoteFile? {
         val startUrl = base.newBuilder().addPathSegments("upload/v1beta/files").build()
         val meta = buildJsonObject { putJsonObject("file") { put("display_name", audio.displayName) } }
         val start = Request.Builder().url(startUrl)
             .header(API_KEY_HEADER, key())
             .header("X-Goog-Upload-Protocol", "resumable")
             .header("X-Goog-Upload-Command", "start")
-            .header("X-Goog-Upload-Header-Content-Length", audio.sizeBytes.toString())
+            .header("X-Goog-Upload-Header-Content-Length", size.toString())
             .header("X-Goog-Upload-Header-Content-Type", audio.mimeType)
             .post(meta.toString().toRequestBody(JSON))
             .build()
@@ -157,11 +172,14 @@ class GeminiTranscribeClient(
 
         var offset = 0L
         var finalBody: JsonObject? = null
-        audio.open().use { input ->
+        PushbackInputStream(audio.open()).use { input ->
             val buf = ByteArray(chunkSizeBytes)
             while (true) {
                 val n = input.readNBytes(buf, 0, chunkSizeBytes)
-                val last = n < chunkSizeBytes || offset + n >= audio.sizeBytes
+                val next = if (n < chunkSizeBytes) -1 else input.read()
+                val last = next < 0
+                if (!last) input.unread(next)
+                if (if (last) offset + n != size else offset + n >= size) return null
                 val chunk = buf.copyOf(n).toRequestBody(OCTET)
                 val req = Request.Builder().url(uploadUrl)
                     .header(API_KEY_HEADER, key())
@@ -209,8 +227,8 @@ class GeminiTranscribeClient(
         val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).delete().build()
         try {
             execute(req) { }
-        } catch (e: GeminiException.Http) {
-            if (e.code != 404) throw e // already gone is fine
+        } catch (e: GeminiException) {
+            if (!e.fileGone) throw e // nothing left that this key could delete
         }
     }
 
@@ -268,7 +286,11 @@ class GeminiTranscribeClient(
         val url = base.newBuilder().addPathSegments("v1beta/interactions")
             .addPathSegment(id.removePrefix("interactions/")).build()
         val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).get().build()
-        return execute(req) { parseObject(it.body?.string().orEmpty()) }
+        return try {
+            execute(req) { parseObject(it.body?.string().orEmpty()) }
+        } catch (e: GeminiException.Http) {
+            throw if (e.code == 404 || e.code == 410) GeminiException.InteractionGone(e.code) else e
+        }
     }
 
     suspend fun pollInteraction(id: String): Transcript {
