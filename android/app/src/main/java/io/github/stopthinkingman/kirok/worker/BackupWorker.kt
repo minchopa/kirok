@@ -15,6 +15,8 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.util.NetworkGate
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -60,7 +62,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val g = ctx.graph
         return when (o) {
             PcBackup.Outcome.Held -> {
-                WorkScheduler.scheduleBackupOnUnmetered(ctx)
+                WorkScheduler.scheduleBackupOnWifi(ctx, g.settings.current().wifiOnly)
                 Result.success(workDataOf(KEY_RESULT to RESULT_HELD))
             }
             PcBackup.Outcome.EmptyGuard -> Result.success(workDataOf(KEY_RESULT to RESULT_EMPTY))
@@ -68,8 +70,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 Result.success(workDataOf(KEY_RESULT to RESULT_SHRINK, KEY_PREVIOUS to o.previous, KEY_CURRENT to o.current))
             is PcBackup.Outcome.Done -> {
                 if (o.audioPending > 0) {
-                    WorkScheduler.scheduleBackupOnUnmetered(ctx) // held by the network gate
-                    WorkScheduler.scheduleBackupFollowUp(ctx, 60_000) // or stopped by the time limit
+                    val s = g.settings.current()
+                    val wifiOnly = s.wifiOnly || s.backupAudioWifiOnly
+                    WorkScheduler.scheduleBackupOnWifi(ctx, wifiOnly) // held by the network gate
+                    // … or stopped by the time limit. Off Wi-Fi a follow-up would only be held again every few minutes.
+                    if (UploadPolicy.routeAllowed(NetworkGate.route(ctx), wifiOnly)) WorkScheduler.scheduleBackupFollowUp(ctx, 60_000)
                 }
                 // Edits made while this run was serializing are still marked: one more (debounced) pass.
                 else if (g.backup.dirtyCount() > 0) WorkScheduler.scheduleBackupFollowUp(ctx)

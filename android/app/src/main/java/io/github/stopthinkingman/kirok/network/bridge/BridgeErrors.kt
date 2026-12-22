@@ -22,7 +22,7 @@ sealed class BridgeException(message: String, cause: Throwable? = null) : Except
     /** The bridge is too old for this endpoint (404/405 from a v0.1 ServeMux). */
     class Unsupported(val httpCode: Int) : BridgeException("브리지가 이 기능을 지원하지 않습니다($httpCode)")
     /**
-     * v3.1 W2 (red-team P1): Wi-Fi only is on and the phone is on mobile data at the moment a body (transcript,
+     * v3.1 W2 (review P1): Wi-Fi only is on and the phone is on mobile data at the moment a body (transcript,
      * question, polish batch) would be POSTed. Nothing was sent.
      */
     class WifiOnlyHold : BridgeException("Wi‑Fi 전용 · 모바일 데이터에서는 보내지 않습니다")

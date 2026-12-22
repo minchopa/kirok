@@ -3,6 +3,7 @@ package io.github.stopthinkingman.kirok
 import kotlinx.coroutines.launch
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +106,14 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
     fun select(id: Long) {
         nav.navigate("detail/$id") { popUpTo("home") }
     }
+    fun openSearchResult(id: Long, tMs: Long?, query: String) {
+        val params = buildList {
+            if (tMs != null) add("t=$tMs")
+            if (query.isNotBlank()) add("q=${Uri.encode(query)}")
+            add("play=0")
+        }.joinToString("&")
+        nav.navigate("detail/$id?$params") { popUpTo("home") }
+    }
     val openSettings: () -> Unit = { nav.navigate("settings") }
     val back: () -> Unit = { nav.popBackStack() }
     val deletes = LocalContext.current.graph.deletes
@@ -144,24 +153,40 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                             openFolders = { nav.navigate("folders") },
                             openAsk = { ids -> nav.navigate("ask?ids=" + ids.joinToString(",")) },
                             openIndex = { nav.navigate("index") { launchSingleTop = true } },
+                            openSearchResult = ::openSearchResult,
                         )
                         if (wide) GtEmptyState(GtIcons.mic, "녹음을 선택하세요", modifier = Modifier.fillMaxSize())
                     }
                 }
             }
             composable(
-                "detail/{id}?t={t}",
-                arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("t") { type = NavType.LongType; defaultValue = -1L }),
+                "detail/{id}?t={t}&q={q}&play={play}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.LongType },
+                    navArgument("t") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("q") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("play") { type = NavType.IntType; defaultValue = 1 },
+                ),
             ) { entry ->
                 val id = entry.arguments?.getLong("id") ?: return@composable
                 val jumpMs = entry.arguments?.getLong("t")?.takeIf { it >= 0 }
+                val queryArg = entry.arguments?.getString("q")?.takeIf { it.isNotBlank() }
+                val playArg = entry.arguments?.getInt("play") ?: 1
                 var map by rememberSaveable(id) { mutableStateOf(false) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     Row {
                         if (this@BoxWithConstraints.maxWidth >= 600.dp && !map) {
-                            HomeScreen(settings, ::select, openSettings, Modifier.width(320.dp), selectedId = id, narrow = true)
+                            HomeScreen(
+                                settings, ::select, openSettings, Modifier.width(320.dp), selectedId = id, narrow = true,
+                                openSearchResult = ::openSearchResult,
+                            )
                         }
-                        Box(Modifier.weight(1f)) { DetailScreen(id, settings, back, openSettings, initialJumpMs = jumpMs) { map = it } }
+                        Box(Modifier.weight(1f)) {
+                            DetailScreen(
+                                id, settings, back, openSettings, initialJumpMs = jumpMs,
+                                initialQuery = queryArg, initialJumpPlay = playArg != 0,
+                            ) { map = it }
+                        }
                     }
                 }
             }

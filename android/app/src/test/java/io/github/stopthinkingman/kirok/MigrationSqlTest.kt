@@ -143,3 +143,55 @@ class MigrationSqlV5Test {
         assertEquals(5, schema(5)["version"]!!.jsonPrimitive.content.toInt())
     }
 }
+
+
+/** MIGRATION_5_6 statements against `schemas/…/6.json` (correction_guesses, term_suggestions, transcript_edits.origin). */
+class MigrationSqlV6Test {
+    private fun schema(v: Int) = Json.parseToJsonElement(
+        File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/$v.json").readText(),
+    ).jsonObject["database"]!!.jsonObject
+
+    private fun entities(v: Int) = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        .associateBy { it["tableName"]!!.jsonPrimitive.content }
+
+    private fun sql(raw: String, table: String) = raw.replace("\${TABLE_NAME}", table)
+
+    @Test
+    fun newTablesIndicesAndColumnMatchExportedSchema() {
+        val v5 = entities(5)
+        val v6 = entities(6)
+        val statements = io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.STATEMENTS
+        val created = v6.keys - v5.keys
+        assertEquals(setOf("correction_guesses", "term_suggestions"), created)
+        assertEquals(emptySet<String>(), v5.keys - v6.keys)
+        for (t in created) {
+            val e = v6.getValue(t)
+            assertTrue("$t table", sql(e["createSql"]!!.jsonPrimitive.content, t) in statements)
+            e["indices"]?.jsonArray?.forEach { idx ->
+                assertTrue("$t index", sql(idx.jsonObject["createSql"]!!.jsonPrimitive.content, t) in statements)
+            }
+        }
+        // Every other table is unchanged except transcript_edits.origin.
+        for (t in v5.keys) {
+            if (t == "transcript_edits") continue
+            assertEquals("$t unchanged", v5.getValue(t)["createSql"], v6.getValue(t)["createSql"])
+        }
+        fun cols(e: kotlinx.serialization.json.JsonObject) = e["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content }
+        assertEquals(listOf("origin"), cols(v6.getValue("transcript_edits")) - cols(v5.getValue("transcript_edits")).toSet())
+        val origin = v6.getValue("transcript_edits")["fields"]!!.jsonArray.map { it.jsonObject }.first { it["columnName"]!!.jsonPrimitive.content == "origin" }
+        assertEquals("'user'", origin["defaultValue"]!!.jsonPrimitive.content)
+        assertTrue(origin["notNull"]!!.jsonPrimitive.content.toBoolean())
+        assertTrue(sql(v6.getValue("transcript_edits")["createSql"]!!.jsonPrimitive.content, "transcript_edits").contains("`origin` TEXT NOT NULL DEFAULT 'user'"))
+        assertEquals("ALTER TABLE `transcript_edits` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'user'", io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.ADD_ORIGIN)
+        assertTrue(io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.ADD_ORIGIN in statements)
+        assertEquals(6, statements.size)
+        assertEquals(6, schema(6)["version"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test
+    fun noDestructiveFallbackInAppSources() {
+        val hits = File("src/main").walkTopDown().filter { it.isFile && it.extension == "kt" }
+            .filter { it.readText().contains("fallbackToDestructive") }.toList()
+        assertEquals(emptyList<File>(), hits)
+    }
+}

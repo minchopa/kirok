@@ -123,7 +123,7 @@ adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
 3. 다음 명령으로 빌드와 서명 검증을 진행한다.
    ```bash
    set -a
-   source ~/.local/share/kirok-keystore/signing.env
+   source /path/outside/repo/signing.env
    set +a
    ./gradlew assembleGithubRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2g"
    ./gradlew bundlePlayRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2g"
@@ -171,7 +171,7 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 
 ### Google Drive 백업·복원 (v0.6.0)
 
-2026-12-18 실기기 확인(Alldocube iPlay60 mini Pro, Android 14, Console 프로덕션): M0 G-1①~④·G-2ⓐⓑ·G-3 통과. M6-1~M6-5, M6-6(github 릴리스 서명 빌드 연결) 통과. 남은 것: Play App Signing SHA-1 등록 뒤 play 빌드 연결 확인, M6-7(레드팀·공개 미러 푸시·릴리스). 표의 항목은 확인 절차 기록으로 남긴다.
+2026-12-18 실기기 확인(Alldocube iPlay60 mini Pro, Android 14, Console 프로덕션): M0 G-1①~④·G-2ⓐⓑ·G-3 통과. M6-1~M6-5, M6-6(github 릴리스 서명 빌드 연결) 통과. 남은 것: Play App Signing SHA-1 등록 뒤 play 빌드 연결 확인, M6-7(독립 검토·공개 미러 푸시·릴리스). 표의 항목은 확인 절차 기록으로 남긴다.
 
 - G-1: ① 화면에서 연결 → `about` 호출 성공(Android 클라이언트만 등록한 상태; 실패하면 같은 프로젝트에 Web 클라이언트 추가 후 재확인) ② 앱 강제 종료 후 WorkManager에서 화면 없이 토큰 획득 + 작은 파일 업로드 ③ 70분 이상 지난 뒤(토큰 만료 후) 같은 실행 성공 ④ Google 계정 설정에서 액세스를 해제한 뒤 실행 → `hasResolution() == true`, 업로드 없음.
 - G-2: 디버그 빌드가 만든 파일이 ⓐ 앱 데이터 삭제 후 재연결 ⓑ 릴리스 서명 빌드(다른 클라이언트, 같은 프로젝트)에서 `files.list`로 보이는지.
@@ -182,4 +182,4 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
 - M6-4: 앱 데이터 삭제(또는 다른 기기) → 연결 → "Google Drive에서 복원" → 암호 → 미리보기 → 복원 → 오디오 연결. 복원 뒤 자동 전사·요약·과금 0건.
 - M6-5: 과금 네트워크 + Wi‑Fi 전용에서 보류, Wi‑Fi 복귀 시 자동 재개.
 - M6-6: github 릴리스 서명 빌드에서 연결 성공(SHA-1 등록 확인). play 빌드는 Play App Signing SHA-1 등록 뒤.
-- M6-7: 레드팀 검수(§12) 통과 뒤에만 공개 미러 푸시·릴리스(사용자 승인).
+- M6-7: 독립 검토(§12) 통과 뒤에만 공개 미러 푸시·릴리스(사용자 승인).

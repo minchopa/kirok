@@ -2,7 +2,11 @@ package io.github.stopthinkingman.kirok.worker
 
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.data.budget.WifiWait
+import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.gemini.GeminiException
+import io.github.stopthinkingman.kirok.network.stt.EngineRef
+import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 
 /**
  * Pure rules of the single, serial transcription queue (`kirok_queue`).
@@ -66,6 +70,29 @@ object TranscribeQueue {
      */
     fun orphanedRemoteFiles(rows: List<RecordingEntity>): List<RecordingEntity> =
         rows.filter { it.remoteFileName != null && !isRunnable(it) }
+
+    /**
+     * "Wi‑Fi에서만" refused a request of the running transcription ([SendGate]; nothing was sent): back to waiting.
+     * The attempts stay, and so does an upload already on Gemini (see [heldUpload]). Null when
+     * the row was deleted, finished or taken over meanwhile.
+     *  - `mai:` is booked right before its only request, which was refused: the reference goes (its charge is refunded).
+     *  - `br:` stays: an earlier try of the same id may have reached the PC, which is asked first on resume.
+     */
+    fun heldForWifi(row: RecordingEntity, now: Long): RecordingEntity? {
+        if (row.deletedAtMs != null || !isRunnable(row)) return null
+        val unsent = row.interactionId?.startsWith("mai:") == true
+        return row.copy(
+            state = RecordingState.QUEUED, stateReason = WifiWait.REASON, updatedAtMs = now,
+            interactionId = if (unsent) null else row.interactionId,
+            costMicros = if (unsent) 0 else row.costMicros,
+        )
+    }
+
+    /** The file a run held by "Wi‑Fi에서만" left on Gemini: the next run continues with it instead of uploading again. */
+    fun heldUpload(row: RecordingEntity): String? = row.remoteFileName?.takeIf {
+        row.state == RecordingState.QUEUED && row.interactionId == null && row.stateReason == WifiWait.REASON &&
+            EngineRef.engineOf(it) == SttEngineId.GEMINI
+    }
 
     const val ENGINE_CHANGED = "전사 엔진이 변경되어 확인이 필요합니다"
 

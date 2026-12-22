@@ -27,6 +27,8 @@ class PcBackup(
     /** Reads the phone's audio. [allowed] is asked right before each file (latest network + settings). */
     interface AudioPort {
         suspend fun allowed(sizeBytes: Long): Boolean
+        /** The Wi-Fi-only switches alone, asked again right before each PUT (hashing and `429 busy` waits take time). */
+        suspend fun routeAllowed(): Boolean = true
         fun open(uri: String): InputStream?
     }
 
@@ -183,7 +185,7 @@ class PcBackup(
         } ?: return null
         if (actual != a.sha256) return false
         if (length > limit) return null
-        client.putAudio(a.sha256, length) { port.open(a.mediaUri) ?: throw java.io.IOException("unreadable") }
+        client.putAudio(a.sha256, length, port::routeAllowed) { port.open(a.mediaUri) ?: throw java.io.IOException("unreadable") }
         sizes[a.sha256] = length
         return true
     }

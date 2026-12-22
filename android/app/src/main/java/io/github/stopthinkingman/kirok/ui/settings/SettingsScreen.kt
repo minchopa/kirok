@@ -311,7 +311,7 @@ private fun NetworkSection(settings: AppSettings) {
     val context = LocalContext.current
     val repo = context.graph.settings
     val save = rememberSave()
-    SettingsGroup(footer = "켜면 모바일 데이터·테더링에서는 전사·요약·질문을 보내지 않고, Wi‑Fi에 연결되면 이어서 처리합니다.") {
+    SettingsGroup(footer = "켜면 모바일 데이터(무제한 요금제 포함)·테더링에서는 전사·요약·질문을 보내지 않고, Wi‑Fi나 유선에 연결되면 이어서 처리합니다.") {
         SettingsRow("Wi‑Fi에서만 전사·요약") {
             GtSwitch(settings.wifiOnly, { on ->
                 save {

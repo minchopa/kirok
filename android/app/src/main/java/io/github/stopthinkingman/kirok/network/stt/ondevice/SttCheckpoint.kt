@@ -209,6 +209,21 @@ class SttCheckpointStore(private val dir: File) {
     /** Current checkpoint file size (perf measurement). */
     fun sizeOf(jobId: String): Long = if (jobIdRegex.matches(jobId)) file(jobId).length() else 0L
 
+    /**
+     * Start cleanup: deletes the files (v1, v2 and their temp files) of jobs no row refers to. [activeRefs] is every
+     * `dev:<jobId>` still stored on a recording; those checkpoints are what an interrupted job continues from, however
+     * old they are. The file is written just before its row, so files younger than [SWEEP_GRACE_MS] are left for the
+     * next start. Files are listed before [activeRefs] is read.
+     */
+    suspend fun sweepOrphans(nowMs: Long, activeRefs: suspend () -> Collection<String>): Int {
+        val files = dir.listFiles()?.filter { f -> SUFFIXES.any { f.name.endsWith(it) } }.orEmpty()
+        if (files.isEmpty()) return 0
+        val active = activeRefs().mapTo(HashSet()) { it.removePrefix("dev:") }
+        return files.count { f ->
+            f.name.substringBefore('.') !in active && nowMs - f.lastModified() >= SWEEP_GRACE_MS && f.delete()
+        }
+    }
+
     fun exists(jobId: String): Boolean = jobIdRegex.matches(jobId) && (file(jobId).isFile || v1File(jobId).isFile)
 
     fun delete(jobId: String) {
@@ -217,5 +232,10 @@ class SttCheckpointStore(private val dir: File) {
         File(dir, "$jobId.jsonl.tmp").delete()
         v1File(jobId).delete()
         File(dir, "$jobId.json.tmp").delete()
+    }
+
+    companion object {
+        const val SWEEP_GRACE_MS = 10 * 60_000L
+        private val SUFFIXES = listOf(".jsonl", ".jsonl.tmp", ".json", ".json.tmp")
     }
 }

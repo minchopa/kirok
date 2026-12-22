@@ -1,6 +1,8 @@
 package io.github.stopthinkingman.kirok.network.bridge
 
 import io.github.stopthinkingman.kirok.data.backup.BackupFormat
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -39,8 +41,8 @@ import java.util.concurrent.TimeUnit
  * its real Content-Length and `Expect: 100-continue` so the bridge can refuse (exists / too large / busy / quota)
  * before a byte of audio leaves the phone. Uploads are serial; `429 busy` is retried after `Retry-After`.
  *
- * [sendAllowed] (Wi-Fi-only rule) is asked before every request that is part of an upload — the check, every PUT and
- * the commit — so a metered network sends nothing at all. Downloads (restore) are not gated here.
+ * [sendAllowed] (Wi-Fi-only rule) is asked before every POST and PUT — the check, every blob and the commit — so without
+ * Wi-Fi nothing is sent at all. Downloads (restore) and [deleteSet] carry no content and are not gated.
  */
 class BackupClient(
     http: OkHttpClient,
@@ -51,7 +53,8 @@ class BackupClient(
     private val maxBusyRetries: Int = 6,
 ) {
     /** Long bodies over Tailscale: 10-minute read/write, no call timeout (the worker's own limit applies). */
-    private val http: OkHttpClient = http.newBuilder()
+    private val sendGate = SendGate(sendAllowed)
+    private val http: OkHttpClient = sendGate.install(http).newBuilder()
         .readTimeout(10, TimeUnit.MINUTES)
         .writeTimeout(10, TimeUnit.MINUTES)
         .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -110,17 +113,21 @@ class BackupClient(
 
     suspend fun putObject(sha: String, file: File): Put = put("objects", sha, file.length()) { file.inputStream() }
 
-    /** One audio file; [open] is re-opened on a `429 busy` retry. */
-    suspend fun putAudio(sha: String, length: Long, open: () -> InputStream): Put = put("audio", sha, length, open)
+    /** One audio file; [open] is re-opened on a `429 busy` retry. [audioAllowed]: the audio's own Wi-Fi-only switch. */
+    suspend fun putAudio(sha: String, length: Long, audioAllowed: suspend () -> Boolean = { true }, open: () -> InputStream): Put =
+        put("audio", sha, length, SendGate(audioAllowed), open)
 
-    private suspend fun put(kind: String, sha: String, length: Long, open: () -> InputStream): Put {
+    private suspend fun put(
+        kind: String, sha: String, length: Long, ownGate: SendGate? = null, open: () -> InputStream,
+    ): Put {
         require(BackupFormat.isHash(sha))
         val body = object : RequestBody() {
             override fun contentType(): MediaType = OCTET
             override fun contentLength(): Long = length
             override fun writeTo(sink: BufferedSink) { open().source().use { sink.writeAll(it) } }
         }
-        val req = Request.Builder().url(url(kind, sha).build()).put(body).header("Expect", "100-continue").build()
+        val req = Request.Builder().url(url(kind, sha).build()).put(body).header("Expect", "100-continue")
+            .tag(SendGate::class.java, ownGate).build()
         val (code, _) = callRetrying(req)
         return if (code == 201) Put.CREATED else Put.EXISTS
     }
@@ -245,7 +252,6 @@ class BackupClient(
     private suspend fun callRetrying(req: Request): Pair<Int, JsonObject> {
         var attempt = 0
         while (true) {
-            if (req.method != "GET") gate()
             try {
                 return raw(req) { resp -> resp.code to parse(resp) }
             } catch (e: BridgeException.Api) {
@@ -264,11 +270,14 @@ class BackupClient(
     private suspend fun <T> raw(req: Request, ok: (Response) -> T): T {
         val authed = req.newBuilder().header("Authorization", "Bearer ${token.orEmpty().trim()}").build()
         val response = try {
+            sendGate.check(authed)
             http.newCall(authed).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: BridgeException) {
             throw e
+        } catch (e: WifiOnlyHoldException) {
+            throw BridgeException.WifiOnlyHold()
         } catch (e: IOException) {
             throw BridgeException.Offline(e)
         }

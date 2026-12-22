@@ -99,13 +99,18 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     companion object {
-        /** Only EXTRA_STREAM is read. */
-        fun streams(intent: Intent?): List<Uri> = when (intent?.action) {
-            Intent.ACTION_SEND -> listOfNotNull(runCatching { intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull())
-            Intent.ACTION_SEND_MULTIPLE ->
-                runCatching { intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull().orEmpty().filterNotNull()
-            else -> emptyList()
-        }.distinct()
+        /** Only stream URIs (EXTRA_STREAM, with ClipData URI fallback) are read; never text or nested intents. */
+        fun streams(intent: Intent?): List<Uri> {
+            val fromExtra = when (intent?.action) {
+                Intent.ACTION_SEND -> listOfNotNull(runCatching { intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull())
+                Intent.ACTION_SEND_MULTIPLE ->
+                    runCatching { intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull().orEmpty().filterNotNull()
+                else -> return emptyList()
+            }
+            if (fromExtra.isNotEmpty()) return fromExtra.distinct()
+            val clip = intent.clipData ?: return emptyList()
+            return (0 until clip.itemCount).mapNotNull { i -> clip.getItemAt(i)?.uri }.distinct()
+        }
     }
 }
 
@@ -164,7 +169,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
             val chosen = ShareRules.chosen(batch.items, queue)
             chosen.forEach { runCatching { g.detector.importItem(it, queue, template, enqueue = false) } }
             if (queue && chosen.isNotEmpty()) WorkScheduler.enqueueTranscribe(getApplication())
-            wifiWaiting = WifiWait.showsWaiting(g.settings.current().wifiOnly, NetworkGate.isMetered(getApplication()))
+            wifiWaiting = WifiWait.showsWaiting(g.settings.current().wifiOnly, NetworkGate.route(getApplication()))
             // Copies kept for deleted duplicates that were not re-imported are removed now.
             discardLater(ShareRules.leftovers(batch.items, chosen))
             onDone(chosen.size)

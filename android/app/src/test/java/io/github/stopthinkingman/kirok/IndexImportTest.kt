@@ -210,7 +210,7 @@ class IndexImportTest {
         assertEquals(1, db.revives)
     }
 
-    // ---- Red-team 2/3 P1: the file actually uploaded is the one verified, right before the revive.
+    // ---- Review 2/3 P1: the file actually uploaded is the one verified, right before the revive.
 
     private val uriA = "content://media/external/audio/media/1"
     private val uriB = "content://media/external/audio/media/2"

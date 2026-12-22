@@ -48,7 +48,7 @@ class IndexViewModel(app: Application) : AndroidViewModel(app) {
 
     val settings = g.settings.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val spent: StateFlow<Long> = g.recordings.observeSpentThisMonth().stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
-    val meteredNow: StateFlow<Boolean> = NetworkGate.observeMetered(app).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val routeNow: StateFlow<io.github.stopthinkingman.kirok.data.budget.NetworkRoute> = NetworkGate.observeRoute(app).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), io.github.stopthinkingman.kirok.data.budget.NetworkRoute.WIFI)
 
     /** (recordings, other audio) after the filter. */
     val visible: StateFlow<Pair<List<IndexedAudio>, List<IndexedAudio>>> = combine(items, filter) { list, f ->
@@ -135,7 +135,7 @@ class IndexViewModel(app: Application) : AndroidViewModel(app) {
         val chosen = IndexImport.toStart(st.batch, revive.value)
         val ok = chosen.count { runCatching { g.detector.importItem(it, queue = true, template = template, enqueue = false) }.isSuccess }
         if (ok > 0) io.github.stopthinkingman.kirok.worker.WorkScheduler.enqueueTranscribe(getApplication()) // one wake-up for the batch
-        val wifi = if (WifiWait.showsWaiting(settings.value?.wifiOnly == true, meteredNow.value)) " · ${WifiWait.QUEUED_SNACK}" else ""
+        val wifi = if (WifiWait.showsWaiting(settings.value?.wifiOnly == true, routeNow.value)) " · ${WifiWait.QUEUED_SNACK}" else ""
         _events.tryEmit(if (ok < chosen.size) "${chosen.size - ok}개를 담지 못했어요" else "${ok}개 전사를 시작합니다$wifi")
         selected.value = emptySet()
         load()

@@ -10,6 +10,7 @@ import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingStateMachine
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.data.model.SummaryResult
+import io.github.stopthinkingman.kirok.data.search.SearchIndexer
 import io.github.stopthinkingman.kirok.data.templates.TemplateKey
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
@@ -24,6 +25,7 @@ class TooManySummaries : IllegalStateException("녹음당 요약은 최대 ${Sum
  */
 class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = System::currentTimeMillis) {
     private val dao get() = db.summaries()
+    private val index = SearchIndexer(db)
     private val json = Json { ignoreUnknownKeys = true }
     private val setSer = SetSerializer(String.serializer())
 
@@ -94,7 +96,7 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
     }
 
     /**
-     * v3.1 W5 (red-team P1): a Wi-Fi-only hold caught at the last moment puts the row back exactly as it was before
+     * v3.1 W5 (review P1): a Wi-Fi-only hold caught at the last moment puts the row back exactly as it was before
      * `markRunning` (state, reason, attempts, updatedAtMs — the rate-limit marker and its time survive).
      */
     suspend fun restore(before: SummaryEntity) {
@@ -146,7 +148,10 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
             target = target.copy(isPrimary = true)
         }
         dao.update(target)
-        if (!makePrimary) return@withTransaction rec
+        if (!makePrimary) {
+            index.refresh(row.recordingId)
+            return@withTransaction rec
+        }
         if (primaryFlow && requested.isNotEmpty() && rec.transcriptRev == inputRev) {
             val aliases = db.speakerAliases()
             val existing = aliases.list(rec.id)
@@ -173,6 +178,7 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
             projected.copy(state = RecordingState.DONE, stateReason = null)
         } else projected
         db.recordings().update(final)
+        index.refresh(rec.id)
         final
     }
 
@@ -196,13 +202,17 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
         dao.clearPrimary(row.recordingId)
         dao.update(row.copy(isPrimary = true))
         db.recordings().update(project(rec, r, clock()))
+        index.refresh(row.recordingId)
     }
 
     /** Deleting the primary promotes the most recent DONE summary; none left → projection cleared, state stays. */
     suspend fun delete(id: Long) = db.withTransaction {
         val row = dao.get(id) ?: return@withTransaction
         dao.delete(id)
-        if (!row.isPrimary) return@withTransaction
+        if (!row.isPrimary) {
+            index.refresh(row.recordingId)
+            return@withTransaction
+        }
         val rec = db.recordings().get(row.recordingId) ?: return@withTransaction
         val next = SummaryPlanner.nextPrimary(dao.listFor(row.recordingId))
         if (next != null) {
@@ -211,6 +221,7 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
         } else {
             db.recordings().update(project(rec, null, clock()))
         }
+        index.refresh(row.recordingId)
     }
 
     // ---- to-do checks (were SharedPreferences "rec-<id>" in v2)

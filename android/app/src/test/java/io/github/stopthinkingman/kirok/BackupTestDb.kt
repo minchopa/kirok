@@ -13,7 +13,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 
 /**
- * A real SQLite database (sqlite-jdbc) created from Room's exported `schemas/…/5.json` (tables, indices, FTS content
+ * A real SQLite database (sqlite-jdbc) created from Room's exported `schemas/…/6.json` (tables, indices, FTS content
  * sync triggers) plus [DbGuards.ON_OPEN], exactly what the app has after Room opens it. [BackupSql] over JDBC so
  * the backup code under test runs the same SQL as on the device.
  */
@@ -22,7 +22,7 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
 
     init {
         exec("PRAGMA foreign_keys = ON")
-        if (file == null || query("SELECT name FROM sqlite_master WHERE name = 'recordings'").isEmpty()) create(this, 5)
+        if (file == null || query("SELECT name FROM sqlite_master WHERE name = 'recordings'").isEmpty()) create(this, 6)
         if (guards) DbGuards.ON_OPEN.forEach { exec(it) }
     }
 
@@ -94,7 +94,7 @@ class BackupTestDb(file: File? = null, guards: Boolean = true) : BackupSql, Auto
         }
 
         /** Every table → its columns, from the Room schema. */
-        fun columns(v: Int = 5): Map<String, List<String>> = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        fun columns(v: Int = 6): Map<String, List<String>> = schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
             .associate { e -> e["tableName"]!!.jsonPrimitive.content to e["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content } }
     }
 }

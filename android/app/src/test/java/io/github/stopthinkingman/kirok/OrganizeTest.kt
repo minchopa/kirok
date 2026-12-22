@@ -1,7 +1,7 @@
 package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.data.db.Phase2Sql
-import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.db.Tags
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
@@ -118,9 +118,11 @@ class OrganizeTest {
         assertTrue(rows.none { "견적서" in Tags.parse(it) })
     }
 
-    private fun r(id: Long, title: String?, durMs: Long, at: Long, collection: Long? = null) = RecordingEntity(
-        id = id, mediaUri = "m$id", displayName = "d$id", source = RecordingSource.VOICE, sizeBytes = 1, durationMs = durMs,
-        dateAddedSec = at / 1000, state = RecordingState.DONE, title = title, recordedAtMs = at, collectionId = collection,
+    private fun r(id: Long, title: String?, durMs: Long, at: Long, collection: Long? = null) = RecordingListItem(
+        id = id, mediaUri = "m$id", displayName = "d$id", source = RecordingSource.VOICE, durationMs = durMs, dateAddedSec = at / 1000,
+        recordedAtMs = at, type = null, state = RecordingState.DONE, stateReason = null, autoEligible = true, title = title,
+        counterpart = null, summaryFirstLine = null, todoCount = 0, starred = false, starredAtMs = null, tags = null,
+        collectionId = collection, hasNote = false,
     )
 
     @Test fun `sort options and collection filter`() {

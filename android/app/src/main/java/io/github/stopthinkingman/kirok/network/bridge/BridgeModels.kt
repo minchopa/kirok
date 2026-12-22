@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonElement
  *                               "glossary":[{term,misheard,note}], "include_evidence"
  *   Result JSON              → + "custom_details":{sections:[{heading,items}],action_items}, "evidence":[{section,index,sub,u}]
  *   POST /v1/polish, GET /v1/polish/{id} (Phase 2 UI)
+ *   POST /v1/correct, GET /v1/correct/{id} (bridge 0.7.0, capabilities.correct)
  */
 
 data class ProviderStatus(
@@ -66,6 +67,8 @@ data class BridgeCapabilities(
     val summaryLanguage: Boolean = false,
     val askMulti: Boolean = false,
     val polish: Boolean = false,
+    /** bridge 0.7.0 `POST /v1/correct` (AI 보정, 추측). */
+    val correct: Boolean = false,
     @SerialName("speaker_labels") val speakerLabels: Boolean = false,
     @SerialName("auto_interview") val autoInterview: Boolean = false,
     val transcribe: Boolean = false,
@@ -145,6 +148,27 @@ data class PolishRequest(
 
 @Serializable
 data class PolishUtteranceWire(val u: Int, val text: String)
+
+/** `POST /v1/correct` (bridge 0.7.0): same limits as polish; the app sends 40 utterances / 6000 chars. */
+@Serializable
+data class CorrectRequest(
+    @SerialName("idempotency_key") val idempotencyKey: String,
+    val utterances: List<PolishUtteranceWire>,
+    val glossary: List<GlossaryWire>? = null,
+    val provider: String = "",
+    @SerialName("fallback_order") val fallbackOrder: List<String> = emptyList(),
+)
+
+/** One validated AI correction candidate (`result.corrections[]`). Never applied without the user's accept. */
+@Serializable
+data class CorrectionWire(
+    val u: Int,
+    val from: String,
+    val to: String,
+    val kind: String,
+    val confidence: String,
+    val reason: String = "",
+)
 
 @Serializable
 data class AskTurn(val role: String, val text: String)

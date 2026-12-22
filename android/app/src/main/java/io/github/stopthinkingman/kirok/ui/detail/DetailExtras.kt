@@ -199,7 +199,8 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
  */
 @Composable
 fun PolishedView(
-    eff: List<EffectiveUtterance>, aliases: Map<String, String>, vm: DetailViewModel, onSeek: (Long) -> Unit, back: () -> Unit,
+    eff: List<EffectiveUtterance>, aliases: Map<String, String>, vm: DetailViewModel, onSeek: (Long) -> Unit,
+    guessCount: Int = 0, onGuess: () -> Unit = {}, back: () -> Unit,
 ) {
     val settings by vm.settings.collectAsState()
     val polished by vm.polished.collectAsState()
@@ -213,10 +214,7 @@ fun PolishedView(
     val coverage = remember(eff, polished) { io.github.stopthinkingman.kirok.data.polish.PolishRules.coverage(eff, polished) }
     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(false, back, { Text("원문") })
-                FilterChip(true, {}, { Text("정리본") })
-            }
+            TranscriptViewChips(2, guessCount, back, onGuess, {})
             if (bridge) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(!quick, { quick = false }, { Text("PC 정리 ${(coverage * 100).toInt()}%") })
                 FilterChip(quick, { quick = true }, { Text("빠른 정리(기기)") })

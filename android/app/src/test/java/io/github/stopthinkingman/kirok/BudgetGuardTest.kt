@@ -4,6 +4,7 @@ import io.github.stopthinkingman.kirok.data.budget.BudgetDecision
 import io.github.stopthinkingman.kirok.data.budget.BudgetGuard
 import io.github.stopthinkingman.kirok.data.budget.Money
 import io.github.stopthinkingman.kirok.data.budget.UploadDecision
+import io.github.stopthinkingman.kirok.data.budget.NetworkRoute
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -56,8 +57,8 @@ class BudgetGuardTest {
     fun cellularLimit() {
         val limit = UploadPolicy.DEFAULT_CELLULAR_LIMIT_BYTES
         assertEquals(20L * 1024 * 1024, limit)
-        assertEquals(UploadDecision.Allowed, UploadPolicy.decide(limit, isMetered = true, cellularLimitBytes = limit))
-        assertTrue(UploadPolicy.decide(limit + 1, isMetered = true, cellularLimitBytes = limit) is UploadDecision.WaitForUnmetered)
-        assertEquals(UploadDecision.Allowed, UploadPolicy.decide(limit * 10, isMetered = false, cellularLimitBytes = limit))
+        assertEquals(UploadDecision.Allowed, UploadPolicy.decide(limit, route = NetworkRoute.METERED, cellularLimitBytes = limit))
+        assertTrue(UploadPolicy.decide(limit + 1, route = NetworkRoute.METERED, cellularLimitBytes = limit) is UploadDecision.WaitForUnmetered)
+        assertEquals(UploadDecision.Allowed, UploadPolicy.decide(limit * 10, route = NetworkRoute.WIFI, cellularLimitBytes = limit))
     }
 }

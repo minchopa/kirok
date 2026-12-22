@@ -70,6 +70,8 @@ class OnDeviceE2ETest {
         println("E2E|resume|words=${resumed.words.size}|text=${resumed.text}")
         assertTrue(resumed.text.startsWith("미리"))
         assertTrue(resumed.text.length > 6)
+        assertTrue("checkpoint kept until the transcript is stored", store.exists(jobId))
+        engine.deleteRemote("dev:$jobId")
         assertNull(store.load(jobId))
     }
 

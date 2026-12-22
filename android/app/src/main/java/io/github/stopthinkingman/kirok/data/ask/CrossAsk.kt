@@ -83,7 +83,8 @@ object CrossAsk {
     const val CONTEXT = 2
     const val MAX_CITATIONS = 6
 
-    private val JOSA = listOf(
+    /** Particles stripped from search tokens; also used by `TermSuggestRules` (same list, same behaviour). */
+    val JOSA = listOf(
         "에서는", "에게서", "으로는", "이라고", "라고", "까지는", "에서", "에게", "한테", "으로", "이랑", "하고", "부터", "까지", "처럼", "보다",
         "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "랑",
     )
@@ -209,7 +210,7 @@ object CrossAsk {
     data class History(val turns: List<io.github.stopthinkingman.kirok.network.bridge.AskTurn>, val inherited: Set<Long>)
 
     /**
-     * Follow-up history (red-team P1, §6.7): an earlier answer is re-sent only when every recording it was built
+     * Follow-up history (review P1, §6.7): an earlier answer is re-sent only when every recording it was built
      * from is still eligible (not deleted, not excluded from questions); otherwise that answer AND its question are
      * dropped. The recordings behind the kept answers are returned so the new answer records them too
      * (deleting/excluding any of them later also drops the new answer).

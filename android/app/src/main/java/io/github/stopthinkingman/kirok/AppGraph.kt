@@ -22,7 +22,15 @@ class AppGraph(context: Context) {
     val appContext: Context = context.applicationContext
     val db: AppDatabase by lazy { AppDatabase.build(appContext) }
     val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher(), recordings::holdPendingTranscriptions) }
-    val recordings: RecordingRepository by lazy { RecordingRepository(db) }
+    val recordings: RecordingRepository by lazy {
+        RecordingRepository(db) { ref ->
+            // A deleted recording takes its on-device checkpoint (recognized text) with it.
+            if (ref.startsWith("dev:")) {
+                io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(appContext.filesDir, "stt-jobs"))
+                    .delete(ref.removePrefix("dev:"))
+            }
+        }
+    }
     val imports: io.github.stopthinkingman.kirok.data.imports.ImportStager by lazy { io.github.stopthinkingman.kirok.data.imports.ImportStager(appContext, db) }
     val indexer: io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer by lazy { io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer(appContext, db) }
     val detector: RecordingDetector by lazy { RecordingDetector(appContext, recordings, settings, db) }
@@ -45,8 +53,14 @@ class AppGraph(context: Context) {
         io.github.stopthinkingman.kirok.data.moments.MomentStore(db, photos, io.github.stopthinkingman.kirok.data.moments.PhotoTextReader(appContext))
     }
     val glossary by lazy { io.github.stopthinkingman.kirok.data.glossary.GlossaryStore(db) }
+    /** M2 추측 보정 (review layer) and its transcript editor (every text change keeps the guesses in step). */
+    val guesses by lazy { io.github.stopthinkingman.kirok.data.guess.GuessStore(db) }
+    /** M2 단어 등록 추천. */
+    val termSuggestions by lazy { io.github.stopthinkingman.kirok.data.guess.TermSuggestStore(db, glossary) }
     val crossAsk by lazy { io.github.stopthinkingman.kirok.data.ask.CrossAskStore(db) }
     val organize by lazy { io.github.stopthinkingman.kirok.data.organize.OrganizeStore(db) }
+    /** v0.10.0 derived searchExtra index maintenance. */
+    val searchIndexer by lazy { io.github.stopthinkingman.kirok.data.search.SearchIndexer(db) }
     val folderScanner: FolderScanner by lazy { FolderScanner(appContext) }
     /** v0.4.0 backup and restore (BACKUP_PLAN §5, §6). */
     val backup: io.github.stopthinkingman.kirok.data.backup.BackupRunner by lazy { io.github.stopthinkingman.kirok.data.backup.BackupRunner(appContext, this) }
@@ -88,7 +102,7 @@ class AppGraph(context: Context) {
         val now = System.currentTimeMillis()
         if (!force) {
             if (now - s.modelCatalogFetchedMs < ModelCatalog.REFRESH_INTERVAL_MS) return false
-            if (s.wifiOnly && io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(appContext)) return false
+            if (!io.github.stopthinkingman.kirok.data.budget.UploadPolicy.routeAllowed(io.github.stopthinkingman.kirok.util.NetworkGate.route(appContext), s.wifiOnly)) return false
         }
         val raw = modelCatalogClient.fetchRaw() ?: return false
         settings.setModelCatalog(raw, now)
@@ -108,8 +122,8 @@ class AppGraph(context: Context) {
         SttEngineId.MAI_2_5 -> MaiTranscribeClient(http,
             if (s.maiProvider == MaiProvider.AZURE) s.azureSpeechKey else s.openRouterKey,
             s.maiProvider, s.azureEndpoint, AudioPreparer(appContext.cacheDir),
-            modelSpec = s.resolvedMaiModel)
-        SttEngineId.LOCAL_COHERE -> BridgeLocalSttClient(http, s.bridgeUrl, s.bridgeToken) {
+            modelSpec = s.resolvedMaiModel, gate = sendGate)
+        SttEngineId.LOCAL_COHERE -> BridgeLocalSttClient(http, s.bridgeUrl, s.bridgeToken, sendGate) {
             settings.setBridgeCapabilities(s, BridgeClient.parseCapabilities(it))
         }
         SttEngineId.ON_DEVICE -> io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine(
@@ -121,7 +135,7 @@ class AppGraph(context: Context) {
     }
 
     fun gemini(s: AppSettings): GeminiTranscribeClient =
-        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey }, model = s.resolvedGeminiModel.id)
+        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey }, model = s.resolvedGeminiModel.id, gate = sendGate)
 
     // Keep the capability refresh running even when the pairing screen closes.
     fun saveBridge(url: String, token: String, onSaved: () -> Unit) = (appContext as KirokApp).appScope.async {
@@ -137,10 +151,14 @@ class AppGraph(context: Context) {
     fun bridge(s: AppSettings): BridgeClient =
         BridgeClient(http = http, baseUrl = s.bridgeUrl, token = s.bridgeToken, sendAllowed = ::bridgeSendAllowed)
 
-    /** v3.1 W2 (red-team P1): re-read the latest Wi-Fi-only setting and network right before a content POST. */
-    suspend fun bridgeSendAllowed(): Boolean = io.github.stopthinkingman.kirok.data.budget.UploadPolicy.bridgeAllowed(
-        io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(appContext), settings.current().wifiOnly,
+    /** v3.1 W2 (review P1): re-read the latest Wi-Fi-only setting and network right before a content POST. */
+    suspend fun bridgeSendAllowed(): Boolean = io.github.stopthinkingman.kirok.data.budget.UploadPolicy.routeAllowedNow(
+        wifiOnly = { settings.current().wifiOnly },
+        route = { io.github.stopthinkingman.kirok.util.NetworkGate.route(appContext) },
     )
+
+    /** The same rule for every POST/PUT of the transcription engines and the Drive backup. */
+    val sendGate = io.github.stopthinkingman.kirok.network.SendGate(::bridgeSendAllowed)
 
     /**
      * Ask AI is synchronous: the bridge caps a whole answer at 75 s, so reads wait 90 s (not the shared 120 s

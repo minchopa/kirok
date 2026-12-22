@@ -109,7 +109,10 @@ val RecordingEntity.tagList: List<String> get() = Tags.parse(tags)
  * DETECTED because the audio predates the install (copied/restored old recordings).
  */
 val RecordingEntity.awaitsManualProcessing: Boolean
-    get() = state == RecordingState.SKIPPED || (state == RecordingState.DETECTED && !autoEligible)
+    get() = awaitsManualProcessing(state, autoEligible)
+
+internal fun awaitsManualProcessing(state: RecordingState, autoEligible: Boolean): Boolean =
+    state == RecordingState.SKIPPED || (state == RecordingState.DETECTED && !autoEligible)
 
 /** Full-text index over the recording's titles, transcript and summary (FTS4, external content). */
 @Fts4(contentEntity = RecordingEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)

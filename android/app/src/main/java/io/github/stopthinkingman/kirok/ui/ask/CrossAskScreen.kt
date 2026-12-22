@@ -76,7 +76,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
     val threadId = MutableStateFlow<Long?>(null)
     val waiting = MutableStateFlow<String?>(null)
     val error = MutableStateFlow<String?>(null)
-    /** v3.1 (red-team P1): a question refused for Wi-Fi only after it was accepted, to put back into the field. */
+    /** v3.1 (review P1): a question refused for Wi-Fi only after it was accepted, to put back into the field. */
     val restore = MutableStateFlow<String?>(null)
     private var job: Job? = null
 
@@ -99,8 +99,9 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteThread(id: Long) = viewModelScope.launch { g.crossAsk.deleteThread(id); if (threadId.value == id) threadId.value = null }
     fun noticeShown() = viewModelScope.launch { g.settings.setCrossAskNoticeShown() }
 
-    private suspend fun bridgeAllowedNow() = io.github.stopthinkingman.kirok.data.budget.UploadPolicy.bridgeAllowed(
-        io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(getApplication()), g.settings.current().wifiOnly,
+    private suspend fun bridgeAllowedNow() = io.github.stopthinkingman.kirok.data.budget.UploadPolicy.routeAllowedNow(
+        wifiOnly = { g.settings.current().wifiOnly },
+        route = { io.github.stopthinkingman.kirok.util.NetworkGate.route(getApplication()) },
     )
 
     /** False: nothing sent and the caller keeps the input (Wi-Fi only on mobile data, v3.1 §1.6). */
@@ -108,7 +109,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
         val q = question.trim().take(AskRequest.MAX_QUESTION)
         if (q.isEmpty() || waiting.value != null) return false
         if (!io.github.stopthinkingman.kirok.data.budget.UploadPolicy.bridgeAllowed(
-                io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(getApplication()), settings.value?.wifiOnly == true)) {
+                io.github.stopthinkingman.kirok.util.NetworkGate.route(getApplication()), settings.value?.wifiOnly == true)) {
             error.value = io.github.stopthinkingman.kirok.data.budget.WifiWait.ASK_BLOCKED
             return false
         }

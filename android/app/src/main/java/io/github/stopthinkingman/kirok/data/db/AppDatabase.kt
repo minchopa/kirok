@@ -18,8 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CollectionEntity::class,
         // v5
         VoiceProfileEntity::class, VoiceSampleEntity::class, SpeakerVoiceEntity::class,
+        // v6
+        CorrectionGuessEntity::class, TermSuggestionEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -42,6 +44,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun voiceProfiles(): VoiceProfileDao
     abstract fun voiceSamples(): VoiceSampleDao
     abstract fun speakerVoices(): SpeakerVoiceDao
+    abstract fun correctionGuesses(): CorrectionGuessDao
+    abstract fun termSuggestions(): TermSuggestionDao
 
     companion object {
         /**
@@ -50,7 +54,7 @@ abstract class AppDatabase : RoomDatabase() {
          */
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "kirok.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.ON_OPEN.forEach(db::execSQL)
                 })
@@ -76,6 +80,12 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_4_5: Migration = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 DbMigrationsV5.STATEMENTS.forEach(db::execSQL)
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                DbMigrationsV6.STATEMENTS.forEach(db::execSQL)
             }
         }
     }
@@ -130,7 +140,7 @@ object FtsQuery {
 }
 
 /**
- * Database-level billing guard (red-team P1): one row per audio content. A second `recordings` insert with an
+ * Database-level billing guard (review P1): one row per audio content. A second `recordings` insert with an
  * audio SHA that is already present (live or tombstone) is silently ignored (Room `@Insert` returns -1), so the same
  * audio can never be queued for a paid transcription twice, whatever path or race produced the second candidate.
  * A trigger (not a unique index) keeps the Room schema (`schemas/3.json`) unchanged; it is (re)created on every open.
@@ -144,7 +154,7 @@ object DbGuards {
 
     /**
      * Everything Room's onOpen (re)creates: [STATEMENTS] + the v0.4.0 backup change marks (BACKUP_PLAN §2.5) — aux
-     * tables and triggers outside the Room schema (schemas/…/5.json unchanged). Needs the full v5 schema.
+     * tables and triggers outside the Room schema (schemas/…/6.json unchanged). Needs the full v5 schema.
      */
     val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS
 }

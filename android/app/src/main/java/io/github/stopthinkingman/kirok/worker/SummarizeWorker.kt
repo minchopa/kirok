@@ -15,6 +15,7 @@ import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.model.SummaryParser
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.data.summaries.SummaryBackoff
 import io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.graph
@@ -44,6 +45,8 @@ internal suspend fun verifyTemplates(
 /**
  * Sends transcripts (text only) to the user's PC bridge. If the PC is off or unreachable the work stays pending
  * (no API fallback) and is retried on network change, every 15 minutes, on app open, or manually.
+ * When the bridge itself refuses (busy, rate limit, 5xx) the pass stops and all of these wait for the stored
+ * [io.github.stopthinkingman.kirok.data.summaries.SummaryHold]; only the user's own retry goes through ([SummaryPass]).
  *
  * v3 (§6.1): every result lands in `summaries`. The recording's own summary keeps the v2 state machine
  * (TRANSCRIBED → SUMMARY_PENDING → SUMMARIZING → DONE) and is projected into the recording; additional summaries
@@ -67,74 +70,57 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         g.summaries.resetStale(STALE_SUMMARIZING_MS)
         val targets = if (id > 0) listOfNotNull(g.recordings.get(id))
         else g.recordings.inStates(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING)
-        var retryLater = false
-        var offline = false
-        var primaryWaiting = false
-        // v3.1 §1.5: Wi-Fi only is decided per target with the latest settings and network. A hold writes nothing to the
-        // row (W5: the rate-limit marker and its time stay intact) and arms only the UNMETERED kick, never retryLater (W4).
-        var wifiWait = false
-        var primaryDone = false
-        for (rec in targets) {
-            if (rec.transcriptText == null) continue
-            if (rec.state !in setOf(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING, RecordingState.RETRYING)) continue
-            val current = g.settings.current()
-            if (!current.consentGiven) break
-            if (!bridgeAllowed(current)) { wifiWait = true; break }
-            when (summarizePrimary(rec, current)) {
-                Outcome.OK -> primaryDone = true
-                Outcome.RETRY -> { retryLater = true; primaryWaiting = true }
-                // Switched to mobile data after the per-target check: nothing was sent, wait for Wi-Fi.
-                Outcome.WIFI -> { wifiWait = true; break }
-                // PC unreachable: don't make every pending item wait out its own connect timeout.
-                Outcome.OFFLINE -> { retryLater = true; offline = true; break }
-            }
-        }
-        // §6.9: a new recording's primary summary waiting (rate limit, busy) always goes first: extras wait.
-        if (!offline && !primaryWaiting && !wifiWait) {
+        val report = SummaryPass(
+            now = System::currentTimeMillis,
+            hold = g.settings::summaryHold,
+            updateHold = g.settings::updateSummaryHold,
+            consent = { g.settings.current().consentGiven },
+            wifiOk = { bridgeAllowed(g.settings.current()) },
+        ).run(
+            manual = id > 0 && inputData.getBoolean(WorkScheduler.KEY_MANUAL, false),
+            primaries = targets.filter { it.transcriptText != null && it.state in PRIMARY_STATES },
+            sendPrimary = { summarizePrimary(it, g.settings.current()) },
             // Additional summaries of finished recordings (chips), oldest first.
-            for (row in g.summaries.pending()) {
-                // Before the rate-limit wait: on cellular a waiting row must not arm the 5-minute retry (W4).
-                if (!bridgeAllowed(g.settings.current())) { wifiWait = true; break }
-                if (io.github.stopthinkingman.kirok.data.summaries.AutoRules.extraWaiting(row, now)) { retryLater = true; continue }
-                val rec = g.recordings.get(row.recordingId) ?: continue
-                if (rec.deletedAtMs != null || rec.state != RecordingState.DONE || rec.transcriptText == null) continue
-                if (id > 0 && rec.id != id && targets.any { it.id == id }) continue
-                val current = g.settings.current()
-                if (!current.consentGiven) break
-                if (!bridgeAllowed(current)) { wifiWait = true; break }
-                when (summarizeExtra(rec, row, current)) {
-                    Outcome.OK -> Unit
-                    Outcome.RETRY -> retryLater = true
-                    Outcome.WIFI -> { wifiWait = true; break }
-                    Outcome.OFFLINE -> { retryLater = true; break }
-                }
-            }
-        }
-        for (wake in NetworkHold.afterSummaryPass(retryLater, wifiWait)) when (wake) {
-            NetworkHold.Wake.SUMMARY_RETRY -> WorkScheduler.scheduleSummaryRetry(applicationContext)
-            NetworkHold.Wake.SUMMARY_WIFI -> WorkScheduler.scheduleSummarizeOnUnmetered(applicationContext)
+            extras = { g.summaries.pending() },
+            extraWaitMs = { row -> io.github.stopthinkingman.kirok.data.summaries.AutoRules.extraWaitMs(row, now) },
+            sendExtra = { row ->
+                val rec = g.recordings.get(row.recordingId)
+                if (rec == null || rec.deletedAtMs != null || rec.state != RecordingState.DONE || rec.transcriptText == null) SendOutcome.Skipped
+                else if (id > 0 && rec.id != id && targets.any { it.id == id }) SendOutcome.Skipped
+                else summarizeExtra(rec, row, g.settings.current())
+            },
+        )
+        for (wake in NetworkHold.afterSummaryPass(report.retryInMs != null, report.wifiWait)) when (wake) {
+            NetworkHold.Wake.SUMMARY_RETRY -> WorkScheduler.scheduleSummaryRetry(applicationContext, report.retryInMs ?: 0)
+            NetworkHold.Wake.SUMMARY_WIFI -> WorkScheduler.scheduleSummarizeOnWifi(applicationContext)
             else -> Unit
         }
+        if (report.resumeOthers) WorkScheduler.enqueueSummarizePending(applicationContext)
         // §6.1 트리거: a finished recording is backed up (debounced 2 min, KEEP).
-        if (primaryDone) WorkScheduler.backupIfActive(applicationContext, g.settings.current())
+        if (report.primaryDone) WorkScheduler.backupIfActive(applicationContext, g.settings.current())
         return Result.success()
     }
 
-    private fun bridgeAllowed(s: AppSettings) = UploadPolicy.bridgeAllowed(NetworkGate.isMetered(applicationContext), s.wifiOnly)
+    private fun bridgeAllowed(s: AppSettings) = UploadPolicy.bridgeAllowed(NetworkGate.route(applicationContext), s.wifiOnly)
 
-    private enum class Outcome { OK, RETRY, OFFLINE, WIFI }
+    private fun retryOutcome(e: Exception, autoRetry: Boolean): SendOutcome = when {
+        e is BridgeException.Offline -> SendOutcome.Offline
+        !autoRetry -> SendOutcome.Skipped
+        SummaryBackoff.bridgeWide(e) -> SendOutcome.BridgeStop((e as? BridgeException.Api)?.retryAfterSec)
+        else -> SendOutcome.Retry
+    }
 
     private suspend fun customs(): Map<Long, io.github.stopthinkingman.kirok.data.db.SummaryTemplateEntity> =
         g.db.summaryTemplates().active().associateBy { it.id }
 
     /** The recording's own summary: v2 state machine + projection. */
-    private suspend fun summarizePrimary(rec: RecordingEntity, s: AppSettings): Outcome {
-        if (rec.deletedAtMs != null) return Outcome.OK
+    private suspend fun summarizePrimary(rec: RecordingEntity, s: AppSettings): SendOutcome {
+        if (rec.deletedAtMs != null) return SendOutcome.Skipped
         val client = g.bridge(s)
         var row: SummaryEntity? = null
         try {
             if (!client.isConfigured) throw BridgeException.NotConfigured()
-            g.recordings.transition(rec.id, RecordingState.SUMMARIZING, "요약 중") ?: return Outcome.OK
+            g.recordings.transition(rec.id, RecordingState.SUMMARIZING, "요약 중") ?: return SendOutcome.Skipped
             val settings = if (rec.summaryTemplate.requiresNewBridge || s.defaultTemplate.requiresNewBridge) s else {
                 val caps = runCatching { client.health().capabilities }.getOrDefault(s.bridgeCapabilities)
                 if (caps != s.bridgeCapabilities) g.settings.setBridgeCapabilities(s, caps)
@@ -147,7 +133,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val reason = "PC 브리지가 선택한 템플릿을 지원하지 않습니다. 업데이트하거나 다른 템플릿을 선택해 주세요."
                 g.recordings.transition(rec.id, RecordingState.NEEDS_ACTION, reason)
                 Notifications.needsAction(applicationContext, rec.id, "요약 조치 필요 · ${rec.displayName}", reason)
-                return Outcome.OK
+                return SendOutcome.Skipped
             }
             val source = rec.sourceId?.let { g.db.watchSources().get(it) }
             val templates = customs()
@@ -157,7 +143,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (!g.settings.current().sameBridge(s)) {
                 g.recordings.transition(rec.id, RecordingState.SUMMARY_PENDING, "브리지 변경 · 요약 대기 중")
                 g.summaries.fail(row.id, "브리지 변경 · 요약 대기 중", pending = true)
-                return Outcome.RETRY
+                return SendOutcome.Retry
             }
             g.summaries.markRunning(row.id, built.request.idempotencyKey)
             val out = client.summarize(built.request) { jobId ->
@@ -169,7 +155,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             // Deleted meanwhile (tombstone) → dropped in the transaction, and nobody gets notified about it.
             val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true, requested = built.requested)
             if (saved != null) Notifications.summaryDone(applicationContext, rec.id, result.copy(title = saved.title ?: result.title))
-            return Outcome.OK
+            return SendOutcome.Sent
         } catch (e: CancellationException) {
             // Worker stopped (e.g. 10-minute limit): put it back in the queue; the bridge job keeps its key.
             withContext(NonCancellable) {
@@ -183,17 +169,13 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 g.recordings.transition(rec.id, RecordingState.SUMMARY_PENDING, "요약 대기 중")
                 row?.let { g.summaries.restore(it) }
             }
-            return Outcome.WIFI
+            return SendOutcome.Wifi
         } catch (e: Exception) {
             val d = SummaryFailurePolicy.decide(e)
             val moved = g.recordings.transition(rec.id, d.state, d.reasonKo)
             row?.let { g.summaries.fail(it.id, d.reasonKo, pending = d.state == RecordingState.SUMMARY_PENDING) }
             if (d.notifyUser && moved != null) Notifications.needsAction(applicationContext, rec.id, "요약 조치 필요 · ${rec.displayName}", d.reasonKo)
-            return when {
-                e is BridgeException.Offline -> Outcome.OFFLINE
-                d.autoRetry -> Outcome.RETRY
-                else -> Outcome.OK
-            }
+            return retryOutcome(e, d.autoRetry)
         }
     }
 
@@ -201,7 +183,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
      * Another template / a re-generation for a finished recording. The recording state never changes; a failure keeps
      * the previous result (chip shows 대기/실패), it never makes the recording "조치 필요".
      */
-    private suspend fun summarizeExtra(rec: RecordingEntity, row: SummaryEntity, s: AppSettings): Outcome {
+    private suspend fun summarizeExtra(rec: RecordingEntity, row: SummaryEntity, s: AppSettings): SendOutcome {
         val client = g.bridge(s)
         try {
             if (!client.isConfigured) throw BridgeException.NotConfigured()
@@ -212,36 +194,32 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val choice = SummaryPlanner.forKey(row.templateKey, caps) { templates[it] }
             if (choice == null) {
                 g.summaries.fail(row.id, "PC 브리지 업데이트 필요 또는 삭제된 템플릿", pending = false)
-                return Outcome.OK
+                return SendOutcome.Skipped
             }
             val built = buildRequest(rec, row, choice, verified)
-            g.summaries.markRunning(row.id, built.request.idempotencyKey) ?: return Outcome.OK
+            g.summaries.markRunning(row.id, built.request.idempotencyKey) ?: return SendOutcome.Skipped
             val out = client.summarize(built.request) { jobId -> g.summaries.setJob(row.id, jobId) }
             val fallback = if (choice.custom != null) RecordingType.CUSTOM else if (rec.source == RecordingSource.CALL) RecordingType.CALL else RecordingType.MEMO
             val result = SummaryParser.parse(out, fallback, rec.durationMs, built.maxU)
             g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = false)
-            return Outcome.OK
+            return SendOutcome.Sent
         } catch (e: CancellationException) {
             withContext(NonCancellable) { g.summaries.fail(row.id, "요약 대기 중", pending = true) }
             throw e
         } catch (e: BridgeException.WifiOnlyHold) {
             withContext(NonCancellable) { g.summaries.restore(row) } // W5: rate-limit marker and time kept
-            return Outcome.WIFI
+            return SendOutcome.Wifi
         } catch (e: Exception) {
             val d = SummaryFailurePolicy.decide(e)
             if (e is BridgeException.Api && e.code == io.github.stopthinkingman.kirok.network.bridge.BridgeErrorCodes.RATE_LIMITED) {
                 // Retried once an hour later, then FAILED (manual retry on the chip).
-                val cur = g.summaries.get(row.id) ?: return Outcome.OK
+                val cur = g.summaries.get(row.id) ?: return SendOutcome.Skipped
                 val again = !io.github.stopthinkingman.kirok.data.summaries.AutoRules.extraRateLimited(cur)
                 g.summaries.fail(row.id, if (again) io.github.stopthinkingman.kirok.data.summaries.AutoRules.RATE_LIMITED_REASON else io.github.stopthinkingman.kirok.data.summaries.AutoRules.RATE_LIMITED_FAILED, pending = again)
-                return if (again) Outcome.RETRY else Outcome.OK
+                return SendOutcome.BridgeStop(e.retryAfterSec)
             }
             g.summaries.fail(row.id, d.reasonKo, pending = d.state == RecordingState.SUMMARY_PENDING)
-            return when {
-                e is BridgeException.Offline -> Outcome.OFFLINE
-                d.autoRetry -> Outcome.RETRY
-                else -> Outcome.OK
-            }
+            return retryOutcome(e, d.autoRetry)
         }
     }
 
@@ -290,6 +268,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     companion object {
+        private val PRIMARY_STATES = setOf(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING, RecordingState.RETRYING)
         const val STALE_SUMMARIZING_MS = 15 * 60 * 1000L
     }
 }

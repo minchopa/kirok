@@ -6,6 +6,7 @@ import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
 import io.github.stopthinkingman.kirok.data.db.SpeakerVoiceEntity
 import io.github.stopthinkingman.kirok.data.db.VoiceProfileEntity
 import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
+import io.github.stopthinkingman.kirok.data.search.SearchIndexer
 import kotlinx.coroutines.flow.Flow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -17,6 +18,7 @@ class VoiceNameTaken(message: String = "이미 같은 이름의 목소리가 있
  * Room transaction. Profiles are only created by explicit user actions (alias save / self enrollment / merge).
  */
 class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = System::currentTimeMillis) {
+    private val index = SearchIndexer(db)
     companion object {
         const val MAX_SAMPLES_PER_PROFILE = 8
         const val MAX_NAME = 30
@@ -99,7 +101,10 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         db.voiceProfiles().update(cur.copy(name = name, updatedAtMs = now))
         val recordingIds = db.speakerAliases().recordingIdsForProfile(profileId)
         db.speakerAliases().renameVoiceAliases(profileId, name)
-        if (recordingIds.isNotEmpty()) db.recordings().bumpTranscriptRev(recordingIds, now)
+        if (recordingIds.isNotEmpty()) {
+            db.recordings().bumpTranscriptRev(recordingIds, now)
+            recordingIds.forEach { index.refresh(it) }
+        }
     }
 
     suspend fun deleteProfile(profileId: Long) = db.withTransaction {
@@ -166,6 +171,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         val now = clock()
         db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId))
         db.recordings().bumpTranscriptRev(listOf(recordingId), now)
+        index.refresh(recordingId)
     }
 
     suspend fun acceptCandidate(recordingId: Long, speaker: String, profileId: Long) = db.withTransaction {
@@ -174,6 +180,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         db.speakerVoices().setDecision(recordingId, speaker, VoiceMatcher.DECISION_AUTO)
         db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, profile.name, "voice", profileId))
         db.recordings().bumpTranscriptRev(listOf(recordingId), now)
+        index.refresh(recordingId)
     }
 
     suspend fun rejectCandidate(recordingId: Long, speaker: String) {
@@ -209,6 +216,7 @@ class VoiceStore(private val db: AppDatabase, private val clock: () -> Long = Sy
         db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId))
         if (decision != null) db.speakerVoices().setDecision(recordingId, speaker, decision)
         db.recordings().bumpTranscriptRev(listOf(recordingId), now)
+        index.refresh(recordingId)
         profileId
     }
 

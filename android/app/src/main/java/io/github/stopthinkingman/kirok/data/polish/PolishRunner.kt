@@ -7,7 +7,7 @@ import io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance
 import io.github.stopthinkingman.kirok.network.bridge.PolishRequest
 import io.github.stopthinkingman.kirok.network.bridge.PolishUtteranceWire
 
-data class PolishProgress(val doneBatches: Int, val totalBatches: Int, val rejected: Int)
+data class PolishProgress(val doneBatches: Int, val totalBatches: Int, val rejected: Int, val skippedLong: Int = 0)
 
 /**
  * Runs the batches of one recording sequentially (one request in flight, so a long polish never holds more than one
@@ -28,12 +28,14 @@ class PolishRunner(
         progress: (PolishProgress) -> Unit = {},
     ): PolishProgress {
         val dao = db.polished()
-        val batches = PolishRules.batches(list, dao.list(recordingId))
+        val done = dao.list(recordingId)
+        val batches = PolishRules.batches(list, done)
+        val skipped = PolishRules.skippedLong(list, done)
         val terms = db.glossary().all()
         var rejected = 0
-        progress(PolishProgress(0, batches.size, 0))
+        progress(PolishProgress(0, batches.size, 0, skipped))
         for ((i, batch) in batches.withIndex()) {
-            if (!mayBridge()) throw PausedForWifi(PolishProgress(i, batches.size, rejected))
+            if (!mayBridge()) throw PausedForWifi(PolishProgress(i, batches.size, rejected, skipped))
             val req = PolishRequest(
                 idempotencyKey = PolishRules.idempotencyKey(audioSha, batch),
                 utterances = PolishRules.wire(batch),
@@ -42,9 +44,9 @@ class PolishRunner(
             )
             val result = PolishRules.validate(batch, call(req))
             if (result == null) rejected++ else save(recordingId, PolishRules.rows(recordingId, batch, result, clock()))
-            progress(PolishProgress(i + 1, batches.size, rejected))
+            progress(PolishProgress(i + 1, batches.size, rejected, skipped))
         }
-        return PolishProgress(batches.size, batches.size, rejected)
+        return PolishProgress(batches.size, batches.size, rejected, skipped)
     }
 
     /** Dropped silently when the recording was deleted meanwhile (its rows would only be purged again). */

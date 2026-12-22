@@ -3,6 +3,7 @@ package io.github.stopthinkingman.kirok
 import io.github.stopthinkingman.kirok.data.budget.NetworkHold
 import io.github.stopthinkingman.kirok.data.budget.NetworkHold.Wake
 import io.github.stopthinkingman.kirok.data.budget.WifiWait
+import io.github.stopthinkingman.kirok.data.db.ListSql
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.SummaryEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
@@ -85,12 +86,20 @@ class NetworkHoldTest {
             dateAddedSec = 1, state = st, transcriptText = t, interactionId = i,
         )
         val rows = listOf(
+            r(9, RecordingState.QUEUED).copy(deletedAtMs = 1), r(10, RecordingState.SUMMARY_PENDING), r(11, RecordingState.QUEUED, "t"),
             r(1, RecordingState.QUEUED), r(2, RecordingState.RETRYING), r(3, RecordingState.SUMMARY_PENDING, "t"),
             r(4, RecordingState.TRANSCRIBED, "t"), r(5, RecordingState.DONE, "t"), r(6, RecordingState.SKIPPED),
             // A submitted job is only polled (not held): not counted.
             r(7, RecordingState.QUEUED, i = "interactions/1"),
             r(8, RecordingState.NEEDS_ACTION),
         )
-        assertEquals(4, WifiWait.waitingCount(rows))
+        BackupTestDb().use { db ->
+            rows.forEach { e ->
+                BackupSamples.recording(db, e.id, deleted = e.deletedAtMs, transcript = null)
+                db.exec("UPDATE recordings SET state = ?, transcriptText = ?, interactionId = ? WHERE id = ?",
+                    listOf(e.state.name, e.transcriptText, e.interactionId, e.id))
+            }
+            assertEquals(4L, (db.query(ListSql.WIFI_WAIT_COUNT).single().values.single() as Number).toLong())
+        }
     }
 }

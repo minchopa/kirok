@@ -1,6 +1,8 @@
 package io.github.stopthinkingman.kirok.worker
 
 import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.provider.MediaStore
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -13,6 +15,8 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import io.github.stopthinkingman.kirok.data.budget.WifiKick
+import io.github.stopthinkingman.kirok.util.NetworkGate
 import java.util.concurrent.TimeUnit
 
 object WorkScheduler {
@@ -20,10 +24,14 @@ object WorkScheduler {
     const val PERIODIC_SCAN = "periodic-scan"
     const val SCAN_NOW = "scan-now"
     const val SUMMARIZE_PENDING = "summarize-pending"
+    /** Before v0.10: the retry pass itself ran under this name. Still cancelled for a restore. */
     const val SUMMARIZE_RETRY = "summarize-retry"
-    /** v3.1: wakes the summary queue once an unmetered network is up (Wi-Fi only held summaries). */
+    /** The timer of the next summary retry; only wakes [SUMMARIZE_PENDING], so replacing it never stops a request. */
+    const val SUMMARIZE_RETRY_KICK = "summarize-retry-kick"
+    /** v3.1: wakes the summary queue once Wi-Fi is up (Wi-Fi only held summaries). */
     const val SUMMARIZE_WIFI_KICK = "summarize-wifi-kick"
     const val KEY_RECORDING_ID = "recording_id"
+    const val KEY_MANUAL = "manual"
     const val BACKUP = "kirok_backup"
     const val BACKUP_WIFI_KICK = "kirok_backup_wifi"
     /** A separate name: a KEEP enqueue on [BACKUP] from inside the running backup would be dropped by WorkManager. */
@@ -119,24 +127,47 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.CHARGE_KICK_NAME, ExistingWorkPolicy.KEEP, req)
     }
 
-    /** Re-runs the queue once an unmetered network is available (large files held back on cellular). */
-    fun scheduleTranscribeOnUnmetered(context: Context) {
-        val req = OneTimeWorkRequestBuilder<TranscribeKickWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.WIFI_KICK_NAME, ExistingWorkPolicy.KEEP, req)
+    /**
+     * [WifiKick] as a WorkManager constraint. Wi-Fi/Ethernet is asked for by transport; NOT_VPN (a builder default) is
+     * dropped so Tailscale on Wi-Fi counts when it reports itself unmetered. While the process lives WorkManager matches
+     * every connected network, so the Wi-Fi itself meets this whatever the VPN reports, and even when it is not the route
+     * ([WifiKick.fires]). Otherwise the system's JobScheduler decides, and the 15-minute pass is the safety net.
+     */
+    private fun kickConstraints(need: WifiKick.Need): Constraints = when (need) {
+        WifiKick.Need.UNMETERED -> Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
+        WifiKick.Need.WIFI -> Constraints.Builder().setRequiredNetworkRequest(
+            NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build(),
+            NetworkType.UNMETERED,
+        ).build()
     }
 
+    /** [minDelayMs]: past the current run. REPLACE: the kick only enqueues a queue, and the needed network may have changed. */
+    private inline fun <reified W : CoroutineWorker> scheduleKick(context: Context, name: String, wifiOnly: Boolean, minDelayMs: Long = 0) {
+        val need = WifiKick.need(wifiOnly)
+        val req = OneTimeWorkRequestBuilder<W>()
+            .setConstraints(kickConstraints(need))
+            .setInitialDelay(maxOf(minDelayMs, WifiKick.delayMs(need, NetworkGate.active(context), NetworkGate.connected(context))), TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Re-runs the queue once the held items may go: Wi-Fi ([wifiOnly]) or any unmetered network (cellular size limit). */
+    fun scheduleTranscribeOnWifi(context: Context, wifiOnly: Boolean) =
+        scheduleKick<TranscribeKickWorker>(context, TranscribeQueue.WIFI_KICK_NAME, wifiOnly)
+
     /**
-     * v3.1 §1.5: same shape as [scheduleTranscribeOnUnmetered]. The summary worker itself never carries an UNMETERED
+     * v3.1 §1.5: same shape as [scheduleTranscribeOnWifi]. The summary worker itself never carries a Wi-Fi
      * constraint (a network change would stop it mid-request, §1.4); only this tiny kick does.
      */
-    fun scheduleSummarizeOnUnmetered(context: Context) {
-        val req = OneTimeWorkRequestBuilder<SummarizeKickWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(SUMMARIZE_WIFI_KICK, ExistingWorkPolicy.KEEP, req)
-    }
+    fun scheduleSummarizeOnWifi(context: Context) =
+        scheduleKick<SummarizeKickWorker>(context, SUMMARIZE_WIFI_KICK, wifiOnly = true)
 
     /** Right after the Wi-Fi-only switch changed (or Wi-Fi came up): both queues re-decide per item. */
     fun onNetworkPolicyChanged(context: Context) {
@@ -183,14 +214,9 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(BACKUP_FOLLOWUP, ExistingWorkPolicy.REPLACE, req)
     }
 
-    /** Held by Wi-Fi only: one more automatic run once an unmetered network is up (delayed past the current run). */
-    fun scheduleBackupOnUnmetered(context: Context) {
-        val req = OneTimeWorkRequestBuilder<BackupKickWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
-            .setInitialDelay(1, TimeUnit.MINUTES)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(BACKUP_WIFI_KICK, ExistingWorkPolicy.KEEP, req)
-    }
+    /** Held by the network gate: one more automatic run once the needed network is up (delayed past the current run). */
+    fun scheduleBackupOnWifi(context: Context, wifiOnly: Boolean) =
+        scheduleKick<BackupKickWorker>(context, BACKUP_WIFI_KICK, wifiOnly, minDelayMs = 60_000)
 
     fun enqueueRestoreAudio(context: Context, download: Boolean, unmetered: Boolean = false) {
         val req = OneTimeWorkRequestBuilder<RestoreAudioWorker>()
@@ -239,14 +265,9 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(GDRIVE_FOLLOWUP, ExistingWorkPolicy.REPLACE, req)
     }
 
-    /** Held by Wi-Fi only: one more automatic run once an unmetered network is up. */
-    fun scheduleDriveOnUnmetered(context: Context) {
-        val req = OneTimeWorkRequestBuilder<DriveBackupKickWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
-            .setInitialDelay(1, TimeUnit.MINUTES)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(GDRIVE_WIFI_KICK, ExistingWorkPolicy.KEEP, req)
-    }
+    /** Held by the network gate: one more automatic run once the needed network is up. */
+    fun scheduleDriveOnWifi(context: Context, wifiOnly: Boolean) =
+        scheduleKick<DriveBackupKickWorker>(context, GDRIVE_WIFI_KICK, wifiOnly, minDelayMs = 60_000)
 
     /** On-device transcription model install (supports + model, SHA-256 verified, safely extracted). */
     fun enqueueModelDownload(context: Context, id: String) {
@@ -265,7 +286,7 @@ object WorkScheduler {
 
     /** Unique works cancelled while a restore writes the DB (§6.4 ①), plus the Drive ones (§4.3). */
     val RESTORE_CANCEL_WORKS = listOf(
-        TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
+        TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SUMMARIZE_RETRY_KICK, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
         GDRIVE_BACKUP, GDRIVE_FOLLOWUP,
     )
 
@@ -282,10 +303,11 @@ object WorkScheduler {
         if (background) scheduleBackground(context)
     }
 
-    fun enqueueSummarize(context: Context, recordingId: Long) {
+    /** [manual]: the user asked for this recording now; it does not wait for the retry time (SummaryPass). */
+    fun enqueueSummarize(context: Context, recordingId: Long, manual: Boolean = false) {
         val req = OneTimeWorkRequestBuilder<SummarizeWorker>()
             .setConstraints(connected)
-            .setInputData(workDataOf(KEY_RECORDING_ID to recordingId))
+            .setInputData(workDataOf(KEY_RECORDING_ID to recordingId, KEY_MANUAL to manual))
             .addTag("summarize")
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("summarize-$recordingId", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
@@ -297,13 +319,19 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(SUMMARIZE_PENDING, ExistingWorkPolicy.KEEP, req)
     }
 
-    /** Delayed retry after the bridge was unreachable; waits for connectivity as well. */
-    fun scheduleSummaryRetry(context: Context, delayMinutes: Long = 5) {
-        val req = OneTimeWorkRequestBuilder<SummarizeWorker>()
+    /** A kick fired: one more pass after a running one, whose list may be older than the newest recording. */
+    fun appendSummarizePending(context: Context) {
+        val req = OneTimeWorkRequestBuilder<SummarizeWorker>().setConstraints(connected).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(SUMMARIZE_PENDING, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    /** Next retry of all pending summaries (the newest time wins); waits for connectivity as well. */
+    fun scheduleSummaryRetry(context: Context, delayMs: Long) {
+        val req = OneTimeWorkRequestBuilder<SummarizeKickWorker>()
             .setConstraints(connected)
-            .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(SUMMARIZE_RETRY, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+        WorkManager.getInstance(context).enqueueUniqueWork(SUMMARIZE_RETRY_KICK, ExistingWorkPolicy.REPLACE, req)
     }
 }
 
@@ -318,7 +346,7 @@ class TranscribeKickWorker(context: Context, params: WorkerParameters) : Corouti
 /** Tiny kick worker: only wakes the pending-summary pass (never summarizes itself). */
 class SummarizeKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        WorkScheduler.enqueueSummarizePending(applicationContext)
+        WorkScheduler.appendSummarizePending(applicationContext)
         return Result.success()
     }
 }

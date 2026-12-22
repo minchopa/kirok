@@ -50,15 +50,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.stopthinkingman.kirok.data.budget.Money
-import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.export.ExportFiles
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
+import io.github.stopthinkingman.kirok.data.search.HitField
+import io.github.stopthinkingman.kirok.data.search.SearchField
+import io.github.stopthinkingman.kirok.data.search.SearchHit
+import io.github.stopthinkingman.kirok.data.search.SearchHits
+import io.github.stopthinkingman.kirok.data.search.SearchQuery
 import io.github.stopthinkingman.kirok.ui.common.Format
 import io.github.stopthinkingman.kirok.ui.common.StateBadge
 import io.github.stopthinkingman.kirok.ui.components.ButtonSize
@@ -103,6 +113,7 @@ fun HomeScreen(
     openFolders: (() -> Unit)? = null,
     openAsk: ((List<Long>) -> Unit)? = null,
     openIndex: (() -> Unit)? = null,
+    openSearchResult: ((Long, Long?, String) -> Unit)? = null,
     vm: HomeViewModel = viewModel(),
 ) {
     val c = Gt.colors
@@ -110,6 +121,8 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val lists by vm.lists.collectAsState()
     val query by vm.query.collectAsState()
+    val searchField by vm.searchField.collectAsState()
+    val hits by vm.hits.collectAsState()
     val filter by vm.filter.collectAsState()
     val spent by vm.spentMicros.collectAsState()
     val bridge by vm.bridge.collectAsState()
@@ -149,7 +162,7 @@ fun HomeScreen(
     BackHandler(enabled = selecting) { vm.clearSelection() }
     BackHandler(enabled = !selecting && searchOpen) { searchOpen = false; vm.query.value = "" }
 
-    fun requestDelete(rows: List<RecordingEntity>) {
+    fun requestDelete(rows: List<RecordingListItem>) {
         if (rows.isEmpty()) return
         val label = if (rows.size == 1) "'${rows[0].title ?: rows[0].displayName}'" else "녹음 ${rows.size}개"
         deleteRequest = DeleteRequest(rows.map { it.id }, label)
@@ -201,11 +214,23 @@ fun HomeScreen(
                     val ids = selection.toList()
                     scope.launch {
                         try {
-                            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                ExportFiles.write(context, "녹음-${System.nanoTime()}.md", vm.shareText(ids).toByteArray())
+                            val text = vm.shareText(ids)
+                            if (text.isBlank()) {
+                                snackbar.showSnackbar("공유할 내용이 없어요")
+                                return@launch
                             }
-                            ExportFiles.shareFile(context, file, "text/markdown", "녹음 ${ids.size}개")
-                        } catch (e: java.io.IOException) {
+                            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                ExportFiles.writeUnique(
+                                    context,
+                                    io.github.stopthinkingman.kirok.data.export.ExportFormatter.fileName("녹음 ${ids.size}개", "md"),
+                                    text.toByteArray(),
+                                )
+                            }
+                            val ok = ExportFiles.shareFile(context, file, "text/markdown", "녹음 ${ids.size}개")
+                            if (!ok) snackbar.showSnackbar("공유할 수 있는 앱이 없어요")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             snackbar.showSnackbar("공유 파일을 만들지 못했습니다")
                         }
                     }
@@ -236,6 +261,15 @@ fun HomeScreen(
                 if (searchOpen) item(key = "search") {
                     LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
                     GtSearchField(query, { vm.query.value = it }, "전사문·요약·메모 검색", Modifier.padding(top = GtSpace.sm), searchFocus)
+                }
+                if (query.isNotBlank()) item(key = "search-fields") {
+                    LazyRow(Modifier.fillMaxWidth().padding(vertical = GtSpace.xs), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+                        SearchField.entries.forEach { f ->
+                            item(key = f.name) {
+                                GtChip(f.labelKo, searchField == f, { vm.searchField.value = f })
+                            }
+                        }
+                    }
                 }
                 item(key = "filters") {
                     val label = when (val c = collectionFilter) {
@@ -277,7 +311,11 @@ fun HomeScreen(
                         GtBanner(title, body, tone = Tone.WARNING, actionText = action, onAction = openSettings, modifier = Modifier.padding(top = GtSpace.md))
                     }
                 }
-                val cardArgs = CardArgs(selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting)
+                val cardArgs = CardArgs(
+                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting,
+                    query = query.trim(), searching = query.isNotBlank(), hits = hits,
+                    openResult = { id, tMs, q -> openSearchResult?.invoke(id, tMs, q) ?: openDetail(id) },
+                )
                 if (lists.pinned.isNotEmpty()) {
                     item(key = "h-pinned") { GtSectionHeader("고정됨", count = lists.pinned.size) }
                     cards(lists.pinned, cardArgs)
@@ -383,14 +421,20 @@ private data class CardArgs(
     val selection: Set<Long>,
     val selectedId: Long?,
     val vm: HomeViewModel,
-    val requestDelete: (List<RecordingEntity>) -> Unit,
+    val requestDelete: (List<RecordingListItem>) -> Unit,
     val openDetail: (Long) -> Unit,
     val wifiWaiting: Boolean = false,
+    val query: String = "",
+    val searching: Boolean = false,
+    val hits: Map<Long, SearchHit> = emptyMap(),
+    val openResult: (Long, Long?, String) -> Unit = { id, _, _ -> openDetail(id) },
 )
 
-private fun LazyListScope.cards(rows: List<RecordingEntity>, a: CardArgs, processable: Boolean = false) {
+private fun LazyListScope.cards(rows: List<RecordingListItem>, a: CardArgs, processable: Boolean = false) {
     items(rows, key = { it.id }) { r ->
         val selecting = a.selection.isNotEmpty()
+        val hit = if (a.searching) a.hits[r.id] else null
+        LaunchedEffect(r.id, a.query, a.searching) { if (a.searching) a.vm.requestHit(r.id) }
         SwipeRow(
             enabled = !selecting,
             starred = r.starred,
@@ -402,12 +446,18 @@ private fun LazyListScope.cards(rows: List<RecordingEntity>, a: CardArgs, proces
                 selecting = selecting,
                 checked = r.id in a.selection,
                 highlighted = r.id == a.selectedId,
-                onClick = { if (selecting) a.vm.toggleSelect(r.id) else a.openDetail(r.id) },
+                onClick = {
+                    if (selecting) a.vm.toggleSelect(r.id)
+                    else if (a.searching) a.openResult(r.id, hit?.tMs, a.query)
+                    else a.openDetail(r.id)
+                },
                 onLongClick = { if (selecting) a.vm.toggleSelect(r.id) else a.vm.startSelection(r.id) },
                 onStar = { a.vm.toggleStar(listOf(r.id)) },
                 // A restored row without its audio cannot be transcribed (B5): no button, the detail screen links audio.
-                onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r)) ({ a.vm.processSkipped(r.id) }) else null,
+                onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) ({ a.vm.processSkipped(r.id) }) else null,
                 wifiWaiting = a.wifiWaiting,
+                searchQuery = if (a.searching) a.query else "",
+                searchHit = hit,
             )
         }
         Spacer(Modifier.height(GtSpace.cardGap))
@@ -449,7 +499,7 @@ private fun SwipeRow(enabled: Boolean, starred: Boolean, onDelete: () -> Unit, o
 
 @Composable
 private fun RecordingCard(
-    r: RecordingEntity,
+    r: RecordingListItem,
     selecting: Boolean,
     checked: Boolean,
     highlighted: Boolean,
@@ -458,6 +508,8 @@ private fun RecordingCard(
     onStar: () -> Unit,
     onProcess: (() -> Unit)?,
     wifiWaiting: Boolean = false,
+    searchQuery: String = "",
+    searchHit: SearchHit? = null,
 ) {
     val c = Gt.colors
     GtCard(selected = checked || highlighted, onClick = onClick, onLongClick = onLongClick) {
@@ -489,11 +541,15 @@ private fun RecordingCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (r.state != RecordingState.DONE) StateBadge(r.state)
-                    if (!r.userNote.isNullOrBlank()) GtIcon(GtIcons.editNote, "메모 있음", tint = c.textSecondary, size = 16.dp)
+                    if (r.hasNote) GtIcon(GtIcons.editNote, "메모 있음", tint = c.textSecondary, size = 16.dp)
                 }
                 val line = if (r.state == RecordingState.DONE) r.summaryFirstLine
                 else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting) ?: r.summaryFirstLine
-                line?.let { Text(it, style = Gt.type.supporting, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                if (searchHit != null && searchQuery.isNotBlank()) {
+                    SearchHitLine(searchHit, searchQuery, c.warningMuted)
+                } else {
+                    line?.let { Text(it, style = Gt.type.supporting, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                }
                 if (r.todoCount > 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     GtIcon(GtIcons.checkboxOn, null, tint = c.textSecondary, size = 16.dp)
                     Text("할 일 ${r.todoCount}", style = Gt.type.caption, color = c.textSecondary)
@@ -501,6 +557,42 @@ private fun RecordingCard(
                 if (onProcess != null && !selecting) GtButton("처리하기", onProcess, variant = ButtonVariant.Secondary, size = ButtonSize.Sm)
             }
         }
+    }
+}
+
+@Composable
+private fun SearchHitLine(hit: SearchHit, query: String, highlight: androidx.compose.ui.graphics.Color) {
+    val c = Gt.colors
+    val label = when (hit.field) {
+        HitField.TRANSCRIPT -> hit.tMs?.let { "전사 ${TranscriptFormatter.timestamp(it)}" } ?: "전사"
+        HitField.SUMMARY -> "요약"
+        HitField.NOTE -> "메모"
+        HitField.MOMENT -> "표시·사진"
+        HitField.TITLE -> "제목"
+        HitField.SPEAKER_TAG -> "화자·태그"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = Gt.type.caption, color = c.textSecondary)
+        if (hit.moreCount > 0) Text("외 ${hit.moreCount}곳", style = Gt.type.caption, color = c.textSecondary)
+    }
+    if (hit.snippet.isNotEmpty()) {
+        val tokens = SearchQuery.tokens(query)
+        val ranges = (if (hit.ranges.isNotEmpty()) hit.ranges else SearchHits.matchRanges(hit.snippet, tokens))
+            .filter { it.first >= 0 && it.last < hit.snippet.length && it.first <= it.last }
+            .sortedWith(compareBy({ it.first }, { it.last }))
+        val annotated = buildAnnotatedString {
+            var pos = 0
+            for (range in ranges) {
+                if (range.first < pos) continue
+                if (range.first > pos) append(hit.snippet.substring(pos, range.first))
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, background = highlight)) {
+                    append(hit.snippet.substring(range.first, range.last + 1))
+                }
+                pos = range.last + 1
+            }
+            if (pos < hit.snippet.length) append(hit.snippet.substring(pos))
+        }
+        Text(annotated, style = Gt.type.supporting, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

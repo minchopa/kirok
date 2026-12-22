@@ -26,6 +26,9 @@ func UpdateHealth(st []Status) {
 	providerState.health = make(map[string]Status, len(st))
 	for _, s := range st {
 		providerState.health[s.Name] = s
+		if s.Unconfirmed {
+			continue // says nothing new about the last error
+		}
 		if s.Error != "" {
 			providerState.lastErr[s.Name] = s.Error
 		} else {
@@ -78,12 +81,12 @@ func Decorate(st []Status) []Status {
 }
 
 // SkipReason reports whether a provider should be skipped based on the last self-check
-// (missing binary, version failure, or not logged in).
+// (missing binary, version failure, or not logged in). An unconfirmed check never skips.
 func SkipReason(name string) (code, message string, skip bool) {
 	providerState.mu.Lock()
 	defer providerState.mu.Unlock()
 	s, ok := providerState.health[name]
-	if !ok || !s.Enabled {
+	if !ok || !s.Enabled || s.Unconfirmed {
 		return "", "", false
 	}
 	if s.LoggedIn != nil && !*s.LoggedIn {

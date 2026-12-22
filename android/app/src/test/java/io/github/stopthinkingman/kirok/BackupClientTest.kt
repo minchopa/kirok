@@ -87,6 +87,7 @@ class BackupClientTest {
                         commits++
                         MockResponse().setResponseCode(if (commits == 1) 201 else 200).setBody("""{"status":"committed","replaced":${commits > 1}}""")
                     }
+                    request.method == "DELETE" && path.startsWith("/v1/backups/sets/") -> MockResponse().setBody("""{"status":"deleted"}""")
                     else -> MockResponse().setResponseCode(404).setBody("""{"error_code":"not_found"}""")
                 }
             }
@@ -113,6 +114,91 @@ class BackupClientTest {
         assertTrue(sha in stored)
     }
 
+    /** The audio's own Wi-Fi-only switch is asked again after the `429 busy` wait. */
+    @Test
+    fun audioRetryIsHeldWhenItsSwitchRefuses() = runBlocking {
+        val server = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429).setBody("""{"error_code":"busy"}""")
+            .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.CONTINUE_ALWAYS)); start() }
+        var onWifi = true
+        val c = BackupClient(OkHttpClient(), server.url("/").toString(), "tok-123", sleep = { onWifi = false })
+        val bytes = ByteArray(10)
+        val e = runCatching { c.putAudio(BackupFormat.sha256(bytes), 10, { onWifi }) { ByteArrayInputStream(bytes) } }.exceptionOrNull()
+        assertTrue("$e", e is io.github.stopthinkingman.kirok.network.bridge.BridgeException.WifiOnlyHold)
+        assertEquals(1, server.requestCount)
+        server.shutdown()
+    }
+
+    /** "Wi‑Fi에서만" off, the audio's own switch on. Runs one PUT and returns how many PUTs reached the bridge, and the error. */
+    private fun putWithAudioSwitch(audio: Boolean, http: OkHttpClient, onWifi: () -> Boolean): Pair<Int, Throwable?> = runBlocking {
+        requests.clear()
+        val bytes = byteArrayOf(4, 5, 6)
+        val sha = BackupFormat.sha256(bytes)
+        val c = BackupClient(http, server.url("/").toString(), "tok-123", sendAllowed = { true }, sleep = {})
+        val error = runCatching {
+            runCatching { c.list() } // leaves a pooled connection: only its failure is repeated
+            if (audio) c.putAudio(sha, 3, { onWifi() }) { ByteArrayInputStream(bytes) }
+            else c.putObject(sha, tmp.newFile().apply { writeBytes(bytes) })
+        }.exceptionOrNull()
+        requests.count { it.method == "PUT" } to error
+    }
+
+    @Test
+    fun audioSwitchIsAskedAgainAfterConnecting() {
+        for (audio in listOf(true, false)) {
+            var onWifi = true
+            // No pooling, so the PUT connects by itself; Wi-Fi goes away once that connection is up.
+            var connections = 0
+            val http = OkHttpClient.Builder().connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.NANOSECONDS))
+                .eventListener(object : okhttp3.EventListener() {
+                    override fun connectionAcquired(call: okhttp3.Call, connection: okhttp3.Connection) {
+                        if (call.request().method == "PUT") { connections++; onWifi = false }
+                    }
+                }).build()
+            val (puts, error) = putWithAudioSwitch(audio, http) { onWifi }
+            assertEquals("connected", 1, connections)
+            if (audio) assertTrue("$error", error is BridgeException.WifiOnlyHold) else assertNull(error)
+            assertEquals("audio=$audio", if (audio) 0 else 1, puts)
+        }
+    }
+
+    /** OkHttp repeats these by itself; the repeated audio PUT is refused, any other object passes. */
+    @Test
+    fun audioSwitchIsAskedForResendsByOkHttp() {
+        val normal = server.dispatcher
+        val repeats: Map<String, () -> MockResponse> = mapOf(
+            "307" to { MockResponse().setResponseCode(307).setHeader("Location", "/v1/backups/objects/${BackupFormat.sha256(byteArrayOf(4, 5, 6))}") },
+            "308" to { MockResponse().setResponseCode(308).setHeader("Location", "/v1/backups/objects/${BackupFormat.sha256(byteArrayOf(4, 5, 6))}") },
+            "408" to { MockResponse().setResponseCode(408) },
+            "503" to { MockResponse().setResponseCode(503).setHeader("Retry-After", "0") },
+            "dead connection" to { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) },
+        )
+        for ((name, answer) in repeats) for (audio in listOf(true, false)) for (change in listOf(true, false)) {
+            var onWifi = true
+            var first = true
+            server.dispatcher = object : ContinueDispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.method != "PUT" || !first) return normal.dispatch(request)
+                    first = false
+                    requests += request
+                    if (change) onWifi = false
+                    return answer()
+                }
+            }
+            val (puts, error) = putWithAudioSwitch(audio, OkHttpClient()) { onWifi }
+            val where = "$name audio=$audio change=$change"
+            if (audio && change) assertTrue("$where: $error", error is BridgeException.WifiOnlyHold) else assertNull(where, error)
+            assertEquals(where, if (audio && change) 1 else 2, puts)
+        }
+        server.dispatcher = normal
+    }
+
+    /** Removing the PC copy carries no content: it works on any network, like the bridge's list. */
+    @Test
+    fun deleteSetPassesWithoutWifi() = runBlocking {
+        client { false }.deleteSet("a".repeat(32))
+        assertEquals(listOf("DELETE /v1/backups/sets/${"a".repeat(32)}"), requests.map { "${it.method} ${it.path}" })
+    }
+
     private fun db(vararg audio: ByteArray): BackupTestDb {
         val db = BackupTestDb()
         audio.forEachIndexed { i, a -> recording(db, i + 1L, sha = BackupFormat.sha256(a), uri = "content://media/external/audio/media/${i + 1}") }
@@ -136,7 +222,7 @@ class BackupClientTest {
         pc.run(PcBackup.Options(DeviceInfo("a".repeat(32)), null, lastSnapshot)) to asked
     }
 
-    /** Red-team P1: turning "첨부 사진도 백업" off must not reuse cached units that still reference the photos. */
+    /** Review P1: turning "첨부 사진도 백업" off must not reuse cached units that still reference the photos. */
     @Test
     fun photosOffReSerializesCachedUnitsAndSendsNoPhoto() {
         val db = db(byteArrayOf(1, 2, 3))

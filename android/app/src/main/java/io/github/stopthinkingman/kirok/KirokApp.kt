@@ -59,6 +59,14 @@ class KirokApp : Application() {
             // §5.3: a recording whose process died is wrapped into M4A and listed as "복구된 녹음".
             runCatching { io.github.stopthinkingman.kirok.recorder.RecorderRecovery.run(this@KirokApp) }
             ExportFiles.cleanup(this@KirokApp)
+            // v0.10.0: one-shot searchExtra backfill after upgrade. Skipped during a restore; failure retries next start.
+            runCatching {
+                val cur = graph.settings.current()
+                if (!cur.searchExtraV1 && !cur.restoreInProgress) {
+                    graph.searchIndexer.backfill()
+                    graph.settings.setSearchExtraV1(true)
+                }
+            }
             val s = graph.settings.current()
             // Background detection only runs once the user has agreed to data transfer.
             if (s.consentGiven && s.onboardingDone) {
@@ -72,18 +80,10 @@ class KirokApp : Application() {
             if (runnableRows.isNotEmpty() && (hasOnDeviceJob || s.sttEngine == io.github.stopthinkingman.kirok.network.stt.SttEngineId.ON_DEVICE || (s.consentGiven && s.onboardingDone))) {
                 WorkScheduler.enqueueTranscribe(this@KirokApp, androidx.work.ExistingWorkPolicy.KEEP)
             }
-            // Delete on-device checkpoints whose recording is no longer runnable (deleted/finished) or are stale.
+            // Delete on-device checkpoints no recording refers to any more (finished or deleted).
             runCatching {
-                val activeIds = runnableRows.mapNotNull { row ->
-                    row.interactionId?.takeIf { it.startsWith("dev:") }?.removePrefix("dev:")
-                }.toSet()
-                val jobsDir = java.io.File(filesDir, "stt-jobs")
-                val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
-                jobsDir.listFiles()?.forEach { f ->
-                    val id = f.name.removeSuffix(".json").removeSuffix(".json.tmp")
-                    if (!f.name.endsWith(".json") && !f.name.endsWith(".json.tmp")) return@forEach
-                    if (id !in activeIds || f.lastModified() < cutoff) f.delete()
-                }
+                io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(filesDir, "stt-jobs"))
+                    .sweepOrphans(System.currentTimeMillis()) { graph.recordings.onDeviceJobRefs() }
             }
         }
         registerNetworkRecovery()
@@ -101,11 +101,12 @@ class KirokApp : Application() {
             }
         })
         // v3.1 §5-1: with a VPN (Tailscale) as the default network, joining Wi-Fi may not change the default network,
-        // and WorkManager's UNMETERED kicks may never fire. While the process lives, an unmetered Wi-Fi coming up wakes
+        // and WorkManager's Wi-Fi kicks may never fire. While the process lives, an unmetered Wi-Fi/Ethernet coming up wakes
         // both queues; the workers decide per item again ([io.github.stopthinkingman.kirok.util.NetworkGate]).
         runCatching {
             val wifi = android.net.NetworkRequest.Builder()
                 .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 .build()

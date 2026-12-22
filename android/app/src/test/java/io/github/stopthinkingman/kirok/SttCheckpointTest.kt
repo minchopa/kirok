@@ -112,4 +112,25 @@ class SttCheckpointTest {
         store.delete(jobId)
         assertEquals(0, dir.list()!!.size)
     }
+
+    @Test
+    fun sweepKeepsCheckpointsOfActiveJobsAndDeletesOrphans() = kotlinx.coroutines.runBlocking<Unit> {
+        val dir = Files.createTempDirectory("stt-jobs").toFile()
+        val store = SttCheckpointStore(dir)
+        val now = 2_000_000_000_000L
+        val day = 24 * 3_600_000L
+        fun put(name: String, ageMs: Long) = File(dir, name).apply { writeText("x"); setLastModified(now - ageMs) }
+        val orphan = "11111111-2a3d-4e5f-9a8b-7c6d5e4f3a2b"
+        val fresh = "22222222-2a3d-4e5f-9a8b-7c6d5e4f3a2b"
+        // Interrupted long ago and still waiting (charging, retry): never swept, whatever its age.
+        put("$jobId.jsonl", 30 * day)
+        put("$orphan.jsonl", day); put("$orphan.jsonl.tmp", day); put("$orphan.json", day); put("$orphan.json.tmp", day)
+        put("$fresh.jsonl", 1_000) // just written, its row not yet
+        put("notes.txt", day)
+        assertEquals(4, store.sweepOrphans(now) { listOf("dev:$jobId") })
+        assertEquals(setOf("$jobId.jsonl", "$fresh.jsonl", "notes.txt"), dir.list()!!.toSet())
+        // The rows could not be read: nothing is deleted.
+        runCatching { store.sweepOrphans(now + day) { error("db") } }
+        assertEquals(3, dir.list()!!.size)
+    }
 }

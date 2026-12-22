@@ -49,7 +49,7 @@ object IndexImport {
             if (!seen.add(sha)) { dupes++; onProgress(i + 1, list.size); continue }
             val atPlace = port.findByUri(a.uri)
                 ?: a.relativePath?.let { port.findByLocation(a.volume ?: KnownIndex.PRIMARY, it, a.displayName, a.sizeBytes) }
-            // Red-team P1: a place match whose stored SHA differs is not this audio; the SHA owner (if any) wins, so a
+            // Review P1: a place match whose stored SHA differs is not this audio; the SHA owner (if any) wins, so a
             // recording already transcribed elsewhere shows as "이미 있는 녹음" instead of a revivable tombstone.
             val existing = if (atPlace != null && atPlace.audioSha256 != null && atPlace.audioSha256 != sha) port.findBySha(sha) ?: atPlace
                 else atPlace ?: port.findBySha(sha)

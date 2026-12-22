@@ -127,6 +127,23 @@ func TestAllFail(t *testing.T) {
 	}
 }
 
+func TestAllFailReportsTemporaryCode(t *testing.T) {
+	cases := []struct{ first, second, want string }{
+		{provider.CodeAuthExpired, provider.CodeRateLimited, provider.CodeRateLimited},
+		{provider.CodeInvalidOutput, provider.CodeTimeout, provider.CodeTimeout},
+		{provider.CodeTimeout, provider.CodeRateLimited, provider.CodeTimeout},
+		{provider.CodeAuthExpired, provider.CodeInvalidOutput, provider.CodeAuthExpired},
+	}
+	for _, c := range cases {
+		m, _ := newManager(t, &mockProvider{name: "agy", fn: fail(c.first)}, &mockProvider{name: "claude", fn: fail(c.second)})
+		v, _, _ := m.Submit(sub("k", "agy", "claude"))
+		v = wait(t, m, v.JobID)
+		if v.Status != StatusFailed || v.ErrorCode != c.want || v.Attempts[0].ErrorCode != c.first || v.Attempts[1].ErrorCode != c.second {
+			t.Errorf("%+v: got %+v", c, v)
+		}
+	}
+}
+
 func TestTimeoutCode(t *testing.T) {
 	slow := &mockProvider{name: "agy", fn: func(ctx context.Context, _ provider.Request) (json.RawMessage, error) {
 		<-ctx.Done()

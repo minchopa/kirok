@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -232,6 +233,8 @@ data class TranscriptEditEntity(
     val text: String? = null,
     val speaker: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    /** `user` / `glossary` / `ai` — where an accepted overlay edit came from. */
+    @ColumnInfo(defaultValue = "'user'") val origin: String = "user",
 )
 
 /** Read-only polished text of one utterance (Phase 2). */
@@ -313,7 +316,7 @@ data class CollectionEntity(
  * [KEPT] rows stay on purpose. A unit test fails when an entity with `recordingId` is in neither list.
  */
 object TombstoneTables {
-    val PURGED = listOf("speaker_aliases", "ask_messages", "highlights", "summaries", "moments", "transcript_edits", "polished_utterances", "speaker_voice")
+    val PURGED = listOf("speaker_aliases", "ask_messages", "highlights", "summaries", "moments", "transcript_edits", "polished_utterances", "speaker_voice", "correction_guesses")
 
     /** Deleted through their message (the question/answer pair whose excerpt included the recording). */
     const val ASK_THREAD_SOURCES = "ask_thread_sources"

@@ -90,13 +90,12 @@ fun ExportSheet(
         }.bytes
         else -> ExportFormatter.plainText(chosen, options).toByteArray()
     }
-    fun runExport(action: suspend (ByteArray) -> Unit, bytes: (() -> ByteArray)? = null) {
+    fun runExport(action: suspend (ByteArray) -> Boolean, bytes: (() -> ByteArray)? = null) {
         busy = true
         jobScope.launch {
             try {
                 val b = withContext(Dispatchers.Default) { (bytes ?: ::build)() }
-                action(b)
-                close()
+                if (action(b)) close()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { Toast.makeText(context, "내보내지 못했습니다", Toast.LENGTH_SHORT).show() }
             finally { busy = false }
@@ -105,6 +104,7 @@ fun ExportSheet(
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
         if (uri != null) runExport({ bytes ->
             withContext(Dispatchers.IO) { requireNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(bytes) } }
+            true
         })
     }
     GtBottomSheet(close, "무엇을 공유할까요?") {
@@ -136,13 +136,38 @@ fun ExportSheet(
             else -> chosen.chosenSummaries.isNotEmpty()
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            if (format != ExportFormat.PNG) TextButton({ runExport({ copy(it.decodeToString()) }) { ExportFormatter.clean(chosen, options).toByteArray() } }, enabled = enabled) { Text("클린 복사") }
-            if (format in setOf(ExportFormat.TEXT, ExportFormat.MARKDOWN, ExportFormat.SRT) && !zip) TextButton({ runExport({ copy(it.decodeToString()) }) }, enabled = enabled) { Text("복사") }
+            if (format != ExportFormat.PNG) TextButton({ runExport({ copy(it.decodeToString()); true }) { ExportFormatter.clean(chosen, options).toByteArray() } }, enabled = enabled) { Text("클린 복사") }
+            if (format in setOf(ExportFormat.TEXT, ExportFormat.MARKDOWN, ExportFormat.SRT) && !zip) TextButton({ runExport({ copy(it.decodeToString()); true }) }, enabled = enabled) { Text("복사") }
             TextButton({ runExport({ bytes ->
-                if (format == ExportFormat.TEXT && bytes.size < 300000) ExportFiles.shareText(context, bytes.decodeToString(), input.title)
-                else {
-                    val file = withContext(Dispatchers.IO) { ExportFiles.write(context, "${System.nanoTime()}-$name", bytes) }
-                    ExportFiles.shareFile(context, file, mime, input.title)
+                if (format == ExportFormat.TEXT) {
+                    when (val plan = ExportShareRules.planTextShare(bytes.decodeToString(), input.title, name)) {
+                        ExportShareRules.TextSharePlan.Empty -> {
+                            Toast.makeText(context, "공유할 내용이 없어요", Toast.LENGTH_SHORT).show()
+                            false
+                        }
+                        is ExportShareRules.TextSharePlan.InlineText -> {
+                            val ok = ExportFiles.shareText(context, plan.text, plan.subject)
+                            if (!ok) Toast.makeText(context, "공유할 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show()
+                            ok
+                        }
+                        is ExportShareRules.TextSharePlan.FileFallback -> {
+                            val file = withContext(Dispatchers.IO) { ExportFiles.writeUnique(context, plan.fileName, plan.bytes) }
+                            Toast.makeText(context, "내용이 길어 파일로 공유합니다", Toast.LENGTH_SHORT).show()
+                            val ok = ExportFiles.shareFile(context, file, plan.shareMime, plan.subject)
+                            if (!ok) Toast.makeText(context, "공유할 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show()
+                            ok
+                        }
+                    }
+                } else {
+                    if (bytes.isEmpty()) {
+                        Toast.makeText(context, "공유할 내용이 없어요", Toast.LENGTH_SHORT).show()
+                        false
+                    } else {
+                        val file = withContext(Dispatchers.IO) { ExportFiles.writeUnique(context, name, bytes) }
+                        val ok = ExportFiles.shareFile(context, file, mime, input.title)
+                        if (!ok) Toast.makeText(context, "공유할 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show()
+                        ok
+                    }
                 }
             }) }, enabled = enabled) { Text("공유") }
             Button({ saver.launch(name) }, enabled = enabled) { Text("파일로 저장") }

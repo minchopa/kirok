@@ -124,6 +124,7 @@ class BackupExporter(
             },
             askThreads = threads,
             voice = if (includeVoice) exportVoice() else null,
+            termSuggestions = rows("term_suggestions", "SELECT * FROM term_suggestions ORDER BY id", "term_suggestions"),
         )
     }
 

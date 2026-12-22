@@ -3,6 +3,7 @@ package io.github.stopthinkingman.kirok.ui.common
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingType
@@ -55,6 +56,7 @@ object Format {
     }
 
     fun recordedMs(r: RecordingEntity): Long = r.recordedAtMs ?: (r.dateAddedSec * 1000)
+    fun recordedMs(r: RecordingListItem): Long = r.recordedAtMs ?: (r.dateAddedSec * 1000)
 
     fun duration(ms: Long): String {
         val s = ms / 1000
@@ -66,8 +68,10 @@ object Format {
         return if (m >= 60) "${m / 60}시간 ${m % 60}분" else "${m}분"
     }
 
-    fun effectiveType(r: RecordingEntity): RecordingType? =
-        r.type ?: if (r.source == RecordingSource.CALL) RecordingType.CALL else null
+    fun effectiveType(r: RecordingEntity): RecordingType? = effectiveType(r.type, r.source)
+    fun effectiveType(r: RecordingListItem): RecordingType? = effectiveType(r.type, r.source)
+    private fun effectiveType(type: RecordingType?, source: RecordingSource): RecordingType? =
+        type ?: if (source == RecordingSource.CALL) RecordingType.CALL else null
 
     @DrawableRes
     fun typeIcon(t: RecordingType?): Int = when (t) {

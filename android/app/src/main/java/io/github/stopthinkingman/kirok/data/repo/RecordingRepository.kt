@@ -8,30 +8,38 @@ import io.github.stopthinkingman.kirok.data.budget.LedgerStore
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.AskMessageEntity
 import io.github.stopthinkingman.kirok.data.db.CostLedgerEntity
-import io.github.stopthinkingman.kirok.data.db.FtsQuery
 import io.github.stopthinkingman.kirok.data.db.HighlightEntity
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
 import io.github.stopthinkingman.kirok.data.db.Tags
 import io.github.stopthinkingman.kirok.data.db.TombstoneTables
 import io.github.stopthinkingman.kirok.data.model.RecordingState
+import io.github.stopthinkingman.kirok.data.search.SearchField
+import io.github.stopthinkingman.kirok.data.search.SearchIndexer
+import io.github.stopthinkingman.kirok.data.search.SearchQuery
 import io.github.stopthinkingman.kirok.data.model.RecordingStateMachine
+import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
-class RecordingRepository(private val db: AppDatabase) {
+class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit = {}) {
     private val dao = db.recordings()
+    private val index = SearchIndexer(db)
 
-    fun observeAll(): Flow<List<RecordingEntity>> = dao.observeAll()
+    fun observeList(): Flow<List<RecordingListItem>> = dao.observeList()
+    fun observeWifiWaitCount(): Flow<Int> = dao.observeWifiWaitCount()
     fun observe(id: Long): Flow<RecordingEntity?> = dao.observe(id)
-    fun search(text: String): Flow<List<RecordingEntity>> = FtsQuery.build(text)?.let { dao.search(it) } ?: flowOf(emptyList())
+    fun search(text: String, field: SearchField = SearchField.ALL): Flow<List<RecordingListItem>> =
+        SearchQuery.build(text, field)?.let { b -> dao.searchRaw(SimpleSQLiteQuery(b.sql, b.args.toTypedArray())) } ?: flowOf(emptyList())
     suspend fun get(id: Long) = dao.get(id)
     suspend fun findByUri(uri: String) = dao.findByUri(uri)
     suspend fun findBySha(sha: String) = dao.findBySha(sha)
     suspend fun insert(e: RecordingEntity): Long = dao.insert(e)
     suspend fun inStates(vararg states: RecordingState) = dao.inStates(states.toList())
     suspend fun withRemoteFile() = dao.withRemoteFile()
+    suspend fun onDeviceJobRefs(): List<String> = dao.onDeviceJobRefs()
     fun observeTombstoneCount(): Flow<Int> = dao.observeTombstoneCount()
     fun observeAllTags(): Flow<List<String>> = dao.observeAllTags().map { rows ->
         rows.flatMap { Tags.parse(it) }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
@@ -96,7 +104,7 @@ class RecordingRepository(private val db: AppDatabase) {
         }
         override suspend fun releaseBudget(recordingId: Long) = ledger.release(recordingId)
     }
-    val deleter = RecordingDeleter(recordingStore)
+    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob)
 
     // ---- Star / note / title / tags
     suspend fun setStarred(ids: Collection<Long>, starred: Boolean, nowMs: Long = System.currentTimeMillis()) = db.withTransaction {
@@ -107,7 +115,10 @@ class RecordingRepository(private val db: AppDatabase) {
         val t = title.trim()
         if (t.isEmpty()) it.copy(title = null, titleEdited = false) else it.copy(title = t, titleEdited = true)
     }
-    suspend fun setTags(id: Long, tags: List<String>) = update(id) { it.copy(tags = Tags.encode(tags)) }
+    suspend fun setTags(id: Long, tags: List<String>) {
+        update(id) { it.copy(tags = Tags.encode(tags)) }
+        index.refresh(id)
+    }
 
     // ---- Ask AI history (device only)
     fun observeAsk(id: Long) = db.askMessages().observe(id)
@@ -136,6 +147,7 @@ class RecordingRepository(private val db: AppDatabase) {
     ) = db.withTransaction {
         db.speakerAliases().upsert(SpeakerAliasEntity(id, speaker, alias.trim(), origin, profileId))
         update(id) { it.copy(transcriptRev = it.transcriptRev + 1) }
+        index.refresh(id)
         Unit
     }
     suspend fun swapAliases(id: Long, a: String, b: String, defaultA: String, defaultB: String) = db.withTransaction {
@@ -166,6 +178,9 @@ class RecordingRepository(private val db: AppDatabase) {
     /** Atomic budget check + reservation (see [BudgetLedger.reserve]). */
     suspend fun claimUpload(id: Long, monthlyBudgetMicros: Long, microsPerMinute: Long = io.github.stopthinkingman.kirok.data.budget.BudgetGuard.DEFAULT_MICROS_PER_MINUTE) =
         recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis(), microsPerMinute)
+
+    /** "Wi‑Fi에서만" stopped a running transcription (see [TombstoneStore.holdForWifi]). */
+    suspend fun holdForWifi(id: Long) = recordingStore.holdForWifi(id, ledger, System.currentTimeMillis())
 
     /** Terminal failure before an interaction existed: give the reservation back. */
     suspend fun clearSubmission(id: Long, refund: Boolean) = db.withTransaction {

@@ -20,6 +20,7 @@ import io.github.stopthinkingman.kirok.data.summaries.TooManySummaries
 import io.github.stopthinkingman.kirok.data.templates.TemplateKey
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.data.transcript.TranscriptEditor
+import io.github.stopthinkingman.kirok.data.guess.TermSuggestRules
 import io.github.stopthinkingman.kirok.data.moments.TooManyPhotos
 import io.github.stopthinkingman.kirok.data.db.HighlightEntity
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
@@ -48,13 +49,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.time.Instant
-
-data class DetailData(val rec: RecordingEntity, val transcript: Transcript?, val summary: SummaryResult?)
 
 /** A summary chip (§6.1): its row, parsed result and staleness flags. */
 data class SummaryChip(
@@ -74,6 +74,8 @@ sealed interface DetailEvent {
     data class Message(val text: String) : DetailEvent
     /** Seek the player and show the transcript at that time (citation / mind map / highlight). */
     data class JumpTo(val ms: Long) : DetailEvent
+    /** M2: a newly shown "단어 등록 추천" pair; the snackbar offers [등록]. */
+    data class SuggestTerm(val id: Long, val misheard: String, val term: String) : DetailEvent
 }
 
 class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
@@ -82,16 +84,24 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     private val _events = MutableSharedFlow<DetailEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<DetailEvent> = _events
 
-    val data: StateFlow<DetailData?> = g.recordings.observe(id).map { rec ->
-        rec?.let {
-            DetailData(
-                rec = it,
-                transcript = it.transcriptJson?.let { s -> runCatching { json.decodeFromString(Transcript.serializer(), s) }.getOrNull() }
-                    ?: it.transcriptText?.let { t -> Transcript(t) },
-                summary = it.summaryJson?.let { s -> runCatching { json.decodeFromString(SummaryResult.serializer(), s) }.getOrNull() },
-            )
+    init {
+        // Safety net: opening a recording refreshes its derived searchExtra (legacy rows / missed write hooks).
+        viewModelScope.launch { runCatching { g.searchIndexer.refresh(id) } }
+        // M2 추측 보정: opening the recording, and every glossary change while it is open, refreshes its glossary
+        // guesses (diff-based and idempotent, so an unchanged glossary writes nothing).
+        viewModelScope.launch {
+            g.glossary.observe().map { list -> list.map { it.term to it.misheard } }.distinctUntilChanged().collect {
+                try { g.guesses.refreshGlossary(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }
+
+    val edits: StateFlow<List<TranscriptEditEntity>> = g.db.transcriptEdits().observe(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Reads the edits from the DB itself, not through [edits]: its empty start value would flash the unedited text. */
+    val data: StateFlow<DetailData?> = DetailDataFlow().of(g.recordings.observe(id), g.db.transcriptEdits().observe(id))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val aiSpeakers = g.recordings.observeAliases(id)
         .map { rows -> rows.filter { it.origin == "ai" }.map { it.speaker }.toSet() }
@@ -123,7 +133,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** v3.1 §1.6: Wi-Fi only on + mobile data now → computed "Wi‑Fi 대기 중" on the status strip and pending chips. */
-    val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, NetworkGate.observeMetered(app)) { s, m ->
+    val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, NetworkGate.observeRoute(app)) { s, m ->
         WifiWait.showsWaiting(s.wifiOnly, m)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
@@ -134,18 +144,15 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     val moments: StateFlow<List<MomentEntity>> = g.db.moments().observe(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val edits: StateFlow<List<TranscriptEditEntity>> = g.db.transcriptEdits().observe(id)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     /** Two-person call: "○○ 목소리로 기억하기" (one tap names the other speaker and remembers the voice). */
     val voiceChip: StateFlow<io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip?> = combine(
-        data, g.recordings.observeAliases(id), speakerVoices, voiceProfiles, combine(g.settings.settings, edits) { s, e -> s to e },
-    ) { d, aliasRows, voices, profiles, (s, editRows) ->
+        data, g.recordings.observeAliases(id), speakerVoices, voiceProfiles, g.settings.settings,
+    ) { d, aliasRows, voices, profiles, s ->
         val rec = d?.rec ?: return@combine null
         val t = d.transcript ?: return@combine null
         if (!rec.diarized) return@combine null
         val spec = io.github.stopthinkingman.kirok.voice.VoiceModels.byId(s.voiceModelId) ?: io.github.stopthinkingman.kirok.voice.VoiceModels.default
-        val effective = io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(t, editRows)
+        val effective = d.effective
         val speakers = io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(effective)
         val effectiveBy = effective.associateBy { it.wordStart }
         val utterances = t.utterances().map { u ->
@@ -223,7 +230,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         try {
             val row = g.summaries.request(id, choice, provider, includeMap)
             selectedSummary.value = row.id
-            WorkScheduler.enqueueSummarize(getApplication(), id)
+            WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
             _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${choice.name} 요약을 만듭니다 · 기존 요약은 그대로 유지됩니다"))
         } catch (e: TooManySummaries) {
             _events.tryEmit(DetailEvent.Message(e.message ?: "요약이 너무 많습니다"))
@@ -261,9 +268,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                 val r = runner.run(id, rec.audioSha256 ?: io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(rec.transcriptText.orEmpty()), list, emptyList()) {
                     polishProgress.value = it
                 }
-                _events.tryEmit(DetailEvent.Message(
-                    if (r.rejected > 0) "정리본을 만들었습니다 · ${r.rejected}개 묶음은 검증에 실패해 원문으로 둡니다" else "정리본을 만들었습니다",
-                ))
+                _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.polish.PolishRules.doneMessage(r)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: io.github.stopthinkingman.kirok.data.polish.PolishRunner.PausedForWifi) {
@@ -281,8 +286,9 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
 
     /** v3.1 W2: latest settings + current network, checked right before anything goes to the bridge. */
     private suspend fun bridgeAllowedNow(): Boolean =
-        UploadPolicy.bridgeAllowed(
-            NetworkGate.isMetered(getApplication()), g.settings.current().wifiOnly,
+        UploadPolicy.routeAllowedNow(
+            wifiOnly = { g.settings.current().wifiOnly },
+            route = { NetworkGate.route(getApplication()) },
         )
 
     /** Shown after a manual transcribe/summary request that the workers will hold until Wi-Fi (§1.6). */
@@ -291,13 +297,102 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     fun cancelPolish() { polishJob?.cancel(); polishJob = null; polishProgress.value = null }
 
     // ---- transcript corrections (§6.4): overlay only, never a re-transcription
-    private val editor = TranscriptEditor(g.db)
-    fun editText(wordStart: Int, text: String?) = viewModelScope.launch { editor.setText(id, wordStart, text) }
+    private val editor: TranscriptEditor get() = g.guesses.editor
+    fun editText(wordStart: Int, text: String?) = viewModelScope.launch {
+        // The text right before this edit, so a pair the utterance already had is not counted again (M2).
+        val before = data.value?.effective?.firstOrNull { it.wordStart == wordStart }
+        editor.setText(id, wordStart, text)
+        if (before != null) {
+            val after = text?.trim()?.takeIf { it.isNotEmpty() } ?: before.originalText
+            noteTerms(TermSuggestRules.newPairs(before.originalText, before.text, after), TermSuggestRules.SOURCE_EDIT)
+        }
+    }
     fun setUtteranceSpeaker(wordStarts: List<Int>, speaker: String?) = viewModelScope.launch { editor.setSpeaker(id, wordStarts, speaker) }
     fun revertEdit(wordStart: Int) = viewModelScope.launch { editor.revert(id, wordStart) }
     fun replaceAll(find: String, replace: String) = viewModelScope.launch {
         val n = editor.replaceAll(id, find, replace)
         _events.tryEmit(DetailEvent.Message("발화 ${n}개를 고쳤습니다"))
+        if (n > 0) TermSuggestRules.pairFromReplace(find, replace)?.let { noteTerms(listOf(it), TermSuggestRules.SOURCE_REPLACE) }
+    }
+
+    // ---- M2 추측 보정 (review only: nothing here reaches the transcript until accepted)
+    val pendingGuesses: StateFlow<List<io.github.stopthinkingman.kirok.data.db.CorrectionGuessEntity>> = g.guesses.observePending(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun acceptGuesses(ids: List<Long>) = viewModelScope.launch {
+        val r = runCatching { g.guesses.accept(id, ids) }.getOrNull()
+        val n = r?.count ?: 0
+        _events.tryEmit(DetailEvent.Message(if (n > 0) "추측 보정 ${n}곳을 반영했습니다" else "반영할 추측이 없습니다 · 글이 바뀌었을 수 있어요"))
+        // M3 §4.5: an accepted AI pair is recorded once (the accept's own text change is not a manual edit). At most one
+        // snackbar per accept, also for "모두 수락"; the rest wait in the glossary screen's "추천" group.
+        val notes = io.github.stopthinkingman.kirok.data.correct.CorrectRules.termNotes(r?.applied.orEmpty())
+        val shown = notes.groupBy({ it.second }, { it.first }).flatMap { (source, pairs) ->
+            runCatching { g.termSuggestions.note(pairs, source) }.getOrDefault(emptyList())
+        }
+        shown.firstOrNull()?.let { _events.tryEmit(DetailEvent.SuggestTerm(it.id, it.misheard, it.term)) }
+    }
+
+    // ---- M3 AI 보정(추측): only the button starts it; results are PENDING guesses until accepted
+    val correctProgress = MutableStateFlow<io.github.stopthinkingman.kirok.data.correct.CorrectRules.Progress?>(null)
+    private var correctJob: Job? = null
+
+    fun startCorrect(list: List<io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance>) {
+        if (correctJob?.isActive == true) return
+        correctJob = viewModelScope.launch {
+            val rec = g.recordings.get(id) ?: return@launch
+            val s = g.settings.current()
+            if (!s.bridgeConfigured || !s.bridgeCapabilities.correct) return@launch
+            val client = g.bridge(s)
+            // The same gates as the polish: Wi-Fi only before every batch, and again in the client right before the POST.
+            val runner = io.github.stopthinkingman.kirok.data.correct.CorrectRunner(
+                call = { client.correct(it) },
+                store = { rid, hashes, items -> g.guesses.putAi(rid, hashes, items) },
+                glossary = { text -> io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.forBridge(g.db.glossary().all(), text) },
+                mayBridge = { bridgeAllowedNow() },
+            )
+            try {
+                val r = runner.run(id, rec.audioSha256 ?: io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(rec.transcriptText.orEmpty()), list, emptyList()) {
+                    correctProgress.value = it
+                }
+                _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.correct.CorrectRules.doneMessage(r)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: io.github.stopthinkingman.kirok.data.correct.CorrectRunner.PausedForWifi) {
+                _events.tryEmit(DetailEvent.Message(WifiWait.CORRECT_PAUSED))
+            } catch (e: io.github.stopthinkingman.kirok.network.bridge.BridgeException.WifiOnlyHold) {
+                _events.tryEmit(DetailEvent.Message(WifiWait.CORRECT_PAUSED))
+            } catch (e: Exception) {
+                _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.correct.CorrectRules.errorMessage(AskErrors.messageKo(e))))
+            } finally {
+                correctProgress.value = null
+            }
+        }
+    }
+
+    fun cancelCorrect() { correctJob?.cancel(); correctJob = null; correctProgress.value = null }
+
+    fun rejectGuesses(ids: List<Long>) = viewModelScope.launch { runCatching { g.guesses.reject(id, ids) } }
+
+    // ---- M2 단어 등록 추천
+    private suspend fun noteTerms(pairs: List<TermSuggestRules.Pair2>, source: String) {
+        if (pairs.isEmpty()) return
+        val shown = runCatching { g.termSuggestions.note(pairs, source) }.getOrDefault(emptyList())
+        // One snackbar per action: the first pair; the rest wait in the glossary screen's "추천" group.
+        shown.firstOrNull()?.let { _events.tryEmit(DetailEvent.SuggestTerm(it.id, it.misheard, it.term)) }
+    }
+
+    fun addSuggestedTerm(suggestionId: Long) = viewModelScope.launch {
+        if (!g.settings.current().termNoticeShown) g.settings.setTermNoticeShown()
+        val msg = when (val r = g.termSuggestions.add(suggestionId)) {
+            io.github.stopthinkingman.kirok.data.guess.TermSuggestStore.AddResult.Added -> {
+                runCatching { g.guesses.refreshGlossary(id) }
+                "용어집에 등록했습니다"
+            }
+            io.github.stopthinkingman.kirok.data.guess.TermSuggestStore.AddResult.TooManyMisheard -> io.github.stopthinkingman.kirok.data.guess.TermSuggestStore.TOO_MANY_MISHEARD
+            is io.github.stopthinkingman.kirok.data.guess.TermSuggestStore.AddResult.Full -> r.message
+            io.github.stopthinkingman.kirok.data.guess.TermSuggestStore.AddResult.Missing -> return@launch
+        }
+        _events.tryEmit(DetailEvent.Message(msg))
     }
     suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
     /** Names save immediately; each named speaker's voice is remembered in the background (no checkbox). */
@@ -362,7 +457,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             it.copy(summaryTemplate = template, summaryProvider = provider, includeMindmap = includeMap)
         }
         if (moved != null) {
-            WorkScheduler.enqueueSummarize(getApplication(), id)
+            WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
             _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${template.labelKo} 템플릿으로 다시 요약합니다"))
         } else _events.tryEmit(DetailEvent.Message("지금은 다시 요약할 수 없어요 (처리 중)"))
     }
@@ -374,7 +469,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         }
         val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
         g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
-        if (target == RecordingState.SUMMARY_PENDING) WorkScheduler.enqueueSummarize(getApplication(), id)
+        if (target == RecordingState.SUMMARY_PENDING) WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
         else WorkScheduler.enqueueTranscribe(getApplication())
         wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
     }
@@ -478,7 +573,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         if (q.isEmpty() || askState.value is AskState.Waiting) return false // one at a time (subscription quota)
         val d = data.value ?: return false
         if (!UploadPolicy.bridgeAllowed(
-                NetworkGate.isMetered(getApplication()), settings.value?.wifiOnly == true)) {
+                NetworkGate.route(getApplication()), settings.value?.wifiOnly == true)) {
             askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED) // visible inside the sheet
             return false
         }
@@ -488,8 +583,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                 val s = g.settings.current()
                 if (!bridgeAllowedNow()) { askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED); return@launch }
                 val aliases = SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.value.mapNotNull { it.speaker }, aliases.value)
-                val transcript = d.transcript?.let { EffectiveTranscript.format(EffectiveTranscript.build(it, edits.value), aliases) }
-                    ?: d.rec.transcriptText.orEmpty()
+                val transcript = if (d.transcript != null) EffectiveTranscript.format(d.effective, aliases) else d.rec.transcriptText.orEmpty()
                 val history = AskLogic.history(g.recordings.askHistory(id))
                 val req = AskRequest(
                     provider = provider.wire,

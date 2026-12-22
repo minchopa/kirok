@@ -97,10 +97,13 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         override suspend fun allowed(sizeBytes: Long): Boolean {
             val s = graph.settings.current()
             if (!s.backupAudio) return false
-            val metered = NetworkGate.isMetered(context)
-            return if (s.backupAudioWifiOnly) !metered
-            else UploadPolicy.decide(sizeBytes, metered, s.cellularLimitBytes, s.wifiOnly) is UploadDecision.Allowed
+            return UploadPolicy.decide(sizeBytes, NetworkGate.route(context), s.cellularLimitBytes, s.wifiOnly || s.backupAudioWifiOnly) is UploadDecision.Allowed
         }
+
+        override suspend fun routeAllowed(): Boolean = UploadPolicy.routeAllowedNow(
+            wifiOnly = { graph.settings.current().let { it.wifiOnly || it.backupAudioWifiOnly } },
+            route = { NetworkGate.route(context) },
+        )
 
         override fun open(uri: String): InputStream? =
             if (RestoredAudio.isPlaceholder(uri)) null else runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
@@ -244,7 +247,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
             if (!s0.gdriveConnected) return@withContext DriveBackup.Outcome.Inactive
             if (!manual && !s0.gdriveBackupActive) return@withContext DriveBackup.Outcome.Inactive
             val dev = device(s0)
-            val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth)
+            val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth, gate = graph.sendGate)
             val engine = DriveBackup(
                 store = store,
                 archive = { file, key ->
@@ -276,7 +279,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 },
                 updates = SettingsDriveUpdates(),
                 clock = System::currentTimeMillis,
-                metered = { NetworkGate.isMetered(context) },
+                route = { NetworkGate.route(context) },
                 freeSpace = { File(files, "gdrive").let { d -> if (d.exists()) d.usableSpace else files.usableSpace } },
                 audioRows = { audioCandidates() },
                 onAudioStage = { onDriveAudioStage?.invoke() },
@@ -365,7 +368,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
     /** §4.5-2: downloads one Drive archive (Range resume via `.part`), renames it to `.kirokbackup`, returns the file. */
     suspend fun downloadDriveArchive(archive: DriveFile): File = withContext(Dispatchers.IO) {
         val s = graph.settings.current()
-        if (s.wifiOnly && NetworkGate.isMetered(context)) throw BackupException.WifiOnly()
+        if (!UploadPolicy.routeAllowed(NetworkGate.route(context), s.wifiOnly)) throw BackupException.WifiOnly()
         val id = archive.id.takeIf { DRIVE_ID.matches(it) } ?: throw BackupException.Corrupt("file_id")
         val dir = File(restoreRoot, "gdrive").apply { mkdirs() }
         val part = File(dir, "gdrive-$id.part")
@@ -416,6 +419,10 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 val r = engine.apply(st.manifest, options)
                 val photos = engine.finishPhotos()
                 r.settings?.let { graph.settings.applyRestored(it, r.remap::autoRule) }
+                // Recompute the derived searchExtra for every restored/merged recording. Leave the flag false if it
+                // fails so the next app start retries without making the restore itself fail.
+                graph.settings.setSearchExtraV1(false)
+                runCatching { graph.searchIndexer.backfill() }.onSuccess { graph.settings.setSearchExtraV1(true) }
                 if (continueSet && st.fromPc != null) graph.settings.adoptBackupDeviceId(st.fromPc)
                 if (st.fromDrive) {
                     val inherited = DriveRestoreRules.inheritKey(graph.settings.current().backupKeyStored, st.passwordKey)

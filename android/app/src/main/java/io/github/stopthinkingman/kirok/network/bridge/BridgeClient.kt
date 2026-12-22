@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.network.bridge
 
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -32,7 +34,7 @@ object IdempotencyKey {
 
 /** Client for the user's own PC subscription-AI bridge (reached over Tailscale HTTPS). */
 class BridgeClient(
-    private val http: OkHttpClient,
+    http: OkHttpClient,
     private val baseUrl: String?,
     private val token: String?,
     private val initialPollMs: Long = 2_000,
@@ -47,6 +49,9 @@ class BridgeClient(
      */
     private val sendAllowed: suspend () -> Boolean = { true },
 ) {
+    /** Also asked at the wire, for requests OkHttp repeats by itself. */
+    private val http: OkHttpClient = SendGate(sendAllowed).install(http)
+
     private suspend fun gateSend() { if (!sendAllowed()) throw BridgeException.WifiOnlyHold() }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false; encodeDefaults = true }
@@ -199,6 +204,37 @@ class BridgeClient(
         }
     }
 
+    // ---- bridge 0.7.0 AI 보정(추측): same submit/poll shape as polish.
+    suspend fun submitCorrect(request: CorrectRequest): SummaryJob {
+        val url = requireBase().newBuilder().addPathSegments("v1/correct").build()
+        val body = json.encodeToString(CorrectRequest.serializer(), request).toRequestBody(JSON)
+        gateSend()
+        val obj = try {
+            execute(Request.Builder().url(url).header("Idempotency-Key", request.idempotencyKey).post(body).build())
+        } catch (e: BridgeException.Api) {
+            if (e.code == "http_404" || e.code == "http_405") throw BridgeException.Unsupported(e.httpCode)
+            throw e
+        }
+        return decodeJob(obj)
+    }
+
+    suspend fun getCorrect(id: String): SummaryJob {
+        val url = requireBase().newBuilder().addPathSegments("v1/correct").addPathSegment(id).build()
+        return decodeJob(execute(Request.Builder().url(url).get().build()))
+    }
+
+    /** Submit + poll one correct batch; returns the raw `result` (validated again by CorrectRules). */
+    suspend fun correct(request: CorrectRequest): JsonElement {
+        var job = submitCorrect(request)
+        return try {
+            awaitJob(job, ::getCorrect)
+        } catch (e: BridgeException.Api) {
+            if (e.code != "not_found") throw e
+            job = submitCorrect(request)
+            awaitJob(job, ::getCorrect)
+        }
+    }
+
     suspend fun awaitJob(initial: SummaryJob, fetch: suspend (String) -> SummaryJob = ::get): JsonElement {
         var job = initial
         var wait = initialPollMs
@@ -236,6 +272,8 @@ class BridgeClient(
             http.newCall(authed).await()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: WifiOnlyHoldException) {
+            throw BridgeException.WifiOnlyHold()
         } catch (e: IOException) {
             throw BridgeException.Offline(e)
         }
@@ -312,7 +350,7 @@ class BridgeClient(
                 customTemplate = flag("custom_template"), notes = flag("notes"), glossary = flag("glossary"),
                 evidence = flag("evidence"), summaryLanguage = flag("summary_language"), askMulti = flag("ask_multi"),
                 speakerLabels = flag("speaker_labels"), autoInterview = flag("auto_interview"),
-                polish = flag("polish"), transcribe = flag("transcribe"),
+                polish = flag("polish"), correct = flag("correct"), transcribe = flag("transcribe"),
                 updates = flag("updates"),
                 transcribeEngine = ((o["transcribe_engine"] ?: o["transcribe_model"]) as? JsonPrimitive)?.contentOrNull,
                 backup = flag("backup"), backupAudio = flag("backup") && flag("backup_audio"),

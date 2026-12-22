@@ -48,7 +48,7 @@ class VoiceModelManager(
     ): File = withContext(Dispatchers.IO) {
         val dest = modelFile(spec)
         if (isReady(spec)) return@withContext dest
-        if (NetworkGate.isMetered(context) && wifiOnly()) {
+        if (!io.github.stopthinkingman.kirok.data.budget.UploadPolicy.routeAllowedNow(wifiOnly) { NetworkGate.route(context) }) {
             throw VoiceModelException("Wi‑Fi에 연결되면 음성 모델을 내려받습니다")
         }
         val tmp = File(modelsDir, spec.fileName + ".part")

@@ -62,6 +62,7 @@ data class AppSettings(
     // ---- v3 Phase 2
     /** §6.7: one-time notice before the first multi-recording question. */
     val crossAskNoticeShown: Boolean = false,
+    val termNoticeShown: Boolean = false,
     /** §6.8 home sort (enum name of [io.github.stopthinkingman.kirok.data.organize.RecordingSort]). */
     val homeSort: String = "NEWEST",
     /** §6.9 global extra template rule (JSON [io.github.stopthinkingman.kirok.data.summaries.AutoRule]); null = none. */
@@ -69,7 +70,7 @@ data class AppSettings(
     /** §6.9 summary language ("" = same as the transcript). */
     val summaryLanguage: String = "",
     // ---- v3.1
-    /** §1.1: transcription/summary/polish/Ask only on an unmetered network (default off = v3 behaviour). */
+    /** §1.1: transcription/summary/polish/Ask only over unmetered Wi-Fi/Ethernet, never mobile data (default off = v3 behaviour). */
     val wifiOnly: Boolean = false,
     val lockCalls: Boolean = false,
     /** §2.2: the one-time home card with the automatic device index result. */
@@ -142,6 +143,8 @@ data class AppSettings(
     val gdriveLastFp: String = "",
     /** Secret: the connected Google account email (display + account pinning); never logged or exported. */
     val gdriveAccount: String = "",
+    /** v0.10.0 one-shot searchExtra backfill completed (device-bound, never restored). */
+    val searchExtraV1: Boolean = false,
 ) {
     /** PC backup is on and the connected bridge can store it. */
     val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup

@@ -385,7 +385,7 @@ func TestAutoCallFolderDelivery(t *testing.T) {
 	}
 }
 
-// Red-team P1: a per-recording opt-out (no_sink) keeps a call away from every sink, even
+// Review P1: a per-recording opt-out (no_sink) keeps a call away from every sink, even
 // sinks that explicitly include calls, on both the job completion and manual deliver paths.
 func TestNoSinkCallReachesNoSink(t *testing.T) {
 	var hits atomic.Int32

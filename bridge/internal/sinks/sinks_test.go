@@ -166,7 +166,7 @@ func TestCallFolderAutoPrivacy(t *testing.T) {
 	}
 }
 
-// Red-team P1: call recordings must never reach a sink that did not opt in explicitly.
+// Review P1: call recordings must never reach a sink that did not opt in explicitly.
 func TestCallsExcludedUnlessExplicitlyTrue(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))

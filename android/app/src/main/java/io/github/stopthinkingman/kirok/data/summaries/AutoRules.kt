@@ -92,6 +92,10 @@ object AutoRules {
     fun extraWaiting(row: SummaryEntity, nowMs: Long): Boolean =
         row.stateReason == RATE_LIMITED_REASON && nowMs - row.updatedAtMs < EXTRA_RETRY_DELAY_MS
 
+    /** Rest of [extraWaiting]'s wait; null = not waiting. */
+    fun extraWaitMs(row: SummaryEntity, nowMs: Long): Long? =
+        if (extraWaiting(row, nowMs)) (row.updatedAtMs + EXTRA_RETRY_DELAY_MS - nowMs).coerceIn(0, EXTRA_RETRY_DELAY_MS) else null
+
     const val RATE_LIMITED_REASON = "구독 사용량 한도 · 1시간 뒤 한 번 더 시도합니다"
 
     /** Summary language (§6.9): the template's own language wins, then the global setting; only with bridge support. */

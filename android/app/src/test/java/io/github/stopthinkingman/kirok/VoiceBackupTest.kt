@@ -73,9 +73,9 @@ class VoiceBackupTest {
     }
 
     @Test
-    fun formatStays1WhileRoomSchemaIs5AndSpeakerVoiceIsExcluded() {
+    fun formatStays1WhileRoomSchemaIs6AndSpeakerVoiceIsExcluded() {
         assertEquals(1, BackupFormat.FORMAT)
-        assertEquals(5, BackupFormat.ROOM_SCHEMA)
+        assertEquals(6, BackupFormat.ROOM_SCHEMA)
         assertFalse("speaker_voice" in BackupTables.UNIT_CHILDREN)
         assertTrue("speaker_voice" in BackupTables.EXCLUDED_TABLES)
         val src = source()

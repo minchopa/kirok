@@ -10,6 +10,8 @@ import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.DriveBackup
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.gdrive.DriveErrors
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.util.NetworkGate
 import kotlinx.coroutines.CancellationException
 
 /** Pure rules of the Drive worker (JVM-tested). */
@@ -68,7 +70,7 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                 }
                 is DriveBackup.Outcome.Done -> finish(r, started)
                 DriveBackup.Outcome.Held -> {
-                    WorkScheduler.scheduleDriveOnUnmetered(applicationContext)
+                    WorkScheduler.scheduleDriveOnWifi(applicationContext, g.settings.current().wifiOnly)
                     Result.success(workDataOf(KEY_RESULT to RESULT_HELD))
                 }
                 DriveBackup.Outcome.EmptyGuard -> Result.success(workDataOf(KEY_RESULT to RESULT_EMPTY))
@@ -103,8 +105,9 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         val g = ctx.graph
         val now = System.currentTimeMillis()
         if (o.audioPending > 0) {
-            WorkScheduler.scheduleDriveOnUnmetered(ctx)
-            WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
+            val wifiOnly = g.settings.current().wifiOnly
+            WorkScheduler.scheduleDriveOnWifi(ctx, wifiOnly)
+            if (UploadPolicy.routeAllowed(NetworkGate.route(ctx), wifiOnly)) WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
         } else if (g.backup.gdriveHasPendingWork() || g.backup.driveDirty(g.settings.current()) || now - started >= RUN_LIMIT_MS - 2_000) {
             WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
         }

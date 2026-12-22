@@ -24,7 +24,10 @@ object RestoreNormalizer {
      * state.
      */
     fun recording(r: RecordingEntity, mediaUri: String): RecordingEntity {
-        val clean = r.copy(mediaUri = mediaUri, interactionId = null, remoteFileName = null, bridgeJobId = null, attempts = 0, autoEligible = false)
+        val clean = r.copy(
+            mediaUri = mediaUri, interactionId = null, remoteFileName = null, bridgeJobId = null, attempts = 0,
+            autoEligible = false, searchExtra = null,
+        )
         if (clean.deletedAtMs != null) return RecordingDeleter.purged(clean, clean.updatedAtMs).copy(remoteFileName = null)
         return when {
             clean.transcriptText == null -> clean.copy(state = RecordingState.SKIPPED, stateReason = UNPROCESSED)

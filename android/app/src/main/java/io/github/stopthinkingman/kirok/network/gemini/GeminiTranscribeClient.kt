@@ -1,6 +1,9 @@
 package io.github.stopthinkingman.kirok.network.gemini
 
 import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
+import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -28,9 +31,11 @@ import java.io.IOException
 /**
  * Client for Gemini Files API (resumable upload) + Interactions API (`gemini-transcribe-1`).
  * Authentication uses only the `x-goog-api-key` header (never a URL query parameter).
+ * [gate] is asked before every POST (upload start, every chunk, the transcription request): a refusal throws
+ * [WifiOnlyHoldException] with nothing sent.
  */
 class GeminiTranscribeClient(
-    private val http: OkHttpClient,
+    http: OkHttpClient,
     private val apiKey: () -> String,
     baseUrl: String = DEFAULT_GEMINI_BASE_URL,
     private val model: String = TRANSCRIBE_MODEL,
@@ -40,7 +45,9 @@ class GeminiTranscribeClient(
     private val maxPollDurationMs: Long = 2 * 60 * 60 * 1000L,
     private val fileActivePollMs: Long = 2_000,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val gate: SendGate = SendGate.OPEN,
 ) {
+    private val http: OkHttpClient = gate.install(http)
     private val base: HttpUrl = baseUrl.toHttpUrl()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -55,31 +62,44 @@ class GeminiTranscribeClient(
      * The remote audio file is deleted in `finally` (under [NonCancellable]) on success, on any terminal
      * failure (interaction failed, poll timeout, auth/protocol errors) and on cancellation before an
      * interaction exists. It is kept only while a created interaction may still be running
-     * (worker cancelled or a retryable error mid-poll) so that [resume] can finish and delete it.
+     * (worker cancelled or a retryable error mid-poll) so that [resume] can finish and delete it, or when only
+     * [gate] stood in the way: the next run passes its name as [uploaded] and continues without a new upload.
      */
     suspend fun transcribe(
         audio: AudioSource,
         options: TranscriptionOptions,
         listener: TranscribeListener = object : TranscribeListener {},
+        uploaded: String? = null,
     ): Transcript {
+        var held = false
+        var submitting = false
         var remote: RemoteFile? = null
         var interactionId: String? = null
         var finished = false
         try {
-            remote = uploadFile(audio)
-            listener.onFileUploaded(remote.name)
+            remote = uploaded?.let { existing(it, listener) }
+                ?: uploadFile(audio).also { listener.onFileUploaded(it.name) }
             val active = awaitFileActive(remote)
             listener.onSubmitting()
+            submitting = true
             interactionId = createInteraction(active, audio.mimeType, options)
             listener.onInteractionCreated(interactionId)
             return pollInteraction(interactionId).also { finished = true }
+        } catch (e: WifiOnlyHoldException) {
+            held = true
+            throw e
         } catch (e: GeminiException) {
+            // The connection broke because Wi-Fi went away, before anything was submitted: the same wait.
+            if (e is GeminiException.Network && !submitting && !gate.isOpen()) {
+                held = true
+                throw WifiOnlyHoldException()
+            }
             if (!e.retryable) finished = true // terminal failure: the interaction will not be resumed
             throw e
         } finally {
             // While a created interaction may still be running (cancelled worker, network/timeout error) the
             // input file must stay: resume() polls it later and deletes it then.
-            if (remote != null && (interactionId == null || finished)) deleteRemoteQuietly(remote.name, listener)
+            if (remote != null && !held && (interactionId == null || finished)) deleteRemoteQuietly(remote.name, listener)
         }
     }
 
@@ -105,6 +125,19 @@ class GeminiTranscribeClient(
     }
 
     // ---------------------------------------------------------------- Files API
+
+    /**
+     * The file of an earlier run, or null when this key cannot see it any more (expired after 48 h: the Files API
+     * answers 403 or 404) and it has to be uploaded again.
+     */
+    private suspend fun existing(name: String, listener: TranscribeListener): RemoteFile? = try {
+        getFile(name)
+    } catch (e: GeminiException) {
+        val gone = e is GeminiException.Http && e.code == 404 || e is GeminiException.Auth && e.code == 403
+        if (!gone) throw e
+        deleteRemoteQuietly(name, listener)
+        null
+    }
 
     suspend fun uploadFile(audio: AudioSource): RemoteFile {
         val startUrl = base.newBuilder().addPathSegments("upload/v1beta/files").build()
@@ -225,14 +258,8 @@ class GeminiTranscribeClient(
         val url = base.newBuilder().addPathSegments("v1beta/interactions").build()
         val body = buildInteractionRequest(file, mimeType, options)
         // OkHttp must never replay a paid request after a lost response.
-        val payload = body.toString().toRequestBody(JSON)
-        val oneShot = object : okhttp3.RequestBody() {
-            override fun contentType() = payload.contentType()
-            override fun contentLength() = payload.contentLength()
-            override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
-            override fun isOneShot() = true
-        }
-        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).post(oneShot).build()
+        val payload = body.toString().toRequestBody(JSON).oneShot()
+        val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).post(payload).build()
         val obj = execute(req) { parseObject(it.body?.string().orEmpty()) }
         return interactionId(obj)?.takeIf { it.isNotBlank() } ?: throw GeminiException.Protocol("interaction id가 응답에 없습니다")
     }
@@ -270,9 +297,12 @@ class GeminiTranscribeClient(
     }
 
     private suspend fun <T> execute(request: Request, block: (Response) -> T): T {
+        gate.check(request)
         val response = try {
             http.newCall(request).await()
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: WifiOnlyHoldException) {
             throw e
         } catch (e: IOException) {
             throw GeminiException.Network(e)
@@ -281,7 +311,7 @@ class GeminiTranscribeClient(
             if (!resp.isSuccessful) {
                 val msg = runCatching { resp.body?.string() }.getOrNull().orEmpty().take(500)
                 throw when (resp.code) {
-                    401, 403 -> GeminiException.Auth("HTTP ${resp.code}")
+                    401, 403 -> GeminiException.Auth("HTTP ${resp.code}", resp.code)
                     else -> GeminiException.Http(resp.code, msg)
                 }
             }

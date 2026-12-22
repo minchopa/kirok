@@ -66,3 +66,87 @@ func TestSelfCheckLoginAndSkip(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func byName(t *testing.T, st []Status, name string) Status {
+	t.Helper()
+	for _, s := range st {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("%s missing in %+v", name, st)
+	return Status{}
+}
+
+func TestCancelledCheckIsUnconfirmedNotUnavailable(t *testing.T) {
+	ResetRuntime()
+	t.Cleanup(ResetRuntime)
+	cfg := config.Default()
+	for _, n := range config.DefaultFallbackOrder {
+		cfg.Providers[n] = config.ProviderConfig{Binary: fakeLoginCLI(t, "exit 1")}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	st := Check(ctx, cfg)
+	UpdateHealth(st)
+	for i, n := range config.DefaultFallbackOrder {
+		if st[i].Name != n {
+			t.Fatalf("order changed: %+v", st)
+		}
+		if !st[i].Unconfirmed || !st[i].Installed || st[i].LoggedIn != nil || st[i].Error != MsgUnconfirmed {
+			t.Errorf("%s = %+v", n, st[i])
+		}
+		if code, _, skip := SkipReason(n); skip {
+			t.Errorf("%s skipped with %s after a cancelled check", n, code)
+		}
+	}
+	for _, s := range Decorate(st) {
+		if s.LastError != "" {
+			t.Errorf("%s last_error = %q", s.Name, s.LastError)
+		}
+	}
+}
+
+func TestLoginCheckTimeoutIsUnconfirmed(t *testing.T) {
+	ResetRuntime()
+	t.Cleanup(ResetRuntime)
+	old := loginTimeout
+	loginTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { loginTimeout = old })
+	cfg := config.Default()
+	cfg.Providers[config.ProviderClaude] = config.ProviderConfig{Binary: fakeLoginCLI(t, "exec sleep 30")}
+	// A missing binary is a confirmed failure and is still skipped.
+	cfg.Providers[config.ProviderCodex] = config.ProviderConfig{Binary: filepath.Join(t.TempDir(), "none")}
+	st := Check(context.Background(), cfg)
+	UpdateHealth(st)
+	if s := byName(t, st, config.ProviderClaude); !s.Unconfirmed || s.LoggedIn != nil {
+		t.Fatalf("claude = %+v", s)
+	}
+	if _, _, skip := SkipReason(config.ProviderClaude); skip {
+		t.Fatal("a timed-out login check must not skip the CLI")
+	}
+	if code, _, skip := SkipReason(config.ProviderCodex); !skip || code != CodeProviderUnavailable {
+		t.Fatal("missing CLI should be skipped", code, skip)
+	}
+}
+
+// Each CLI's version command waits until all of them have started, so a
+// sequential check would never finish it.
+func TestCheckRunsInParallel(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	for _, n := range config.DefaultFallbackOrder {
+		path := filepath.Join(dir, n)
+		script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  : > '" + dir + "/started-" + n + "'\n" +
+			"  while [ \"$(ls '" + dir + "' | grep -c '^started-')\" -lt 3 ]; do sleep 0.02; done\n  echo 9.9; exit 0\nfi\necho 'logged in'; exit 0\n"
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Providers[n] = config.ProviderConfig{Binary: path}
+	}
+	for _, s := range Check(context.Background(), cfg) {
+		if s.Unconfirmed || s.Version != "9.9" {
+			t.Errorf("%s = %+v", s.Name, s)
+		}
+	}
+}

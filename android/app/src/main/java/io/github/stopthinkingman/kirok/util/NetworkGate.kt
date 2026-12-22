@@ -10,11 +10,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.stopthinkingman.kirok.data.budget.NetworkPolicy
+import io.github.stopthinkingman.kirok.data.budget.NetworkRoute
 
 /**
- * v3.1 §1.2: the one place that answers "is this Wi-Fi?" — an unmetered network, the same rule as the cellular limit
- * and the `NetworkType.UNMETERED` wake-ups. Workers and screens only call this.
- * A VPN (Tailscale) on top of an unmetered Wi-Fi counts as Wi-Fi ([NetworkPolicy.isMetered]).
+ * v3.1 §1.2: the one place that answers "is this Wi-Fi?" and "is this metered?" for the active route
+ * ([NetworkPolicy.route]). Workers and screens only call this. A VPN (Tailscale) on top of an unmetered Wi-Fi counts as
+ * Wi-Fi; unmetered mobile data and a VPN on it do not.
  */
 object NetworkGate {
     /** True when an active network reports internet capability (used to avoid running uploads offline). */
@@ -25,36 +26,46 @@ object NetworkGate {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun isMetered(context: Context): Boolean {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
-        val activeMetered = cm.isActiveNetworkMetered
-        if (!activeMetered) return false
+    fun isMetered(context: Context): Boolean = route(context) == NetworkRoute.METERED
+
+    fun route(context: Context): NetworkRoute {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkRoute.METERED
         return runCatching {
-            val active = cm.activeNetwork?.let { snapshot(cm, it) }
-            @Suppress("DEPRECATION")
-            val all = cm.allNetworks.mapNotNull { snapshot(cm, it) }
-            NetworkPolicy.isMetered(activeMetered, active, all)
-        }.getOrDefault(true)
+            NetworkPolicy.route(cm.isActiveNetworkMetered, active(context), connected(context))
+        }.getOrDefault(NetworkRoute.METERED)
+    }
+
+    /** The network this app's traffic uses now (null: offline or unknown). */
+    fun active(context: Context): NetworkPolicy.Net? {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        return runCatching { cm.activeNetwork?.let { snapshot(cm, it) } }.getOrNull()
+    }
+
+    /** Every connected network, used by this app or not. */
+    fun connected(context: Context): List<NetworkPolicy.Net> {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
+        @Suppress("DEPRECATION")
+        return runCatching { cm.allNetworks.mapNotNull { snapshot(cm, it) } }.getOrDefault(emptyList())
     }
 
     /**
-     * The current [isMetered] for screens (home "Wi‑Fi 대기 중 N개", detail chips): re-evaluated on every default-network
+     * The current [route] for screens (home "Wi‑Fi 대기 중 N개", detail chips): re-evaluated on every default-network
      * change and on every non-VPN network change (Wi-Fi joining under a VPN does not change the default network).
      */
-    fun observeMetered(context: Context): Flow<Boolean> = callbackFlow {
+    fun observeRoute(context: Context): Flow<NetworkRoute> = callbackFlow {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        if (cm == null) { trySend(true); awaitClose { }; return@callbackFlow }
+        if (cm == null) { trySend(NetworkRoute.METERED); awaitClose { }; return@callbackFlow }
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(isMetered(context)) }
-            override fun onLost(network: Network) { trySend(isMetered(context)) }
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { trySend(isMetered(context)) }
+            override fun onAvailable(network: Network) { trySend(route(context)) }
+            override fun onLost(network: Network) { trySend(route(context)) }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { trySend(route(context)) }
         }
         val all = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(isMetered(context)) }
-            override fun onLost(network: Network) { trySend(isMetered(context)) }
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { trySend(isMetered(context)) }
+            override fun onAvailable(network: Network) { trySend(route(context)) }
+            override fun onLost(network: Network) { trySend(route(context)) }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { trySend(route(context)) }
         }
-        trySend(isMetered(context))
+        trySend(route(context))
         runCatching { cm.registerDefaultNetworkCallback(cb) }
         runCatching { cm.registerNetworkCallback(NetworkRequest.Builder().build(), all) }
         awaitClose {
@@ -69,6 +80,8 @@ object NetworkGate {
             isVpn = c.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
             isWifi = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
             notMetered = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+            isEthernet = c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            isCellular = c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
             validated = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
         )
     }

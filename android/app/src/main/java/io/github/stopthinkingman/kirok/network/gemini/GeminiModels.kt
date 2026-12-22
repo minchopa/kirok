@@ -51,7 +51,7 @@ interface TranscribeListener {
 
 sealed class GeminiException(message: String, val retryable: Boolean, cause: Throwable? = null) :
     Exception(message, cause) {
-    class Auth(message: String) : GeminiException(message, retryable = false)
+    class Auth(message: String, val code: Int? = null) : GeminiException(message, retryable = false)
     class Http(val code: Int, message: String) : GeminiException(message, retryable = code == 408 || code == 429 || code >= 500)
     class InteractionFailed(message: String) : GeminiException(message, retryable = false)
     class FileProcessingFailed(message: String) : GeminiException(message, retryable = false)

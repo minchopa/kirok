@@ -145,7 +145,7 @@ func TestCallsAliasAndExplicitFalse(t *testing.T) {
 	}
 }
 
-// Red-team P1: an existing config without include_call/calls must not start saving call
+// Review P1: an existing config without include_call/calls must not start saving call
 // recordings after an upgrade.
 func TestUpgradedConfigWithoutCallKeySavesNoCalls(t *testing.T) {
 	t.Setenv("KIROK_NOTION_TOKEN", "")

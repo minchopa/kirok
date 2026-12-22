@@ -9,15 +9,18 @@ import io.github.stopthinkingman.kirok.data.db.TombstoneTables
 object BackupTables {
     /**
      * Per-recording rows exported inside a unit (all keyed by `recordingId`). `speaker_voice` is purged with a
-     * recording but never exported (match results are derived from the audio).
+     * recording but never exported (match results are derived from the audio). `correction_guesses` (M2) likewise:
+     * pending guesses are derived again from the glossary; accepted ones already live in `transcript_edits`.
      */
-    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED - "speaker_voice"
+    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED - "speaker_voice" - "correction_guesses"
 
     /** Global objects (one object per kind, ask threads one per thread; voice profiles/samples as one `voice` object). */
     val GLOBAL = listOf(
         "summary_templates", "glossary_terms", "collections", "watch_sources", "cost_ledger",
         "ask_threads", "ask_thread_messages", "ask_thread_sources",
         "voice_profiles", "voice_samples",
+        // M2 단어 등록 추천 (no recording reference).
+        "term_suggestions",
     )
 
     /** Never exported. */
@@ -26,11 +29,12 @@ object BackupTables {
         "scan_ledger" to "device URIs; the tombstone SHA prevents re-billing",
         "recorder_sessions" to "in-progress recording tied to filesDir/recorder/",
         "speaker_voice" to "derived per-recording match cache; excluded from backups",
+        "correction_guesses" to "pending guesses are derived; accepted ones live in transcript_edits",
     )
 
     /** Run-time state that means nothing on another device (§2.3). */
     val EXCLUDED_COLUMNS: Map<String, Set<String>> = mapOf(
-        "recordings" to setOf("interactionId", "remoteFileName", "bridgeJobId", "attempts"),
+        "recordings" to setOf("interactionId", "remoteFileName", "bridgeJobId", "attempts", "searchExtra"),
         "summaries" to setOf("bridgeJobId", "idempotencyKey", "attempts"),
         // Session-only moments are not exported; photos travel as object hashes, never as paths.
         "moments" to setOf("sessionId", "photoPath"),
@@ -47,7 +51,7 @@ object BackupTables {
     fun excluded(table: String, column: String) = column in EXCLUDED_COLUMNS[table].orEmpty()
 
     // ---- Change marks (§2.5). Aux tables + triggers are (re)created on every open like DbGuards.UNIQUE_AUDIO_TRIGGER,
-    // so Room's schema (schemas/…/5.json) is unchanged.
+    // so Room's schema (schemas/…/6.json) is unchanged.
 
     const val DIRTY = "backup_dirty"
     const val META = "backup_meta"

@@ -27,7 +27,7 @@ object BackupSettingsPolicy {
         "stt_model_catalog_json", "stt_model_catalog_fetched_ms",
         // The backup feature's own settings.
         "backup_device_id", "backup_pc_enabled", "backup_audio", "backup_audio_wifi_only", "backup_photos", "backup_saf_tree",
-        "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "backup_last_try_ms", "backup_fail_notified_ms",
+        "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "summary_hold", "backup_last_try_ms", "backup_fail_notified_ms",
         "backup_pc_intro_shown",
         // Voice fingerprint feature state is device-bound like the backup feature's own settings.
         "voice_id_enabled", "voice_model_id", "voice_backup_pc",
@@ -38,6 +38,10 @@ object BackupSettingsPolicy {
         "gdrive_enabled", "gdrive_audio", "gdrive_voice", "gdrive_plain_ok", "gdrive_folder_id", "gdrive_last_seq",
         "gdrive_last_ok_ms", "gdrive_last_try_ms", "gdrive_fail_notified_ms", "gdrive_needs_reconnect", "gdrive_intro_shown",
         "gdrive_last_fp",
+        // v0.10.0 searchExtra backfill completion: device-local derived index state.
+        "search_extra_v1",
+        // M2: one-time notice before the first suggested glossary registration (not restored).
+        "term_notice_shown",
     )
 
     /** Never exported, never logged. */

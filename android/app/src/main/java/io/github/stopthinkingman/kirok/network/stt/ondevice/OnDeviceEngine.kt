@@ -35,8 +35,9 @@ import java.util.UUID
 
 /**
  * On-device transcription via sherpa-onnx. Audio is decoded in streaming chunks to 16 kHz mono, segmented by
- * Silero VAD, and each segment is recognized and checkpointed to `filesDir/stt-jobs/<jobId>.json`; a stopped
+ * Silero VAD, and each segment is recognized and checkpointed to `filesDir/stt-jobs/<jobId>.jsonl`; a stopped
  * worker or force-stopped app resumes from the last completed segment without re-recognizing earlier ones.
+ * The checkpoint outlives [transcribe]/[resume]: call [deleteRemote] once the transcript is stored.
  */
 class OnDeviceEngine(
     private val context: Context,
@@ -183,15 +184,12 @@ class OnDeviceEngine(
             }
             if (wantSpool && cp.words.isNotEmpty()) {
                 PerfLog.mark("diar_start")
-                when (val r = runDiarization(jobId, cp.words, cp.diarizeSpeakers, diarModels!!)) {
-                    is DiarOutcome.Assigned -> { cp.replaceWords(r.words); cp.diarized = true }
-                    is DiarOutcome.Skipped -> cp.diarizeNote = noteFor(r.skip)
-                }
+                OnDeviceJobSteps.diarize(cp, store) { runDiarization(jobId, cp.words, cp.diarizeSpeakers, diarModels!!) }
                 PerfLog.mark("diar_end", "diarized=${cp.diarized}|note=${cp.diarizeNote}")
-                if (cp.diarizeNote != null) store.saveState(cp)
             }
+            currentCoroutineContext().ensureActive()
+            // The checkpoint stays until the caller has stored the transcript (deleteRemote).
             val ckptFile = store.sizeOf(jobId)
-            store.delete(jobId)
             PerfLog.mark("job_end", "diarized=${cp.diarized}|words=${cp.words.size}|ckptBytes=${store.bytesWritten}|ckptFile=$ckptFile|" +
                 "textSha=${PerfLog.sha(cp.text)}|timingSha=${PerfLog.sha(cp.words.joinToString(",") { "${it.startMs}-${it.endMs}" })}")
             return Transcript(
@@ -296,10 +294,7 @@ class OnDeviceEngine(
         else -> skip.message
     }
 
-    private sealed interface DiarOutcome {
-        class Assigned(val words: List<TranscriptWord>) : DiarOutcome
-        class Skipped(val skip: DiarizationRules.Skip) : DiarOutcome
-    }
+    private fun skipped(skip: DiarizationRules.Skip) = DiarOutcome.Skipped(noteFor(skip))
 
     /**
      * Diarizes the job's PCM spool: the sample array is sized from the file and allocated once, after checking
@@ -307,27 +302,27 @@ class OnDeviceEngine(
      */
     private fun runDiarization(jobId: String, words: List<TranscriptWord>, speakerCount: Int, m: OnDeviceDiarizer): DiarOutcome {
         val samples = spool.samples(jobId)
-        if (samples <= 0) return DiarOutcome.Skipped(DiarizationRules.Skip.NO_SPEAKERS)
+        if (samples <= 0) return skipped(DiarizationRules.Skip.NO_SPEAKERS)
         val rt = Runtime.getRuntime()
         rt.gc()
         val need = DiarizationRules.floatBytes(samples) + DiarizationRules.HEAP_HEADROOM_BYTES
         val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
         PerfLog.mark("diar_info", "samples=$samples|needMB=${need shr 20}|freeHeapMB=${free shr 20}|maxHeapMB=${rt.maxMemory() shr 20}")
-        if (samples > Int.MAX_VALUE || need + DiarizationRules.APP_HEAP_BYTES > rt.maxMemory()) return DiarOutcome.Skipped(DiarizationRules.Skip.TOO_LONG)
-        if (need > free) return DiarOutcome.Skipped(DiarizationRules.Skip.NO_MEMORY)
+        if (samples > Int.MAX_VALUE || need + DiarizationRules.APP_HEAP_BYTES > rt.maxMemory()) return skipped(DiarizationRules.Skip.TOO_LONG)
+        if (need > free) return skipped(DiarizationRules.Skip.NO_MEMORY)
         return try {
             val audio = FloatArray(samples.toInt())
             spool.readInto(jobId, audio)
-            val raw = m.process(audio, speakerCount, diarizeThreads) ?: return DiarOutcome.Skipped(DiarizationRules.Skip.FAILED)
+            val raw = m.process(audio, speakerCount, diarizeThreads) ?: return skipped(DiarizationRules.Skip.FAILED)
             val assigned = if (raw.isEmpty()) words else DiarizationRules.assignSpeakers(words, raw)
             if (assigned.any { it.speaker != null }) DiarOutcome.Assigned(assigned)
-            else DiarOutcome.Skipped(DiarizationRules.Skip.NO_SPEAKERS)
+            else skipped(DiarizationRules.Skip.NO_SPEAKERS)
         } catch (e: OutOfMemoryError) {
             PerfLog.mark("diar_error", "OutOfMemoryError: ${e.message}")
-            DiarOutcome.Skipped(DiarizationRules.Skip.NO_MEMORY)
+            skipped(DiarizationRules.Skip.NO_MEMORY)
         } catch (e: Exception) {
             PerfLog.mark("diar_error", "${e.javaClass.simpleName}: ${e.message}")
-            DiarOutcome.Skipped(DiarizationRules.Skip.FAILED)
+            skipped(DiarizationRules.Skip.FAILED)
         }
     }
 

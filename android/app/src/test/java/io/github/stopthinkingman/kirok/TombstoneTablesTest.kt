@@ -18,7 +18,7 @@ import java.io.File
 
 /** §7.4: a new child table that is not added to the purge list would keep a deleted recording's content. */
 class TombstoneTablesTest {
-    private val tables = Json.parseToJsonElement(File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/5.json").readText())
+    private val tables = Json.parseToJsonElement(File("schemas/io.github.stopthinkingman.kirok.data.db.AppDatabase/6.json").readText())
         .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray.map { it.jsonObject }
         .associate { e -> e["tableName"]!!.jsonPrimitive.content to e["fields"]!!.jsonArray.map { it.jsonObject["columnName"]!!.jsonPrimitive.content } }
 
@@ -28,7 +28,7 @@ class TombstoneTablesTest {
         val covered = TombstoneTables.PURGED.toSet() + TombstoneTables.KEPT.keys
         assertEquals("uncovered: ${withRecordingId - covered}", emptySet<String>(), withRecordingId - covered)
         TombstoneTables.PURGED.forEach { assertTrue("$it must exist with recordingId", "recordingId" in tables[it].orEmpty()) }
-        assertTrue(TombstoneTables.PURGED.containsAll(listOf("summaries", "moments", "transcript_edits", "polished_utterances", "speaker_voice")))
+        assertTrue(TombstoneTables.PURGED.containsAll(listOf("summaries", "moments", "transcript_edits", "polished_utterances", "speaker_voice", "correction_guesses")))
         assertFalse("billing rows must never be purged", "cost_ledger" in TombstoneTables.PURGED)
     }
 

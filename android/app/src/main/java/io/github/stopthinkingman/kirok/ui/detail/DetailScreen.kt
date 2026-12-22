@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -24,6 +25,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -39,10 +42,12 @@ import io.github.stopthinkingman.kirok.ui.theme.*
 import io.github.stopthinkingman.kirok.ui.components.*
 import io.github.stopthinkingman.kirok.data.db.tagList
 import io.github.stopthinkingman.kirok.data.export.*
+import io.github.stopthinkingman.kirok.data.search.FindRules
 import io.github.stopthinkingman.kirok.data.model.*
 import io.github.stopthinkingman.kirok.ui.detail.ask.AskSheet
 import io.github.stopthinkingman.kirok.ui.detail.mindmap.MindmapView
 import androidx.compose.material3.*
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,7 +63,11 @@ private val SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettings: () -> Unit, initialJumpMs: Long? = null, onMap: (Boolean) -> Unit) {
+fun DetailScreen(
+    id: Long, settings: AppSettings, onBack: () -> Unit, openSettings: () -> Unit,
+    initialJumpMs: Long? = null, initialQuery: String? = null, initialJumpPlay: Boolean = true,
+    onMap: (Boolean) -> Unit,
+) {
     val vm: DetailViewModel = viewModel(key = "detail-$id", factory = DetailViewModel.factory(LocalContext.current.applicationContext as android.app.Application, id))
     val data by vm.data.collectAsState()
     val rawAliases by vm.aliases.collectAsState()
@@ -72,9 +81,16 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     var seed by remember { mutableStateOf("") }
     var edited by remember { mutableStateOf<String?>(null) }
     var jump by remember { mutableStateOf<Long?>(null) }
+    // M2 단어 등록 추천: snackbar [등록] and the one-time notice before the first registration.
+    val snackbar = remember { SnackbarHostState() }
+    val snackScope = rememberCoroutineScope()
+    var termNotice by remember { mutableStateOf<Long?>(null) }
     var momentAt by remember { mutableStateOf(0L) }
     var editingMoment by remember { mutableStateOf<io.github.stopthinkingman.kirok.data.db.MomentEntity?>(null) }
     var calendarFor by remember { mutableStateOf<String?>(null) }
+    var findOpen by rememberSaveable(initialQuery) { mutableStateOf(!initialQuery.isNullOrBlank()) }
+    var findQuery by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.orEmpty()) }
+    var guessViewOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(tab) { onMap(tab == 1) }
     var loaded by remember(id) { mutableStateOf(false) }
@@ -98,7 +114,7 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
         SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.mapNotNull { it.speaker }, emptyMap())
     }
     val aliases = defaults + rawAliases.filterValues { it.isNotBlank() }
-    val effective = remember(d.transcript, edits) { d.transcript?.let { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(it, edits) }.orEmpty() }
+    val effective = d.effective
     val hasTimedTranscript = !d.transcript?.words.isNullOrEmpty()
     val timedTranscriptState = rememberUpdatedState(hasTimedTranscript)
     val summary = remember(d, selectedChip) { (selectedChip?.result ?: d.summary)?.copy(title = title) }
@@ -159,12 +175,29 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
     var jumped by rememberSaveable(id) { mutableStateOf(false) }
     LaunchedEffect(vm) {
         if (initialJumpMs != null && !jumped) {
-            jumped = true; seek(initialJumpMs); jump = initialJumpMs
-            if (DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)) tab = 2
+            jumped = true
+            if (initialJumpPlay) seek(initialJumpMs)
+            else if (!playing) idlePositionMs = initialJumpMs.coerceAtLeast(0)
+            jump = initialJumpMs
+            val switch = if (!initialQuery.isNullOrBlank()) {
+                DetailUiRules.switchToTranscriptOnSearch(initialQuery, d.transcript != null)
+            } else {
+                DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)
+            }
+            if (switch) tab = 2
         }
         vm.events.collect { e ->
             when (e) {
                 is DetailEvent.Message -> android.widget.Toast.makeText(context, e.text, android.widget.Toast.LENGTH_SHORT).show()
+                is DetailEvent.SuggestTerm -> snackScope.launch {
+                    val res = snackbar.showSnackbar(
+                        io.github.stopthinkingman.kirok.data.guess.TermSuggestRules.prompt(e.misheard, e.term),
+                        actionLabel = "등록", withDismissAction = true, duration = SnackbarDuration.Long,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        if (vm.settings.value?.termNoticeShown == true) vm.addSuggestedTerm(e.id) else termNotice = e.id
+                    }
+                }
                 is DetailEvent.JumpTo -> {
                     seek(e.ms); jump = e.ms
                     if (DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)) tab = 2
@@ -172,13 +205,21 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             }
         }
     }
-    GtScaffold("", large = false, navigationIcon = { GtBackButton(onBack) }, actions = {
+    termNotice?.let { sid ->
+        GtConfirmDialog(
+            "용어집에 등록", io.github.stopthinkingman.kirok.data.guess.TermSuggestRules.NOTICE, "등록",
+            { vm.addSuggestedTerm(sid); termNotice = null }, { termNotice = null },
+            icon = GtIcons.info, destructive = false,
+        )
+    }
+    GtScaffold("", large = false, snackbarHostState = snackbar, navigationIcon = { GtBackButton(onBack) }, actions = {
         GtIconButton(if (r.starred) GtIcons.starFilled else GtIcons.star, "고정", { vm.toggleStar() })
         GtIconButton(GtIcons.share, "공유", { sheet = "export" })
         Box {
             GtIconButton(GtIcons.moreVert, "더보기", { menu = true })
             DropdownMenu(menu, { menu = false }) {
                 if (d.transcript != null) DropdownMenuItem({ Text("요약 추가") }, { menu = false; sheet = "template" })
+                if (d.transcript != null) DropdownMenuItem({ Text("찾기") }, { menu = false; tab = 2; findOpen = true })
                 if (d.transcript?.words?.isNotEmpty() == true) {
                     DropdownMenuItem({ Text("찾아 바꾸기") }, { menu = false; sheet = "replace" })
                     DropdownMenuItem({ Text("화자 관리") }, { menu = false; sheet = "speakers" })
@@ -197,9 +238,17 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
         if (missingAudio) {
             Row(Modifier.gtContentWidth().fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_LABEL, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { linkAudio.launch(arrayOf("audio/*")) }) { Text("파일 연결") }
-                if (settings.bridgeConfigured && settings.bridgeCapabilities.backupAudio) TextButton(onClick = vm::fetchAudio) { Text("백업에서 받기") }
+                // The label keeps its full one-line width; the buttons take what is left and scroll sideways on very narrow screens.
+                Text(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_LABEL, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, softWrap = false)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        val pad = PaddingValues(horizontal = 8.dp)
+                        TextButton(onClick = { linkAudio.launch(arrayOf("audio/*")) }, contentPadding = pad) { Text("파일 연결", maxLines = 1, softWrap = false) }
+                        if (settings.bridgeConfigured && settings.bridgeCapabilities.backupAudio)
+                            TextButton(onClick = vm::fetchAudio, contentPadding = pad) { Text("백업에서 받기", maxLines = 1, softWrap = false) }
+                    }
+                }
             }
         } else GtPlayerBar(positionMs, if (isCurrent) now?.durationMs ?: r.durationMs else r.durationMs, playing, speed, {
             if (isCurrent) playback.toggle(playItem)
@@ -213,7 +262,7 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
             onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" },
             momentCount = moments.size, onMoments = { sheet = "moments" })
     }, floatingActionButton = {
-        if (d.transcript != null && settings.bridgeConfigured && tab != 1)
+        if (DetailUiRules.showAskFab(d.transcript != null, settings.bridgeConfigured, tab, guessViewOpen))
             ExtendedFloatingActionButton({ ask("") }, containerColor = Gt.colors.accent, contentColor = Gt.colors.onAccent) { Text("✦ AI에게 질문") }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
@@ -259,7 +308,13 @@ fun DetailScreen(id: Long, settings: AppSettings, onBack: () -> Unit, openSettin
                     }
                     MindmapView(remember(summary) { MindmapBuilder.forSummary(summary) }, { sheet = "map" }, ::ask, ::copy, vm::jumpTo)
                 }
-                2 -> TranscriptTab(d.transcript, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump) { jump = null }
+                2 -> TranscriptTab(
+                    d.transcript, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump,
+                    findOpen = findOpen, findQuery = findQuery,
+                    onFindQueryChange = { findQuery = it },
+                    onFindClose = { findOpen = false; findQuery = "" },
+                    onGuessViewOpen = { guessViewOpen = it },
+                ) { jump = null }
             }
         }
     }
@@ -490,13 +545,85 @@ private fun TranscriptTab(
     playing: Boolean,
     onSeek: (Long) -> Unit,
     onSpeakers: () -> Unit,
-    vm: DetailViewModel, copy: (String) -> Unit, ask: (String) -> Unit, jump: Long?, consumed: () -> Unit,
+    vm: DetailViewModel, copy: (String) -> Unit, ask: (String) -> Unit, jump: Long?,
+    findOpen: Boolean, findQuery: String, onFindQueryChange: (String) -> Unit, onFindClose: () -> Unit,
+    onGuessViewOpen: (Boolean) -> Unit,
+    consumed: () -> Unit,
 ) {
     if (t == null) {
         Text("아직 전사문이 없습니다.", Modifier.padding(16.dp)); return
     }
+    // M2 추측 보정: only PENDING rows made for the current text are shown; nothing reaches the transcript until accepted.
+    val pendingGuesses by vm.pendingGuesses.collectAsState()
+    val guesses = remember(pendingGuesses, eff) { io.github.stopthinkingman.kirok.data.guess.GuessStore.visible(pendingGuesses, eff) }
+    var guessMode by rememberSaveable { mutableStateOf(false) }
+    var polishMode by rememberSaveable { mutableStateOf(false) }
+    val guessViewOpen = guessMode && !polishMode
+    // Tell the screen so it can hide the ask FAB over the guess bar; leaving the tab clears it.
+    DisposableEffect(guessViewOpen) { onGuessViewOpen(guessViewOpen); onDispose { onGuessViewOpen(false) } }
+    if (guessViewOpen) {
+        val settingsNow by vm.settings.collectAsState()
+        val correctProgress by vm.correctProgress.collectAsState()
+        val correct = io.github.stopthinkingman.kirok.data.correct.CorrectRules.button(
+            hasTranscript = eff.any { it.text.isNotBlank() },
+            bridgeConfigured = settingsNow?.bridgeConfigured == true,
+            bridgeCorrect = settingsNow?.bridgeCapabilities?.correct == true,
+            progress = correctProgress,
+        )
+        GuessView(
+            eff, guesses, aliases, timed = t.words.isNotEmpty(),
+            onAccept = vm::acceptGuesses, onReject = vm::rejectGuesses, onSeek = onSeek,
+            back = { guessMode = false },
+            onPolish = if (t.words.isNotEmpty()) ({ guessMode = false; polishMode = true }) else null,
+            correct = correct, onCorrect = { vm.startCorrect(eff) }, onCancelCorrect = vm::cancelCorrect,
+        )
+        return
+    }
+    val findResult = remember(eff, findQuery) {
+        if (findQuery.isBlank()) FindRules.Result(emptyList(), emptyMap()) else FindRules.find(eff, findQuery)
+    }
+    var findIndex by remember(eff, findQuery) { mutableStateOf(if (findResult.hits.isEmpty()) null else 0) }
+    val activeFind = findOpen && findQuery.isNotBlank()
+    val findHighlight = Gt.colors.warningMuted
+    // M2.1 B: the current match differs by more than color: bold + strong background + its own underline; the other
+    // matches are light background + underline, normal weight.
+    val findOther = SpanStyle(background = findHighlight, textDecoration = TextDecoration.Underline)
+    val findCurrent = SpanStyle(background = Gt.colors.warning, color = Gt.colors.onWarning, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Bold)
+    val currentFind = FindRules.current(findResult, findIndex)
+    fun currentIn(effIndex: Int?, text: String): IntRange? =
+        if (!activeFind || currentFind == null || effIndex != currentFind.utterance) null
+        else FindRules.currentRangeInText(text, findQuery, currentFind.ordinal)
+    fun androidx.compose.ui.text.AnnotatedString.Builder.findStyles(len: Int, ranges: List<IntRange>, current: IntRange?) {
+        for (r in ranges) if (r.first >= 0 && r.last < len && r.first <= r.last) addStyle(findOther, r.first, r.last + 1)
+        if (current != null && current.first >= 0 && current.last < len && current.first <= current.last) {
+            addStyle(findCurrent, current.first, current.last + 1)
+        }
+    }
+    fun highlighted(text: String, ranges: List<IntRange>, current: IntRange? = null): androidx.compose.ui.text.AnnotatedString =
+        buildAnnotatedString {
+            append(text)
+            findStyles(text.length, ranges, current)
+        }
     if (t.words.isEmpty()) {
-        Text(eff.firstOrNull()?.text ?: t.text, Modifier.verticalScroll(rememberScrollState()).padding(16.dp)); return
+        val baseText = eff.firstOrNull()?.text ?: t.text
+        val ranges = if (activeFind) findResult.rangesAt(0) else emptyList()
+        val prev = FindRules.prevIndex(findIndex, findResult.total)
+        val next = FindRules.nextIndex(findIndex, findResult.total)
+        Column(Modifier.fillMaxSize()) {
+            if (findOpen) FindBar(
+                findQuery, onFindQueryChange, findResult.total, findIndex,
+                onPrev = { prev?.let { findIndex = it } },
+                onNext = { next?.let { findIndex = it } },
+                onClose = onFindClose,
+            )
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                TranscriptViewChips(0, guesses.size, {}, { guessMode = true }, null)
+            }
+            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Text(highlighted(baseText, ranges, currentIn(0, baseText)), style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        return
     }
     val marks by vm.highlights.collectAsState()
     var only by remember { mutableStateOf(false) }
@@ -516,11 +643,14 @@ private fun TranscriptTab(
             Button({ vm.addToGlossary(term, heard.ifBlank { null }); glossaryFor = null }, enabled = term.isNotBlank()) { Text("추가") }
         }
     }
+    val editRows by vm.edits.collectAsState()
+    val originByWs = remember(editRows) { editRows.associate { it.wordStart to it.origin } }
     val utterances = remember(eff, only, marks) { eff.filter { u -> !only || marks.any { it.startMs == u.startMs } } }
     val colors = Gt.colors
     target?.let { u ->
         GtBottomSheet({ target = null }, "발화") {
-            Text(u.text)
+            // A long utterance must not push the actions off the sheet.
+            Text(u.text, maxLines = 4, overflow = TextOverflow.Ellipsis)
             TextButton({ vm.toggleHighlight(u.startMs, u.endMs, u.text); target = null }) {
                 Text(if (marks.any { it.startMs == u.startMs }) "하이라이트 해제" else "하이라이트")
             }
@@ -571,11 +701,29 @@ private fun TranscriptTab(
             if (u.speakerEdited) GtListRow("원래 화자로", onClick = { apply(null) })
         }
     }
-    var polishMode by rememberSaveable { mutableStateOf(false) }
-    if (polishMode) { PolishedView(eff, aliases, vm, onSeek) { polishMode = false }; return }
+    if (polishMode) { PolishedView(eff, aliases, vm, onSeek, guessCount = guesses.size, onGuess = { polishMode = false; guessMode = true }) { polishMode = false }; return }
     val speakers = remember(eff) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(eff) }
     val listState = rememberLazyListState()
     val current = utterances.indexOfLast { it.startMs <= positionMs }
+    val effIndexByWordStart = remember(eff) { eff.mapIndexed { i, u -> u.wordStart to i }.toMap() }
+    fun rangesFor(u: io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance): List<IntRange> =
+        if (!activeFind) emptyList() else effIndexByWordStart[u.wordStart]?.let(findResult::rangesAt).orEmpty()
+    var pendingFindScroll by remember { mutableStateOf<Int?>(null) }
+    fun jumpToFind(hitIndex: Int) {
+        findIndex = hitIndex
+        val ui = findResult.utteranceAt(hitIndex) ?: return
+        val ws = eff.getOrNull(ui)?.wordStart ?: return
+        if (only && utterances.none { it.wordStart == ws }) only = false
+        pendingFindScroll = ws
+    }
+    LaunchedEffect(pendingFindScroll, utterances) {
+        val ws = pendingFindScroll ?: return@LaunchedEffect
+        val at = utterances.indexOfFirst { it.wordStart == ws }
+        if (at >= 0) {
+            listState.scrollToItem(at + 1)
+            pendingFindScroll = null
+        }
+    }
     LaunchedEffect(jump, only) {
         if (jump != null) {
             if (only) only = false else {
@@ -587,71 +735,93 @@ private fun TranscriptTab(
     LaunchedEffect(current, playing) {
         if (jump == null && playing && current >= 0) listState.animateScrollToItem(current + 1)
     }
-    LazyColumn(state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(true, {}, { Text("원문") })
-                FilterChip(false, { polishMode = true }, { Text("정리본") })
-                FilterChip(only, { only = !only }, { Text("하이라이트만 보기") })
-            }
-            if (speakers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                speakers.forEachIndexed { i, sp ->
-                    AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(i)) })
+    val prevFind = FindRules.prevIndex(findIndex, findResult.total)
+    val nextFind = FindRules.nextIndex(findIndex, findResult.total)
+    Column(Modifier.fillMaxSize()) {
+        if (findOpen) FindBar(
+            findQuery, onFindQueryChange, findResult.total, findIndex,
+            onPrev = { prevFind?.let(::jumpToFind) },
+            onNext = { nextFind?.let(::jumpToFind) },
+            onClose = onFindClose,
+        )
+        LazyColumn(state = listState, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                TranscriptViewChips(0, guesses.size, {}, { guessMode = true }, { polishMode = true }) {
+                    FilterChip(only, { only = !only }, { ChipLabel("하이라이트만 보기") })
                 }
-                AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
-            } else Text(
-                (t.diarizeNote ?: "화자 분리 없음 (15분 초과 녹음)") + " · 발화 메뉴에서 화자를 지정할 수 있습니다",
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-        itemsIndexed(utterances) { _, u ->
-            val color = u.speaker?.let { colors.speaker(speakers.indexOf(it).coerceAtLeast(0)) }
-                ?: MaterialTheme.colorScheme.onSurface
-            val highlight = MaterialTheme.colorScheme.primaryContainer
-            val marked = marks.any { it.startMs == u.startMs }
-            val pins = moments.count { it.tMs in u.startMs..u.endMs }
-            Column(
-                (if (!marked && !u.edited) Modifier else Modifier.background(if (marked) colors.warningMuted else colors.bgMuted).drawBehind {
-                    drawLine(if (marked) colors.warning else colors.accent, Offset.Zero, Offset(0f, size.height), if (u.edited) 3.dp.toPx() else 6.dp.toPx())
-                }.padding(8.dp)),
-            ) {
-                Text(
-                    (u.speaker?.let { SpeakerLabels.display(it, aliases) } ?: "") + "  " + TranscriptFormatter.timestamp(u.startMs) +
-                        (if (pins > 0) "  ⚑$pins" else "") + (if (u.edited) "  · 수정됨" else ""),
-                    color = color, style = MaterialTheme.typography.labelMedium,
-                    modifier = if (u.speaker != null) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier,
-                )
-                if (u.textEdited) {
-                    // Word timings no longer match the corrected text: the utterance is one block.
-                    val active = positionMs in u.startMs..u.endMs
-                    Text(u.text, style = MaterialTheme.typography.bodyLarge.copy(background = if (active) highlight else androidx.compose.ui.graphics.Color.Unspecified),
-                        modifier = Modifier.fillMaxWidth().pointerInput(u) {
-                            detectTapGestures(onLongPress = { target = u }, onTap = { onSeek(u.startMs) })
-                        })
-                } else {
-                    val words = t.words.subList(u.wordStart, u.wordEnd)
-                    val starts = IntArray(words.size)
-                    val text = buildAnnotatedString {
-                        words.forEachIndexed { i, w ->
-                            if (i > 0) append(' ')
-                            starts[i] = length
-                            val active = positionMs in w.startMs..w.endMs
-                            if (active) withStyle(SpanStyle(background = highlight, fontWeight = FontWeight.Bold)) { append(w.text.trim()) }
-                            else append(w.text.trim())
-                        }
+                if (speakers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    speakers.forEachIndexed { i, sp ->
+                        AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(i)) })
                     }
-                    var layout by remember(u) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-                    Text(text, style = MaterialTheme.typography.bodyLarge, onTextLayout = { layout = it },
-                        modifier = Modifier.fillMaxWidth().pointerInput(u) {
-                            detectTapGestures(onLongPress = { target = u }, onTap = { point ->
-                                val offset = layout?.getOffsetForPosition(point) ?: 0
-                                onSeek(words[starts.indexOfLast { it <= offset }.coerceAtLeast(0)].startMs)
+                    AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
+                } else Text(
+                    (t.diarizeNote ?: "화자 분리 없음 (15분 초과 녹음)") + " · 발화 메뉴에서 화자를 지정할 수 있습니다",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            itemsIndexed(utterances) { _, u ->
+                val color = u.speaker?.let { colors.speaker(speakers.indexOf(it).coerceAtLeast(0)) }
+                    ?: MaterialTheme.colorScheme.onSurface
+                val highlight = MaterialTheme.colorScheme.primaryContainer
+                val marked = marks.any { it.startMs == u.startMs }
+                val pins = moments.count { it.tMs in u.startMs..u.endMs }
+                Column(
+                    (if (!marked && !u.edited) Modifier else Modifier.background(if (marked) colors.warningMuted else colors.bgMuted).drawBehind {
+                        drawLine(if (marked) colors.warning else colors.accent, Offset.Zero, Offset(0f, size.height), if (u.edited) 3.dp.toPx() else 6.dp.toPx())
+                    }.padding(8.dp)),
+                ) {
+                    Text(
+                        (u.speaker?.let { SpeakerLabels.display(it, aliases) } ?: "") + "  " + TranscriptFormatter.timestamp(u.startMs) +
+                            (if (pins > 0) "  ⚑$pins" else "") + (if (u.edited) "  " + io.github.stopthinkingman.kirok.data.guess.GuessRules.editTag(if (u.textEdited) originByWs[u.wordStart] else null) else ""),
+                        color = color, style = MaterialTheme.typography.labelMedium,
+                        modifier = if (u.speaker != null) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier,
+                    )
+                    val findRanges = rangesFor(u)
+                    if (u.textEdited) {
+                        // Word timings no longer match the corrected text: the utterance is one block.
+                        val active = positionMs in u.startMs..u.endMs
+                        Text(
+                            highlighted(u.text, findRanges, currentIn(effIndexByWordStart[u.wordStart], u.text)),
+                            style = MaterialTheme.typography.bodyLarge.copy(background = if (active) highlight else androidx.compose.ui.graphics.Color.Unspecified),
+                            modifier = Modifier.fillMaxWidth().pointerInput(u) {
+                                detectTapGestures(onLongPress = { target = u }, onTap = { onSeek(u.startMs) })
+                            },
+                        )
+                    } else {
+                        val words = t.words.subList(u.wordStart, u.wordEnd)
+                        val starts = IntArray(words.size)
+                        val rendered = buildString {
+                            words.forEachIndexed { i, w ->
+                                if (i > 0) append(' ')
+                                starts[i] = length
+                                append(w.text.trim())
+                            }
+                        }
+                        val renderedFind = if (activeFind) FindRules.rangesInText(rendered, findQuery) else emptyList()
+                        val text = buildAnnotatedString {
+                            append(rendered)
+                            findStyles(rendered.length, renderedFind, currentIn(effIndexByWordStart[u.wordStart], rendered))
+                            words.forEachIndexed { i, w ->
+                                if (positionMs in w.startMs..w.endMs) {
+                                    val a = starts[i]
+                                    val b = a + w.text.trim().length
+                                    addStyle(SpanStyle(background = highlight, fontWeight = FontWeight.Bold), a, b)
+                                }
+                            }
+                        }
+                        var layout by remember(u) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                        Text(text, style = MaterialTheme.typography.bodyLarge, onTextLayout = { layout = it },
+                            modifier = Modifier.fillMaxWidth().pointerInput(u) {
+                                detectTapGestures(onLongPress = { target = u }, onTap = { point ->
+                                    val offset = layout?.getOffsetForPosition(point) ?: 0
+                                    onSeek(words[starts.indexOfLast { it <= offset }.coerceAtLeast(0)].startMs)
+                                })
                             })
-                        })
+                    }
                 }
             }
+            item { Spacer(Modifier.height(80.dp)) }
         }
-        item { Spacer(Modifier.height(80.dp)) }
     }
 }
 

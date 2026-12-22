@@ -2,6 +2,8 @@ package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.gemini.*
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
@@ -13,16 +15,18 @@ class BridgeLocalSttClient(
     http: OkHttpClient,
     private val base: String,
     private val token: String,
+    private val gate: SendGate = SendGate.OPEN,
     private val onHealth: suspend (JsonElement?) -> Unit = {},
 ) : TranscribeEngine {
     override val id = SttEngineId.LOCAL_COHERE
-    private val client = http.newBuilder().followRedirects(false)
+    private val client = gate.install(http).newBuilder().followRedirects(false)
         .readTimeout(30, java.util.concurrent.TimeUnit.MINUTES).build()
 
     private suspend fun send(path: String, body: RequestBody? = null, delete: Boolean = false): JsonObject {
         val request = Request.Builder().url(base.trimEnd('/') + "/v1/" + path).header("Authorization", "Bearer $token")
         if (delete) request.delete() else if (body != null) request.post(body)
         try {
+            gate.check(request.build())
             client.newCall(request.build()).await().use {
                 if (delete && (it.isSuccessful || it.code in listOf(404, 405))) return JsonObject(emptyMap())
                 val raw = it.body!!.string()
@@ -33,6 +37,7 @@ class BridgeLocalSttClient(
                 }
                 return Json.parseToJsonElement(raw).jsonObject
             }
+        } catch (e: WifiOnlyHoldException) { throw e
         } catch (_: IOException) { throw EngineException(LOCAL_DISABLED, true) }
     }
 

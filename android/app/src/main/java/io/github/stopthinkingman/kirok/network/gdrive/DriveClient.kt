@@ -2,6 +2,8 @@ package io.github.stopthinkingman.kirok.network.gdrive
 
 import io.github.stopthinkingman.kirok.data.gdrive.DriveAuth
 import io.github.stopthinkingman.kirok.data.gdrive.TokenResult
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -26,6 +28,9 @@ import java.util.concurrent.TimeUnit
  * delete. Authorization comes from [DriveAuth]; the token, Authorization header and resumable session URI are never
  * logged or put into exception messages. Base URLs and the sleep function are constructor arguments so MockWebServer
  * and tests can replace them.
+ *
+ * `gate` is asked before every POST and PUT (folder, session start, chunk, session status), again after each backoff,
+ * token refresh and OkHttp resend: a refusal throws [WifiOnlyHoldException] with nothing sent.
  */
 interface DriveStore {
     /** Current auth state (the engine's first gate: NeedsUser → NeedsReconnect, Unavailable → Unavailable(reason)). */
@@ -53,8 +58,10 @@ class DriveClient(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val backoffBaseMs: Long = 500L,
     private val maxRetries: Int = 3,
+    private val gate: SendGate = SendGate.OPEN,
+    private val chunkSize: Long = CHUNK_SIZE,
 ) : DriveStore {
-    private val http: OkHttpClient = http.newBuilder()
+    private val http: OkHttpClient = gate.install(http).newBuilder()
         .readTimeout(10, TimeUnit.MINUTES)
         .writeTimeout(10, TimeUnit.MINUTES)
         .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -78,9 +85,12 @@ class DriveClient(
         var attempt = 0
         while (true) {
             val authed = req.newBuilder().header("Authorization", "Bearer $token").build()
+            gate.check(authed)
             val resp = try {
                 http.newCall(authed).await()
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: WifiOnlyHoldException) {
                 throw e
             } catch (e: IOException) {
                 throw DriveException.Offline(e)
@@ -249,7 +259,7 @@ class DriveClient(
                     UploadStatus.Expired -> UploadOutcome.Expired
                 }
             }
-            val end = minOf(pos + CHUNK_SIZE, total)
+            val end = minOf(pos + chunkSize, total)
             val len = (end - pos).toInt()
             val body = object : RequestBody() {
                 override fun contentType() = OCTET

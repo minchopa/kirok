@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.data.db.GlossaryTermEntity
 import io.github.stopthinkingman.kirok.data.glossary.GlossaryFull
 import io.github.stopthinkingman.kirok.data.glossary.GlossaryRules
+import io.github.stopthinkingman.kirok.data.guess.TermSuggestRules
+import io.github.stopthinkingman.kirok.data.guess.TermSuggestStore
+import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
@@ -59,6 +62,21 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
     var bulk by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     fun toast(t: String) = Toast.makeText(context, t, Toast.LENGTH_SHORT).show()
+    // M2 단어 등록 추천: registered only when the user taps [등록]; the notice is shown once before the first one.
+    val suggestStore = context.graph.termSuggestions
+    val suggestionRows by suggestStore.observe().collectAsState(initial = emptyList())
+    val suggestions = remember(suggestionRows) { TermSuggestStore.shown(suggestionRows) }
+    val appSettings by context.graph.settings.settings.collectAsState(initial = null)
+    var noticeFor by remember { mutableStateOf<Long?>(null) }
+    fun register(id: Long) = scope.launch {
+        context.graph.settings.setTermNoticeShown()
+        when (val r = suggestStore.add(id)) {
+            TermSuggestStore.AddResult.Added -> toast("용어집에 등록했습니다")
+            TermSuggestStore.AddResult.TooManyMisheard -> toast(TermSuggestStore.TOO_MANY_MISHEARD)
+            is TermSuggestStore.AddResult.Full -> toast(r.message)
+            TermSuggestStore.AddResult.Missing -> Unit
+        }
+    }
     fun importText(text: String) = scope.launch {
         val (added, skipped) = store.addAll(GlossaryRules.parseLines(text))
         toast("${added}개 추가" + if (skipped > 0) " · 상한(${GlossaryRules.MAX_TERMS}개)으로 ${skipped}개 제외" else "")
@@ -106,6 +124,23 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
                 )
                 GtSearchField(query, { query = it }, "용어 검색", Modifier.padding(vertical = 8.dp))
             }
+            if (suggestions.isNotEmpty()) {
+                item {
+                    Text("추천 ${suggestions.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                    Text("직접 고친 말에서 찾은 단어입니다. 등록을 누른 것만 용어집에 들어갑니다.", style = MaterialTheme.typography.bodySmall)
+                }
+                items(suggestions, key = { "s" + it.id }) { sg ->
+                    GtListRow(
+                        "${sg.misheard} → ${sg.term}",
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton({ if (appSettings?.termNoticeShown == true) register(sg.id) else noticeFor = sg.id }) { Text("등록") }
+                                TextButton({ scope.launch { suggestStore.reject(sg.id) } }) { Text("거절") }
+                            }
+                        },
+                    )
+                }
+            }
             items(shown, key = { it.id }) { t ->
                 val mis = GlossaryRules.misheard(t)
                 GtListRow(
@@ -137,6 +172,13 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
                 if (e.id != 0L) TextButton({ scope.launch { store.delete(e.id); editing = null } }) { Text("삭제", color = MaterialTheme.colorScheme.error) }
             }
         }
+    }
+    noticeFor?.let { id ->
+        GtConfirmDialog(
+            "용어집에 등록", TermSuggestRules.NOTICE, "등록",
+            { register(id); noticeFor = null }, { noticeFor = null },
+            icon = GtIcons.info, destructive = false,
+        )
     }
     if (bulk) {
         var text by remember { mutableStateOf("") }

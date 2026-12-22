@@ -28,7 +28,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** v0.4.1 red-team fixes: hostile snapshot ids (P0), encryption intent (P1), restore storage exhaustion (P1). */
+/** v0.4.1 review fixes: hostile snapshot ids (P0), encryption intent (P1), restore storage exhaustion (P1). */
 class BackupRedTeamTest {
     @get:Rule val tmp = TemporaryFolder()
     private lateinit var stage: ObjectStaging

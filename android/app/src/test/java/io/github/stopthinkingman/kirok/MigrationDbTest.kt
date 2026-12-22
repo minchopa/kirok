@@ -17,7 +17,7 @@ import java.sql.DriverManager
 
 /**
  * Executes MIGRATION_1_2 + MIGRATION_2_3 on a real SQLite engine (sqlite-jdbc) and compares the result with a
- * database created fresh from `schemas/…/5.json`: same columns (type, NOT NULL, default, PK), indices and
+ * database created fresh from `schemas/…/6.json`: same columns (type, NOT NULL, default, PK), indices and
  * foreign keys for every table, and the data migration (`INSERT … SELECT` into summaries, FTS rebuild) works on
  * realistic rows. The device-side MigrationTestHelper test (androidTest) covers Room's own validation.
  */
@@ -74,7 +74,12 @@ class MigrationDbTest {
         assertEquals("user", migrated.rows("SELECT origin FROM speaker_aliases").single()[0])
         io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS.forEach { migrated.exec(it) }
         assertEquals(null, migrated.rows("SELECT profileId FROM speaker_aliases").single()[0])
-        create(fresh, 5)
+        // v5 data: a corrected utterance (text + speaker) and a whole-text correction, then MIGRATION_5_6.
+        migrated.exec("UPDATE recordings SET transcriptJson = '{\"text\":\"견적서를 보내 주세요\"}', transcriptRev = 2 WHERE id = 3")
+        migrated.exec("INSERT INTO transcript_edits (recordingId, wordStart, text, speaker, updatedAtMs) VALUES (1, 0, '견적서를 보내 주세요.', 'spk1', 7)")
+        migrated.exec("INSERT INTO transcript_edits (recordingId, wordStart, text, speaker, updatedAtMs) VALUES (3, -1, '고친 전체 글', NULL, 8)")
+        io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.STATEMENTS.forEach { migrated.exec(it) }
+        create(fresh, 6)
     }
 
     @After
@@ -83,7 +88,7 @@ class MigrationDbTest {
     private fun tables(c: Connection) = c.rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%' ORDER BY name").map { it[0] as String }
 
     @Test
-    fun migratedSchemaEqualsFreshV5() {
+    fun migratedSchemaEqualsFreshV6() {
         assertEquals(tables(fresh), tables(migrated))
         for (t in tables(fresh)) {
             fun cols(c: Connection) = c.rows("PRAGMA table_info(`$t`)").map { listOf(it[1], it[2], it[3], it[4]?.toString(), it[5]) }.sortedBy { it[0].toString() }
@@ -109,6 +114,24 @@ class MigrationDbTest {
         assertEquals(listOf<Any?>(0, 0, null, "DONE", "{\"title\":\"주간\"}"), rec)
         assertEquals(3, migrated.rows("SELECT COUNT(*) FROM recordings").single()[0])
         assertEquals(1, migrated.rows("SELECT COUNT(*) FROM highlights").single()[0])
+    }
+
+    @Test
+    fun v5DataSurvivesMigrationToV6() {
+        val edits = migrated.rows("SELECT recordingId, wordStart, text, speaker, updatedAtMs, origin FROM transcript_edits ORDER BY recordingId")
+        assertEquals(listOf<Any?>(1, 0, "견적서를 보내 주세요.", "spk1", 7, "user"), edits[0])
+        assertEquals(listOf<Any?>(3, -1, "고친 전체 글", null, 8, "user"), edits[1])
+        assertEquals(listOf<Any?>(2, "{\"text\":\"견적서를 보내 주세요\"}"), migrated.rows("SELECT transcriptRev, transcriptJson FROM recordings WHERE id = 3").single())
+        assertEquals(0, migrated.rows("SELECT COUNT(*) FROM correction_guesses").single()[0])
+        assertEquals(0, migrated.rows("SELECT COUNT(*) FROM term_suggestions").single()[0])
+        // New rows take the column defaults; deleting a recording removes its guesses (ON DELETE CASCADE).
+        migrated.exec("PRAGMA foreign_keys = ON")
+        migrated.exec("INSERT INTO correction_guesses (recordingId, wordStart, fromText, toText, source, sourceHash, createdAtMs) VALUES (3, -1, '고친', '고칠', 'glossary', 'h', 1)")
+        assertEquals(listOf<Any?>(0, "PENDING"), migrated.rows("SELECT nth, status FROM correction_guesses").single())
+        migrated.exec("INSERT INTO term_suggestions (term, misheard, source, createdAtMs, updatedAtMs) VALUES ('김민수', '김민스', 'edit', 1, 1)")
+        assertEquals(listOf<Any?>(1, "PENDING"), migrated.rows("SELECT count, status FROM term_suggestions").single())
+        migrated.exec("DELETE FROM recordings WHERE id = 3")
+        assertEquals(0, migrated.rows("SELECT COUNT(*) FROM correction_guesses").single()[0])
     }
 
     @Test

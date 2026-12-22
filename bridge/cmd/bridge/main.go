@@ -39,7 +39,7 @@ commands:
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.6.0"
+var Version = "0.7.1"
 
 func main() {
 	if Version != "" {
@@ -115,7 +115,9 @@ func cmdServe(args []string) error {
 	checkCancel()
 	provider.UpdateHealth(health)
 	for _, hp := range health {
-		if hp.Error != "" {
+		if hp.Unconfirmed {
+			log.Printf("provider %s: %s", hp.Name, hp.Error)
+		} else if hp.Error != "" {
 			log.Printf("provider %s unavailable: %s", hp.Name, hp.Error)
 		} else {
 			log.Printf("provider %s ready (%s)", hp.Name, hp.Version)
@@ -126,6 +128,7 @@ func cmdServe(args []string) error {
 
 	api := server.New(cfg, m, asker, nil)
 	defer api.Close()
+	api.SeedHealth(health)
 	srv := &http.Server{
 		// Requests inherit the signal context so an in-flight /v1/ask is
 		// cancelled (and its CLI cleaned up) on shutdown.

@@ -2,6 +2,9 @@ package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.gemini.*
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
+import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.util.await
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.*
@@ -21,11 +24,12 @@ class MaiTranscribeClient(
     private val preparer: AudioPreparer,
     internal val testBase: String? = null,
     private val modelSpec: ModelSpec = ModelCatalog.BUILTIN_MAI,
+    private val gate: SendGate = SendGate.OPEN,
 ) : TranscribeEngine {
     override val id = SttEngineId.MAI_2_5
     override val caps: EngineCaps get() = EngineCaps(modelSpec.diarizeMaxMs, 1000, modelSpec.maxAudioMs, false)
     override val modelWire: String get() = modelSpec.id
-    private val client = http.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
+    private val client = gate.install(http).newBuilder().followRedirects(false).retryOnConnectionFailure(false)
         .readTimeout(15, TimeUnit.MINUTES).writeTimeout(5, TimeUnit.MINUTES).build()
     private val azure = provider == MaiProvider.AZURE
 
@@ -58,7 +62,10 @@ class MaiTranscribeClient(
                 request.url((testBase ?: "https://openrouter.ai") + "/api/v1/audio/transcriptions")
                     .header("Authorization", "Bearer $key")
             }
-            val call = client.newCall(request.post(body.build()).build())
+            // One-shot: a 5xx may already be billed, so OkHttp must not repeat it (503 with Retry-After: 0) either.
+            val post = request.post(body.build().oneShot()).build()
+            gate.check(post)
+            val call = client.newCall(post)
             listener.onSubmitting()
             listener.onInteractionCreated("mai:" + UUID.randomUUID())
             try {
@@ -82,6 +89,7 @@ class MaiTranscribeClient(
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
+            catch (e: WifiOnlyHoldException) { throw e } // refused at the wire: not sent, not billed
             catch (e: Exception) {
                 if (e is UnknownHostException || e is ConnectException || e is SSLHandshakeException)
                     throw EngineException("MAI 서버에 연결할 수 없습니다.", true)

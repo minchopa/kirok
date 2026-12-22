@@ -34,8 +34,7 @@ object PolishRules {
      * limit). Utterances already polished from the same text are skipped so an interrupted run resumes.
      */
     fun batches(list: List<EffectiveUtterance>, done: List<PolishedUtteranceEntity>): List<List<PolishItem>> {
-        val ok = done.associate { it.wordStart to it.sourceHash }
-        val todo = list.filter { it.text.isNotBlank() && ok[it.wordStart] != sourceHash(it.text) && runes(it.text) <= BRIDGE_MAX_CHARS }
+        val todo = todo(list, done).filter { runes(it.text) <= BRIDGE_MAX_CHARS }
         val out = mutableListOf<List<PolishItem>>()
         var cur = mutableListOf<PolishItem>()
         var chars = 0
@@ -49,6 +48,31 @@ object PolishRules {
         }
         if (cur.isNotEmpty()) out += cur
         return out
+    }
+
+    private fun todo(list: List<EffectiveUtterance>, done: List<PolishedUtteranceEntity>): List<EffectiveUtterance> {
+        val ok = done.associate { it.wordStart to it.sourceHash }
+        return list.filter { it.text.isNotBlank() && ok[it.wordStart] != sourceHash(it.text) }
+    }
+
+    /** Utterances [batches] leaves out because the bridge refuses a text this long; the user is told how many. */
+    fun skippedLong(list: List<EffectiveUtterance>, done: List<PolishedUtteranceEntity>): Int =
+        todo(list, done).count { runes(it.text) > BRIDGE_MAX_CHARS }
+
+    fun skippedLongNote(n: Int): String? = if (n > 0) "너무 긴 발화 ${n}개는 보내지 못했습니다" else null
+
+    /** "만들었습니다" only when at least one batch of this run was stored. */
+    fun doneMessage(p: PolishProgress): String {
+        val notes = listOfNotNull(
+            if (p.rejected > 0) "${p.rejected}개 묶음은 검증에 실패해 원문으로 둡니다" else null,
+            skippedLongNote(p.skippedLong),
+        )
+        val head = when {
+            p.totalBatches > p.rejected -> "정리본을 만들었습니다"
+            notes.isEmpty() -> "새로 정리할 발화가 없습니다"
+            else -> "정리본을 만들지 못했습니다"
+        }
+        return (listOf(head) + notes).joinToString(" · ")
     }
 
     /** Same rule as the bridge's `polish.RatioOK` (30 %–120 %, short utterances may gain a little punctuation). */

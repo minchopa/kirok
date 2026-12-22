@@ -62,7 +62,7 @@ class ImportCommitter(private val port: Port) {
      * A live match is just returned (our fresh copy is dropped). A deleted one is revived only on "전사 시작" and only
      * when the item allows it ([ImportItem.reviveApproved] != false), repointed first to the file just handed to us.
      *
-     * Red-team 2/3 P1: the revived row is uploaded from [key], so the file at [key] is re-read right here (never a SHA
+     * Review 2/3 P1: the revived row is uploaded from [key], so the file at [key] is re-read right here (never a SHA
      * staged before the confirmation screen) and must still be the deleted audio. Unreadable, changed, or a repoint that
      * did not stick → nothing is revived and nothing is queued; the row stays as it was.
      */

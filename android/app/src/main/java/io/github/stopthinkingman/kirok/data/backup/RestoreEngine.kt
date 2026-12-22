@@ -7,6 +7,8 @@ import io.github.stopthinkingman.kirok.data.backup.BackupRows.without
 import io.github.stopthinkingman.kirok.data.db.MomentEntity
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.SummaryEntity
+import io.github.stopthinkingman.kirok.data.db.TermSuggestionEntity
+import io.github.stopthinkingman.kirok.data.transcript.TranscriptEditor
 import io.github.stopthinkingman.kirok.data.db.TombstoneTables
 import io.github.stopthinkingman.kirok.data.db.WatchSourceEntity
 import io.github.stopthinkingman.kirok.data.moments.JpegSanitizer
@@ -153,6 +155,7 @@ class RestoreEngine(
             m.globals.glossary?.let { restoreGlossary(rows(it)) }
             m.globals.sources?.let { restoreSources(rows(it), remap, now, saf) }
             m.globals.voice?.let { restoreVoice(it, remap) }
+            m.globals.termSuggestions?.let { restoreTermSuggestions(rows(it)) }
 
             // 2. recordings, one unit at a time (a unit is processed as a whole, §6.3)
             val seen = HashSet<String>()
@@ -269,6 +272,10 @@ class RestoreEngine(
                     o = RestoreNormalizer.summary(o)
                     o.str("templateKey")?.let { o = o.with("templateKey" to remapKey(it)) }
                 }
+                if (table == "transcript_edits") {
+                    // M2: missing (older backup) or unknown origin → a user edit.
+                    o = o.with("origin" to TranscriptEditor.normalizeOrigin(o.str("origin")))
+                }
                 if (table == "speaker_aliases") {
                     val pid = o.long("profileId")
                     o = o.with("profileId" to pid?.let { currentRemap?.voiceProfile(it) })
@@ -337,6 +344,19 @@ class RestoreEngine(
             )
             val id = insertRow("watch_sources", BackupRows.sourceJson(fixed))
             if (id > 0) remap.sources[s.id] = id
+        }
+    }
+
+    /** `(term, misheard)` is unique: the local row always wins. */
+    private fun restoreTermSuggestions(rows: List<JsonObject>) {
+        for (o in rows) {
+            val term = o.str("term")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val misheard = o.str("misheard")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if ((sql.long("SELECT COUNT(*) FROM term_suggestions WHERE term = ? AND misheard = ?", listOf(term, misheard)) ?: 0L) > 0L) continue
+            val status = o.str("status")?.takeIf { it in TERM_STATUSES } ?: TermSuggestionEntity.STATUS_PENDING
+            val source = o.str("source")?.takeIf { it in TERM_SOURCES } ?: TermSuggestionEntity.SOURCE_EDIT
+            val count = (o.long("count") ?: 1L).coerceAtLeast(1L)
+            insertRow("term_suggestions", o.with("term" to term, "misheard" to misheard, "status" to status, "source" to source, "count" to count))
         }
     }
 
@@ -487,5 +507,7 @@ class RestoreEngine(
         const val KEY_COMMITTED = "restore_committed"
         const val KEY_PLAN = "restore_plan"
         private val PHOTO_DEST = Regex("^[0-9]{1,19}/[0-9a-f-]{36}\\.jpg$")
+        private val TERM_STATUSES = setOf(TermSuggestionEntity.STATUS_PENDING, TermSuggestionEntity.STATUS_ADDED, TermSuggestionEntity.STATUS_REJECTED)
+        private val TERM_SOURCES = setOf(TermSuggestionEntity.SOURCE_EDIT, TermSuggestionEntity.SOURCE_REPLACE, TermSuggestionEntity.SOURCE_AI)
     }
 }

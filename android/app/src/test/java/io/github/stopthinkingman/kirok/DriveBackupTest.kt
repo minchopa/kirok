@@ -1,6 +1,14 @@
 package io.github.stopthinkingman.kirok
 
+import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.network.SendGate
+import io.github.stopthinkingman.kirok.network.gdrive.DriveException
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import io.github.stopthinkingman.kirok.BackupSamples.recording
+import io.github.stopthinkingman.kirok.data.budget.NetworkRoute
 import io.github.stopthinkingman.kirok.data.backup.ArchiveResult
 import io.github.stopthinkingman.kirok.data.backup.AudioCandidate
 import io.github.stopthinkingman.kirok.data.backup.BackupArchive
@@ -192,6 +200,7 @@ class DriveBackupTest {
         fun engine(
             audioPort: PcBackup.AudioPort? = null,
             metered: () -> Boolean = { false },
+            route: () -> NetworkRoute = { if (metered()) NetworkRoute.METERED else NetworkRoute.WIFI },
             freeSpace: () -> Long = { Long.MAX_VALUE / 4 },
             storeOverride: DriveStore? = null,
         ) = DriveBackup(
@@ -204,7 +213,7 @@ class DriveBackupTest {
             config = { cfg },
             updates = updates,
             clock = { clockNow },
-            metered = metered,
+            route = route,
             freeSpace = freeSpace,
             audioRows = { rows },
         )
@@ -741,7 +750,7 @@ class DriveBackupTest {
         h.close()
     }
 
-    // ---- Red-team P1 #1: plaintext consent withdrawn (password set) while a plaintext archive is pending ----
+    // ---- Review P1 #1: plaintext consent withdrawn (password set) while a plaintext archive is pending ----
 
     private val newPassword = "FAKE-new-password"
 
@@ -768,6 +777,231 @@ class DriveBackupTest {
         assertTrue(runCatching { restoredRecordings(a.bytes, "FAKE-wrong") }.isFailure)
         assertFalse("old plaintext pending file removed", File(h.workDir, DriveBackup.pendingFileName(false)).exists())
         assertNull(DriveBackupState.load(h.stateFile).pending)
+    }
+
+    @Test
+    fun wifiOnlyHoldsArchiveAndAudioOnUnmeteredMobile() = runBlocking {
+        val a = ByteArray(300) { 5 }
+        val d = db(a)
+        val h = Harness(tmp, d)
+        h.cfg = h.cfg.copy(includeAudio = true, wifiOnly = true)
+        h.rows = audioRows(d)
+        val port = audioPort(mapOf("content://media/external/audio/media/1" to a))
+        assertEquals(DriveBackup.Outcome.Held, h.engine(port, route = { NetworkRoute.UNMETERED_OTHER }).run())
+        assertEquals(0, h.store.startUploads)
+        // The archive went out on Wi-Fi, then the phone moved to 5G before the audio.
+        var route = NetworkRoute.WIFI
+        h.store.uploadHandler = { _, _, _, _ -> route = NetworkRoute.UNMETERED_OTHER; null }
+        val out = h.engine(port, route = { route }).run() as DriveBackup.Outcome.Done
+        assertTrue(out.archiveUploaded)
+        assertEquals(1, out.audioPending)
+        assertEquals(0, h.store.audioUploads)
+        // Switch off: unmetered mobile carries the audio as before.
+        h.cfg = h.cfg.copy(wifiOnly = false)
+        assertEquals(1, (h.engine(port, route = { NetworkRoute.UNMETERED_OTHER }).run() as DriveBackup.Outcome.Done).audioUploaded)
+        h.close()
+    }
+
+    // ---- "Wi‑Fi에서만" while the network changes: the real DriveClient against a small Drive on MockWebServer
+
+    /** Folders, resumable sessions and files of one Drive. Every request is recorded before it is answered. */
+    private class DriveServer : AutoCloseable {
+        val server = MockWebServer()
+        val requests = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
+        @Volatile var net = TestNet.WIFI
+        @Volatile var onRequest: (Int, RecordedRequest) -> Unit = { _, _ -> }
+        @Volatile var override: (RecordedRequest) -> MockResponse? = { null }
+        val files = java.util.concurrent.ConcurrentHashMap<String, Stored>()
+        private class Session(val meta: UploadMeta, val total: Long) { val bytes = java.io.ByteArrayOutputStream(); var fileId: String? = null }
+        private val sessions = LinkedHashMap<String, Session>()
+        val sessionCount get() = sessions.size
+        private var ids = 0
+        private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        private val auth = object : DriveAuth {
+            override suspend fun token(): TokenResult { onToken(); return TokenResult.Ok("FAKE-TOKEN") }
+            override suspend fun invalidate(token: String) { invalidated++ }
+            override suspend fun disconnect() = Unit
+        }
+        var onToken: () -> Unit = {}
+        var invalidated = 0
+        var onSleep: () -> Unit = {}
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this) {
+                    requests += request
+                    onRequest(requests.size - 1, request)
+                    override(request)?.let { return it }
+                    answer(request)
+                }
+            }
+            server.start()
+        }
+
+        fun of(kind: String) = files.values.filter { it.props["kirokKind"] == kind }
+        fun sent() = requests.count { it.sends() }
+
+        private fun ok(body: String) = MockResponse().setBody(body)
+        private fun describe(f: Stored) = json.encodeToString(DriveFile.serializer(), DriveFile(f.id, f.name, "0", "", f.parents, f.props, f.trashed))
+
+        private fun answer(r: RecordedRequest): MockResponse {
+            val url = r.requestUrl!!
+            val path = url.encodedPath
+            return when {
+                path == "/upload/drive/v3/files" -> {
+                    val id = "s${sessions.size + 1}"
+                    sessions[id] = Session(json.decodeFromString(UploadMeta.serializer(), r.body.readUtf8()), r.getHeader("X-Upload-Content-Length")!!.toLong())
+                    MockResponse().setHeader("Location", server.url("/session/$id").toString())
+                }
+                path.startsWith("/session/") -> {
+                    val s = sessions.getValue(path.substringAfterLast('/'))
+                    val range = r.getHeader("Content-Range")!!.removePrefix("bytes ")
+                    if (!range.startsWith("*")) {
+                        assertEquals("chunks continue where the session stands", s.bytes.size().toLong(), range.substringBefore('-').toLong())
+                        s.bytes.write(r.body.readByteArray())
+                    }
+                    if (s.bytes.size().toLong() == s.total) {
+                        val id = s.fileId ?: "file-${++ids}".also {
+                            s.fileId = it
+                            files[it] = Stored(it, s.meta.name, s.meta.parents.orEmpty(), s.meta.appProperties, s.bytes.toByteArray())
+                        }
+                        ok("""{"id":"$id"}""")
+                    } else MockResponse().setResponseCode(308).apply { if (s.bytes.size() > 0) setHeader("Range", "bytes=0-${s.bytes.size() - 1}") }
+                }
+                r.method == "POST" -> {
+                    val m = json.decodeFromString(UploadMeta.serializer(), r.body.readUtf8())
+                    val id = "folder-${++ids}"
+                    files[id] = Stored(id, m.name, m.parents.orEmpty(), m.appProperties, null)
+                    ok("""{"id":"$id"}""")
+                }
+                path == "/drive/v3/files" -> {
+                    val q = url.queryParameter("q")!!
+                    val kind = Regex("value='([a-z-]+)'").find(q)!!.groupValues[1]
+                    ok("""{"files":[${of(kind).filter { !it.trashed }.joinToString(",") { describe(it) }}]}""")
+                }
+                r.method == "DELETE" -> { files.remove(path.substringAfterLast('/')); MockResponse().setResponseCode(204) }
+                else -> files[path.substringAfterLast('/')]?.let { ok(describe(it)) } ?: MockResponse().setResponseCode(404).setBody("{}")
+            }
+        }
+
+        fun client(h: Harness, chunk: Long) = DriveClient(
+            OkHttpClient(), auth, server.url("/drive/v3").toString(), server.url("/upload/drive/v3").toString(),
+            sleep = { onSleep() }, gate = SendGate { UploadPolicy.bridgeAllowed(net.route, h.cfg.wifiOnly) }, chunkSize = chunk,
+        )
+
+        override fun close() = server.shutdown()
+    }
+
+    /** One recording with audio; archive and audio each take several chunks. */
+    private inner class WifiOnlyRun : AutoCloseable {
+        val a = ByteArray(2_500) { (it % 97).toByte() }
+        val d = db(a)
+        val drive = DriveServer()
+        private val dir = TemporaryFolder(tmp.root).apply { create() }
+        val h = Harness(dir, d).apply { cfg = cfg.copy(includeAudio = true, wifiOnly = true); rows = audioRows(d) }
+        private val port = audioPort(mapOf("content://media/external/audio/media/1" to a))
+
+        suspend fun run() = h.engine(port, route = { drive.net.route }, storeOverride = drive.client(h, chunk = 1_000)).run()
+
+        fun waits(o: DriveBackup.Outcome) = o == DriveBackup.Outcome.Held || o is DriveBackup.Outcome.Done && o.audioPending > 0
+
+        fun assertComplete(where: String) {
+            assertEquals(where, 1, drive.of("root").size)
+            assertEquals(where, 1, drive.of("audio-root").size)
+            assertEquals(where, 1, drive.of("archive").size)
+            assertTrue(where, drive.of("audio").single().bytes!!.contentEquals(a))
+            assertEquals("$where: every session was finished", 2, drive.sessionCount)
+            val st = DriveBackupState.load(h.stateFile)
+            assertNull(where, st.pending)
+            assertNull(where, st.audioPending)
+        }
+
+        override fun close() { h.close(); drive.close() }
+    }
+
+    /** The network changes at every possible point: before the first request and while each request is being answered. */
+    @Test
+    fun wifiOnlySendsNothingMoreAfterTheChangeAndResumesTheSameSessions() = runBlocking {
+        val all = WifiOnlyRun().use { r -> assertEquals(1, (r.run() as DriveBackup.Outcome.Done).audioUploaded); r.assertComplete("plain run"); r.drive.requests.toList() }
+        assertTrue("several chunks each", all.count { it.method == "PUT" } >= 5)
+        val last = all.indexOfLast { it.sends() }
+        for (blocked in TestNet.BLOCKED) for (at in -1..last) WifiOnlyRun().use { r ->
+            val where = "$blocked after request $at (${all.getOrNull(at)?.requestLine})"
+            if (at < 0) r.drive.net = blocked
+            r.drive.onRequest = { i, _ -> if (i == at) r.drive.net = blocked }
+            val out = r.run()
+            assertEquals(where, 0, r.drive.requests.drop(at + 1).count { it.sends() })
+            if (at < last) assertTrue("$where: $out", r.waits(out))
+            assertFalse(where, r.h.needsReconnect)
+            val archives = r.h.archivesWritten
+            r.drive.onRequest = { _, _ -> }
+            r.drive.net = TestNet.ALLOWED[(at + 1) % 2]
+            if (at < last) assertTrue(where, r.run() is DriveBackup.Outcome.Done)
+            r.assertComplete(where)
+            if (archives > 0) assertEquals("$where: the pending archive is continued", 1, r.h.archivesWritten)
+        }
+    }
+
+    @Test
+    fun wifiOnlyCreatesNoFolderWhileBlocked() = runBlocking {
+        for (blocked in TestNet.BLOCKED) WifiOnlyRun().use { r ->
+            // Everything uploaded once; then the root is trashed and the unchanged content asks for a new one.
+            assertTrue(r.run() is DriveBackup.Outcome.Done)
+            r.drive.files.values.forEach { it.trashed = true }
+            val before = r.drive.sent()
+            r.drive.net = blocked
+            val out = r.h.engine(null, route = { r.drive.net.route }, storeOverride = r.drive.client(r.h, 1_000)).run(DriveBackup.Options(manual = true))
+            assertEquals(DriveBackup.Outcome.Held, out)
+            assertEquals(before, r.drive.sent())
+            assertEquals(1, r.drive.of("root").size)
+            assertNotNull(DriveBackupState.load(r.h.stateFile).pending)
+            r.drive.net = TestNet.WIFI
+            assertTrue((r.run() as DriveBackup.Outcome.Done).archiveUploaded)
+            assertEquals(1, r.drive.of("root").count { !it.trashed })
+        }
+    }
+
+    @Test
+    fun wifiOnlyIsAskedAgainAfterBackoffAndTokenRefresh() = runBlocking {
+        for (blocked in TestNet.BLOCKED) for (code in listOf(503, 429, 401)) for (nth in 1..4) WifiOnlyRun().use { r ->
+            val where = "$blocked $code on send $nth"
+            var refused = 0
+            r.drive.override = { q -> if (q.sends() && r.drive.sent() == nth) { refused++; MockResponse().setResponseCode(code).setBody("{}") } else null }
+            r.drive.onSleep = { r.drive.net = blocked } // the backoff wait
+            r.drive.onToken = { if (r.drive.invalidated > 0) r.drive.net = blocked } // the token refresh
+            assertTrue(where, r.waits(r.run()))
+            assertEquals(1, refused)
+            assertEquals(where, nth, r.drive.sent())
+            assertFalse(where, r.h.needsReconnect)
+            r.drive.override = { null }; r.drive.onSleep = {}; r.drive.onToken = {}
+            r.drive.net = TestNet.WIFI
+            assertTrue(where, r.run() is DriveBackup.Outcome.Done)
+            r.assertComplete(where)
+        }
+    }
+
+    @Test
+    fun wifiOnlyLostConnectionIsAWaitAndSwitchOffIsUnchanged() = runBlocking {
+        WifiOnlyRun().use { r ->
+            r.drive.override = { q ->
+                if (q.requestUrl!!.encodedPath == "/upload/drive/v3/files") {
+                    r.drive.net = TestNet.UNMETERED_MOBILE
+                    MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                } else null
+            }
+            assertEquals(DriveBackup.Outcome.Held, r.run())
+            // Still on Wi-Fi: an error to retry, as before.
+            r.drive.net = TestNet.WIFI
+            r.drive.override = { q -> if (q.requestUrl!!.encodedPath == "/upload/drive/v3/files") MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) else null }
+            assertTrue(runCatching { r.run() }.exceptionOrNull() is DriveException.Offline)
+            r.drive.override = { null }
+        }
+        WifiOnlyRun().use { r ->
+            r.h.cfg = r.h.cfg.copy(wifiOnly = false)
+            r.drive.net = TestNet.UNMETERED_MOBILE
+            assertEquals(1, (r.run() as DriveBackup.Outcome.Done).audioUploaded)
+            r.assertComplete("switch off")
+        }
     }
 
     @Test
@@ -872,7 +1106,7 @@ class DriveBackupTest {
         h.close()
     }
 
-    // ---- Red-team P1 #2: same content, but the root / archive is gone from Drive ----
+    // ---- Review P1 #2: same content, but the root / archive is gone from Drive ----
 
     private fun liveArchivesIn(h: Harness, root: String) =
         h.store.files.values.filter { it.props["kirokKind"] == "archive" && !it.trashed && it.parents == listOf(root) }

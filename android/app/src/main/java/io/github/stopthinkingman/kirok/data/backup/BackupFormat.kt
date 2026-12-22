@@ -19,7 +19,7 @@ import java.util.zip.GZIPOutputStream
 object BackupFormat {
     const val KIND = "kirok-backup"
     const val FORMAT = 1
-    const val ROOM_SCHEMA = 5
+    const val ROOM_SCHEMA = 6
 
     /** Decompressed caps (zip bomb): a unit / global object, a photo (§3.8). */
     const val MAX_UNIT_BYTES = 64L * 1024 * 1024
@@ -175,8 +175,13 @@ data class BackupGlobals(
     @SerialName("ask_threads") val askThreads: List<String> = emptyList(),
     /** Global voice profiles and samples (VOICE_FINGERPRINT_PLAN §3). */
     val voice: String? = null,
+    /**
+     * M2 단어 등록 추천 rows. A new slot within format 1: older app readers ignore unknown keys (`ignoreUnknownKeys`),
+     * and the bridge keeps every hash found in an unknown global slot (snapshots.go `default:` branch).
+     */
+    @SerialName("term_suggestions") val termSuggestions: String? = null,
 ) {
-    fun all(): List<String> = listOfNotNull(templates, glossary, collections, sources, ledger, settings, voice) + askThreads
+    fun all(): List<String> = listOfNotNull(templates, glossary, collections, sources, ledger, settings, voice, termSuggestions) + askThreads
 }
 
 @Serializable

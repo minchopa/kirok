@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import io.github.stopthinkingman.kirok.data.folders.FolderRules
 import io.github.stopthinkingman.kirok.data.model.RecordingType
+import io.github.stopthinkingman.kirok.data.summaries.SummaryHold
 import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -89,6 +90,8 @@ class SettingsRepository internal constructor(
         val RECORD_AUTO = booleanPreferencesKey("v3_record_auto_process")
         val RECORDER_NOTICE = booleanPreferencesKey("v3_recorder_notice_shown")
         val CROSS_ASK_NOTICE = booleanPreferencesKey("v3_cross_ask_notice_shown")
+        /** M2: the one-time notice before the first glossary registration from a suggestion. */
+        val TERM_NOTICE = booleanPreferencesKey("term_notice_shown")
         val HOME_SORT = stringPreferencesKey("v3_home_sort")
         val GLOBAL_AUTO_RULE = stringPreferencesKey("v3_global_auto_rule")
         val SUMMARY_LANGUAGE = stringPreferencesKey("v3_summary_language")
@@ -130,6 +133,8 @@ class SettingsRepository internal constructor(
         val GDRIVE_INTRO = booleanPreferencesKey("gdrive_intro_shown")
         val GDRIVE_LAST_FP = stringPreferencesKey("gdrive_last_fp")
         val GDRIVE_ACCOUNT = stringPreferencesKey("enc_gdrive_account")
+        val SUMMARY_HOLD = stringPreferencesKey("summary_hold")
+        val SEARCH_EXTRA_V1 = booleanPreferencesKey("search_extra_v1")
     }
 
     /** Set by the app graph: a restorable setting changed → global backup mark (recordingId 0, §2.5). */
@@ -199,6 +204,7 @@ class SettingsRepository internal constructor(
             recordAutoProcess = this[K.RECORD_AUTO] ?: d.recordAutoProcess,
             recorderNoticeShown = this[K.RECORDER_NOTICE] ?: false,
             crossAskNoticeShown = this[K.CROSS_ASK_NOTICE] ?: false,
+            termNoticeShown = this[K.TERM_NOTICE] ?: false,
             homeSort = this[K.HOME_SORT] ?: d.homeSort,
             globalAutoRule = this[K.GLOBAL_AUTO_RULE],
             summaryLanguage = this[K.SUMMARY_LANGUAGE] ?: d.summaryLanguage,
@@ -238,6 +244,7 @@ class SettingsRepository internal constructor(
             gdriveIntroShown = this[K.GDRIVE_INTRO] ?: false,
             gdriveLastFp = this[K.GDRIVE_LAST_FP].orEmpty(),
             gdriveAccount = secret(K.GDRIVE_ACCOUNT),
+            searchExtraV1 = this[K.SEARCH_EXTRA_V1] ?: false,
         )
     }
 
@@ -279,6 +286,7 @@ class SettingsRepository internal constructor(
     suspend fun setRecordAutoProcess(v: Boolean) = editRestorable { it[K.RECORD_AUTO] = v }
     suspend fun setRecorderNoticeShown() = store.edit { it[K.RECORDER_NOTICE] = true }
     suspend fun setCrossAskNoticeShown() = store.edit { it[K.CROSS_ASK_NOTICE] = true }
+    suspend fun setTermNoticeShown() = store.edit { it[K.TERM_NOTICE] = true }
     suspend fun setHomeSort(name: String) = editRestorable { it[K.HOME_SORT] = name }
     suspend fun setGlobalAutoRule(json: String?) = editRestorable { if (json == null) it.remove(K.GLOBAL_AUTO_RULE) else it[K.GLOBAL_AUTO_RULE] = json }
     suspend fun setSummaryLanguage(code: String) = editRestorable { it[K.SUMMARY_LANGUAGE] = code }
@@ -391,8 +399,21 @@ class SettingsRepository internal constructor(
     suspend fun setGeminiApiKey(key: String) = store.edit { putSecret(it, K.GEMINI_KEY, key) }
     suspend fun setBridge(url: String, token: String) = store.edit {
         it.remove(K.CAPABILITIES)
+        it.remove(K.SUMMARY_HOLD) // the refusal came from the previous bridge
         putSecret(it, K.BRIDGE_URL, url.trim().trimEnd('/'))
         putSecret(it, K.BRIDGE_TOKEN, token)
+    }
+
+    // ---- v0.10 summary backoff (shared by all summary works)
+    suspend fun summaryHold(): SummaryHold = SummaryHold.decode(store.data.first()[K.SUMMARY_HOLD])
+    /** Atomic: several summary works may report at once. */
+    suspend fun updateSummaryHold(change: (SummaryHold) -> SummaryHold): SummaryHold {
+        var out = SummaryHold()
+        store.edit {
+            out = change(SummaryHold.decode(it[K.SUMMARY_HOLD]))
+            if (out == SummaryHold()) it.remove(K.SUMMARY_HOLD) else it[K.SUMMARY_HOLD] = out.encode()
+        }
+        return out
     }
 
     // ---- v0.4 backup
@@ -417,6 +438,7 @@ class SettingsRepository internal constructor(
     suspend fun markBackupFailNotified(nowMs: Long) = store.edit { it[K.BACKUP_FAIL_NOTIFIED] = nowMs }
     suspend fun setBackupPcIntroShown() = store.edit { it[K.BACKUP_PC_INTRO] = true }
     suspend fun setRestoreInProgress(v: Boolean) = store.edit { it[K.RESTORE_IN_PROGRESS] = v }
+    suspend fun setSearchExtraV1(v: Boolean) = store.edit { it[K.SEARCH_EXTRA_V1] = v }
     /** Derived file-backup key, wrapped with the device Keystore (never exported, §5.4). Blank = forget. */
     suspend fun setBackupKey(base64: String?) = store.edit { putSecret(it, K.BACKUP_KEY, base64.orEmpty()) }
 

@@ -137,12 +137,12 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
         val c = vm.confirm()
         val revive by vm.revive.collectAsState()
         val bulkAck by vm.bulkAck.collectAsState()
-        val metered by vm.meteredNow.collectAsState()
+        val route by vm.routeNow.collectAsState()
         val settings by vm.settings.collectAsState()
         if (c != null) IndexImportConfirmSheet(
             batch = st.batch, confirm = c, revive = revive, onToggleRevive = vm::toggleRevive,
             bulkAck = bulkAck, onBulkAck = { vm.bulkAck.value = it },
-            wifiWaiting = WifiWait.showsWaiting(settings?.wifiOnly == true, metered),
+            wifiWaiting = WifiWait.showsWaiting(settings?.wifiOnly == true, route),
             onStart = { vm.start(it) }, onListOnly = vm::listOnlyFromSheet, onCancel = vm::dismissSheet,
         )
     }

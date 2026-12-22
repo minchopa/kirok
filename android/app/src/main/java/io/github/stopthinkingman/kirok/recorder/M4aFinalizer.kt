@@ -193,7 +193,7 @@ object RecorderRecovery {
 
 /**
  * The finalize order (§5.3/§5.4) without Android types, so the "never lose the original" rule is unit-tested
- * (red-team P1): the `.part` file and the recovery session are released ([Steps.finish]) only after the muxer
+ * (review P1): the `.part` file and the recovery session are released ([Steps.finish]) only after the muxer
  * stopped cleanly AND exactly one MediaStore row was published (IS_PENDING=0). Any failure → [Steps.keep] and
  * [Incomplete] is thrown; recovery repeats the idempotent steps on the next app start.
  */

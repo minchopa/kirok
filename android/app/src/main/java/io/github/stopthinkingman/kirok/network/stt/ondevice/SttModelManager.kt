@@ -119,7 +119,7 @@ class SttModelManager(
         if (isReady(id)) { updateState(id, ModelState.Ready); return }
         lockFor(id).withLock {
             if (isReady(id)) { updateState(id, ModelState.Ready); return@withLock }
-            if (NetworkGate.isMetered(context) && wifiOnly()) {
+            if (!io.github.stopthinkingman.kirok.data.budget.UploadPolicy.routeAllowedNow(wifiOnly) { NetworkGate.route(context) }) {
                 updateState(id, ModelState.WaitingWifi)
                 throw WifiRequiredException()
             }

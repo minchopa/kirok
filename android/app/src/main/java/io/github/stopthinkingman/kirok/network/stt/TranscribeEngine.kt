@@ -67,6 +67,9 @@ class GeminiEngineAdapter(
     override val id = SttEngineId.GEMINI
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
         client.transcribe(audio.anonymous(), options, listener)
+    /** [transcribe] with a file already on Gemini ([uploaded]); it is uploaded again only when it is gone. */
+    suspend fun continueWith(uploaded: String, audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
+        client.transcribe(audio.anonymous(), options, listener, uploaded)
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?) =
         client.resume(jobRef, remoteRef, listener)
     override suspend fun deleteRemote(remoteRef: String) = client.deleteFile(remoteRef)

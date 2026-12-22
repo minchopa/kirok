@@ -1,12 +1,12 @@
 # Kirok bridge
 
-안드로이드 앱이 보낸 **전사문 텍스트**를 이 PC에 로그인된 **구독 AI CLI**(`agy`, `claude`, `codex`)로 요약해 JSON으로 돌려주는 Go 단일 바이너리입니다. 기본적으로 폰에서 전사하며, 설정에서 PC 로컬 전사를 켤 수 있습니다.
+안드로이드 앱이 보낸 전사문 텍스트를 이 PC에 로그인된 구독 AI CLI(`agy`, `claude`, `codex`)로 요약해 JSON으로 돌려주는 Go 단일 바이너리입니다. 기본적으로 폰에서 전사하며, 설정에서 PC 로컬 전사를 켤 수 있습니다.
 
 - 순차 폴백: 기본 `agy → claude → codex` (요청·설정으로 변경)
 - 과금 방지: 모든 CLI 자식 프로세스에서 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`(및 `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`, Vertex/Bedrock 스위치 등)를 제거 → 구독 로그인으로만 실행
 - 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP) 없이 실행
 - 격리: 실행마다 빈 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs)를 작업 디렉터리로 쓰고 종료 후 삭제, 기본 제한 시간 180초. Linux와 macOS는 프로세스 그룹 전체를 종료합니다. Windows는 직접 실행한 프로세스만 종료하므로 하위 프로세스가 남을 수 있습니다.
-- 백업(v0.5.0, 기본 OFF): 켜면 폰의 백업(전사·요약·메모·설정, 선택 시 원본 오디오·사진)을 이 PC의 백업 폴더에 **영구 저장**합니다. 자세한 내용은 [백업](#백업-v050-기본-off)
+- 백업(v0.5.0, 기본 OFF): 켜면 폰의 백업(전사·요약·메모·설정, 선택 시 원본 오디오·사진)을 이 PC의 백업 폴더에 영구 저장합니다. 자세한 내용은 [백업](#백업-v050-기본-off)
 - 자동 저장을 끈 기본 설정에서는 전사문·요약을 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약·Ask 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
 - 프롬프트 인젝션 방어: 전사문·메타를 `<transcript>`/`<meta>` 데이터 블록에 넣고 `<`,`>`를 전각 문자로 치환해 태그 탈출을 막으며, 블록 안의 지시를 따르지 말라고 앞뒤로 명시
 
@@ -53,14 +53,14 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.6.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.6.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.7.1 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.7.1" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
 ## 1. CLI 로그인 확인
 
-각 서비스 약관 범위 안에서 본인 계정으로만 사용하세요. 사용할 CLI를 하나 이상 **구독 계정**으로 로그인해 둡니다(`agy login`, `claude` → `/login`, `codex login`). 그다음:
+각 서비스 약관 범위 안에서 본인 계정으로만 사용하세요. 사용할 CLI를 하나 이상 구독 계정으로 로그인해 둡니다(`agy login`, `claude` → `/login`, `codex login`). 그다음:
 
 ```sh
 kirok-bridge health
@@ -93,7 +93,7 @@ kirok-bridge pair --url http://192.168.0.2:8787 --allow-insecure-http   # 개발
 
 ## 3. 실행 (`kirok-bridge serve`)과 `tailscale serve`
 
-브리지는 기본으로 `127.0.0.1:8787`에만 바인드합니다. tailnet에는 `tailscale serve`로 HTTPS를 붙여 노출합니다(`ts.net` 인증서라 안드로이드 평문 HTTP 예외가 필요 없습니다). **Funnel(공개 인터넷 노출)은 쓰지 않습니다.**
+브리지는 기본으로 `127.0.0.1:8787`에만 바인드합니다. tailnet에는 `tailscale serve`로 HTTPS를 붙여 노출합니다(`ts.net` 인증서라 안드로이드 평문 HTTP 예외가 필요 없습니다). Funnel(공개 인터넷 노출)은 쓰지 않습니다.
 
 ```sh
 kirok-bridge serve
@@ -160,7 +160,7 @@ providers:
                  "templates":["auto","call","meeting","lecture","memo","interview","brief"]}}
 ```
 
-제공자 상태는 60초 캐시합니다. `version`·`capabilities`는 v0.2에서 추가됐습니다(v0.1 브리지에는 없음 → 앱은 Ask AI·마인드맵·신규 템플릿을 끕니다). 기존 필드는 그대로입니다.
+제공자 상태는 60초 캐시합니다. 60초가 지나면 이전 값을 바로 돌려주고 백그라운드에서 새로 확인하며, 확인이 끝나지 않은 CLI는 `error`에 `status not confirmed yet`로 표시하되 요약에서 건너뛰지 않습니다. `version`·`capabilities`는 v0.2에서 추가됐습니다(v0.1 브리지에는 없음 → 앱은 Ask AI·마인드맵·신규 템플릿을 끕니다). 기존 필드는 그대로입니다.
 
 ### `POST /v1/summaries` (본문 최대 2MB)
 
@@ -191,7 +191,7 @@ providers:
 ```
 
 7개 필드(`job_id, status, provider_used, error_code, error_message, result, attempts`)는 항상 들어 있습니다. 해당 없으면 `""`, `null`, `[]`입니다.
-`status`: `queued` | `running` | `done` | `failed`. 실패 시 `error_code`는 **첫 번째(선호) 제공자**의 오류이며 `error_message`와 `attempts`에 모든 시도가 나옵니다.
+`status`: `queued` | `running` | `done` | `failed`. 실패 시 `error_code`는 첫 번째(선호) 제공자의 오류이고, 시도 중 일시적 실패(`rate_limited`·`timeout`)가 있으면 그 코드입니다. `error_message`와 `attempts`에 모든 시도가 나옵니다.
 `error_message`/`attempts[].error_message`는 고정된 짧은 문구(`provider authentication expired`, `provider rate limited`, `provider unavailable`, `invalid summary output`, `provider execution timed out`, `provider execution failed` 등)만 담으며, CLI의 stderr/stdout 원문이나 전사문 일부는 응답에 절대 포함되지 않습니다. 완료된 작업 캐시는 24시간 TTL과 함께 최대 500건으로 제한되며 초과 시 오래된 항목부터 축출됩니다.
 
 오류 코드: `auth_expired`(CLI 로그인 만료), `rate_limited`(구독 한도), `provider_unavailable`(미설치·비정상 종료), `invalid_output`(스키마 불일치·빈 응답), `timeout`.
@@ -212,7 +212,7 @@ providers:
 
 `auto`이면 모델이 유형을 고릅니다. 단 `auto`는 v0.1의 4유형(`call`, `meeting`, `lecture`, `memo`) 중에서만 고릅니다. 구 앱이 모르는 유형을 받지 않도록 하기 위해서입니다. `interview`·`brief`는 명시적으로 요청해야 합니다. 결과는 브리지가 검증·정규화하며 다른 유형의 섹션은 빠집니다.
 
-**`mindmap`** (`include_mindmap:true`일 때만 스키마에 "필수·null 허용"으로 들어감)
+`mindmap` (`include_mindmap:true`일 때만 스키마에 "필수·null 허용"으로 들어감)
 
 ```json
 "mindmap":{"label":"주간 회의","children":[
@@ -267,6 +267,22 @@ providers:
 - `POST /v1/ask` 선택 필드 `sources [{ref:"r<n>", title, recorded_at, summary≤1000자, excerpt≤4000자}]`(최대 40개, 있으면 `transcript` 생략 가능), `glossary`. 인용은 `{ref, u, t, quote}`(보낸 ref 밖 인용은 버림, 최대 6개). `sources`가 없으면 v0.2와 동일.
 - `POST /v1/polish` `{idempotency_key, utterances:[{u, text}] (1~60개·합계 12000자), glossary, provider, fallback_order}` → 202 `{job_id}`; `GET /v1/polish/{id}` → 요약과 같은 작업 형식, 결과 `{"utterances":[{u, text}]}`. 돌려준 번호 집합이 요청과 같고 발화별 길이가 원문의 30%~120%가 아니면 `invalid_output`(폴백). 요약과 같은 직렬 큐·메모리 캐시를 쓴다.
 
+### v0.7.0 AI 보정(추측)
+
+`GET /v1/health`의 `capabilities.correct`가 true이고 `limits.correct_utterances`가 60입니다. 앱은 이 플래그가 없는 브리지에서는 버튼을 끕니다.
+
+| 요청 | 내용 |
+|---|---|
+| `POST /v1/correct` | `{idempotency_key, utterances:[{u, text}] (1~60개·합계 12000자), glossary, provider, fallback_order}` → 202 `{job_id}`. 같은 키·같은 입력은 캐시된 작업을 돌려준다. 인증·본문 크기·오류 형식은 `/v1/polish`와 같다. |
+| `GET /v1/correct/{id}` | 요약과 같은 작업 형식. 결과 `{"corrections":[{u, from, to, kind, confidence, reason}]}`. 빈 배열도 정상 결과다. polish·summary 작업 id는 404. |
+
+- 모델은 잘못 들린 것으로 보이는 구간의 교체 후보만 낸다. 브리지는 아무것도 바꾸지 않고, 앱이 추측으로 보여 주며 사용자가 수락한 것만 전사문에 반영된다.
+- `kind`는 `name`·`homophone`·`cut`·`other`, `confidence`는 `high`·`medium`.
+- 항목 검증(어긋나면 그 항목만 버림): `from`은 2~30자이며 그 발화에 글자 그대로 있어야 한다. `to`는 비어 있지 않고, `from`과 달라야 하며, `2 × len(from) + 10`자 이하다. 띄어쓰기·문장 부호·대소문자만 다르거나 숫자가 달라지거나 제어 문자가 있으면 버린다. 중복과, 같은 `from`에 다른 `to`가 나온 뒤쪽 항목도 버린다. 발화당 최대 5개, `reason`은 60자로 자른다.
+- 배치 검증: 바뀌는 글자 수 합계가 `max(40, 보낸 글자 수의 20%)`를 넘거나 JSON 구조가 틀리면 `invalid_output`(다음 제공자로 폴백).
+- 같은 규칙을 앱도 다시 적용한다(`internal/correct/testdata/validate_vectors.json`을 양쪽 테스트가 함께 읽는다).
+- 요약·정리본과 같은 직렬 큐와 메모리 캐시(최대 24시간·500건)를 쓴다. 로그에는 건수만 남고 발화·후보·이유는 남지 않는다.
+
 ### v0.4.3 화자 식별과 인터뷰 자동 분류
 
 `GET /v1/health`의 `capabilities.speaker_labels`, `capabilities.auto_interview`가 각각 true일 때 해당 기능을 요청할 수 있습니다.
@@ -320,16 +336,16 @@ sinks:
     include_transcript: false
 ```
 
-- **Markdown / Obsidian** — 절대 경로나 `~/`로 시작하는 개인 폴더를 지정합니다. 서비스에서 쓸 수 있는 홈 디렉터리 아래를 권장합니다. YAML 메타데이터, 요약, 결정·할 일, 제공된 마인드맵과 선택한 전사문을 저장합니다. 같은 녹음·템플릿의 파일명은 유지하며 본문 편집이 감지되면 별도 파일을 만듭니다.
-- **Google Drive** — 데스크톱 앱의 동기화 폴더를 `dir`로 지정합니다. Windows에서는 YAML에 작은따옴표로 감싼 절대 경로를 쓰세요. Linux에서는 `rclone config`로 Drive 원격 저장소를 `drive`로 등록한 뒤 `rclone copy "$HOME/Notes/Kirok" drive:Kirok`을 실행합니다. 필요하면 사용자 타이머로 주기적으로 실행하세요. 로컬에서 지운 파일도 원격에 남습니다.
-- **Hindsight** — 루프백 주소만 지원합니다. 같은 문서 ID는 교체합니다. 서버가 추출에 외부 AI를 사용하면 내용이 그 서비스로도 전송됩니다.
-- **Notion** — 내부 통합에 대상 데이터 소스 읽기·삽입·수정 권한을 주고 제목 열과 `Kirok ID` 텍스트 열을 준비합니다. 데이터 소스 ID를 위에 입력하고 환경변수 `KIROK_NOTION_TOKEN`에 통합 토큰을 설정합니다. 제공된 systemd 사용자 유닛은 권한 0600의 `~/.config/kirok-bridge/env` 파일에서 `KIROK_NOTION_TOKEN=값`을 읽습니다. [Notion 페이지 API](https://developers.notion.com/reference/post-page)를 사용해 새 페이지를 작성한 뒤 같은 ID의 이전 페이지를 휴지통으로 보냅니다. 기존 페이지에 직접 추가한 메모도 함께 이동합니다.
+- Markdown / Obsidian — 절대 경로나 `~/`로 시작하는 개인 폴더를 지정합니다. 서비스에서 쓸 수 있는 홈 디렉터리 아래를 권장합니다. YAML 메타데이터, 요약, 결정·할 일, 제공된 마인드맵과 선택한 전사문을 저장합니다. 같은 녹음·템플릿의 파일명은 유지하며 본문 편집이 감지되면 별도 파일을 만듭니다.
+- Google Drive — 데스크톱 앱의 동기화 폴더를 `dir`로 지정합니다. Windows에서는 YAML에 작은따옴표로 감싼 절대 경로를 쓰세요. Linux에서는 `rclone config`로 Drive 원격 저장소를 `drive`로 등록한 뒤 `rclone copy "$HOME/Notes/Kirok" drive:Kirok`을 실행합니다. 필요하면 사용자 타이머로 주기적으로 실행하세요. 로컬에서 지운 파일도 원격에 남습니다.
+- Hindsight — 루프백 주소만 지원합니다. 같은 문서 ID는 교체합니다. 서버가 추출에 외부 AI를 사용하면 내용이 그 서비스로도 전송됩니다.
+- Notion — 내부 통합에 대상 데이터 소스 읽기·삽입·수정 권한을 주고 제목 열과 `Kirok ID` 텍스트 열을 준비합니다. 데이터 소스 ID를 위에 입력하고 환경변수 `KIROK_NOTION_TOKEN`에 통합 토큰을 설정합니다. 제공된 systemd 사용자 유닛은 권한 0600의 `~/.config/kirok-bridge/env` 파일에서 `KIROK_NOTION_TOKEN=값`을 읽습니다. [Notion 페이지 API](https://developers.notion.com/reference/post-page)를 사용해 새 페이지를 작성한 뒤 같은 ID의 이전 페이지를 휴지통으로 보냅니다. 기존 페이지에 직접 추가한 메모도 함께 이동합니다.
 
 앱에서 녹음을 삭제해도 사본은 남습니다. 각 저장소에서 직접 삭제하세요. 통화 등 민감한 자료를 외부 서비스로 보내기 전에 참여자의 동의 여부를 확인하세요.
 
 ### API
 
-인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환하고, `providers`에는 각 CLI의 설치·로그인·`last_ok_at`·`last_error`가 실립니다. 브리지 시작 시 공식 CLI의 버전과 로그인 상태를 CLI 자체의 상태 명령으로 자가 진단하고(인증 파일을 읽지 않음), 실패한 CLI는 요약에서 건너뜁니다. `summary.max_jobs_per_hour`(기본 30)로 시간당 새 요약 요청을 제한하며 초과 시 429 `rate_limited`와 `Retry-After`를 돌려줍니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
+인증된 `GET /v1/health`의 `capabilities.sinks`가 활성 이름 목록을 반환하고, `providers`에는 각 CLI의 설치·로그인·`last_ok_at`·`last_error`가 실립니다. 브리지 시작 시 공식 CLI의 버전과 로그인 상태를 CLI 자체의 상태 명령으로 자가 진단하고(인증 파일을 읽지 않음), 확인된 실패가 있는 CLI는 요약에서 건너뜁니다. `summary.max_jobs_per_hour`(기본 30)로 시간당 새 요약 요청을 제한하며 초과 시 429 `rate_limited`와 `Retry-After`를 돌려줍니다. `POST /v1/summaries`에 `no_sink: true`를 보내면 해당 요청의 자동 저장을 생략합니다. 새 요약 완료 시 한 번만 저장합니다. 캐시 적중, 교정, 질문은 제외됩니다. 이미 제출한 잡의 설정은 같은 키로 재요청해도 바뀌지 않습니다.
 
 수동 재전달은 같은 Bearer 인증으로 `POST /v1/sinks/deliver`에 아래 형식의 JSON을 보냅니다. 원래의 템플릿, 녹음 식별자, 메타데이터와 완료된 `result`를 사용하세요. 사용자 템플릿은 `custom_template.name`도 필요합니다. 식별자는 `recording_id`, `idempotency_key`의 첫 콜론 앞 부분, 전사문 해시 순으로 선택하며 앞 16자를 사용합니다.
 
@@ -428,7 +444,7 @@ updates:
 
 ## 백업 (v0.5.0, 기본 OFF)
 
-폰(Android 0.4.0 이상)이 `설정 > 백업 및 복원`에서 이 PC로 백업하고 복원할 수 있게 합니다. 백업은 브리지가 녹음 내용을 **디스크에 영구 저장**하는 유일한 기능입니다. 통화 녹음도 가려내지 않고 포함되며(싱크와 다름), 외부로 보내지 않고 이 PC의 백업 폴더에만 둡니다. 싱크(`sinks`)와 무관하며 `no_sink`는 백업에 영향이 없습니다.
+폰(Android 0.4.0 이상)이 `설정 > 백업 및 복원`에서 이 PC로 백업하고 복원할 수 있게 합니다. 백업은 브리지가 녹음 내용을 디스크에 영구 저장하는 유일한 기능입니다. 통화 녹음도 가려내지 않고 포함되며(싱크와 다름), 외부로 보내지 않고 이 PC의 백업 폴더에만 둡니다. 싱크(`sinks`)와 무관하며 `no_sink`는 백업에 영향이 없습니다.
 
 ```yaml
 backup:
@@ -444,11 +460,11 @@ backup:
   max_audio_mb: 500                   # 오디오 1개 상한 (1–2048)
 ```
 
-- `dir`은 `sinks.markdown.dir`과 같거나 서로 포함할 수 없습니다(설정 로드 오류). Dropbox·OneDrive 같은 동기화 폴더도 막지는 않지만, 백업은 **평문**이므로 그 서비스로 기록 전체가 올라간다는 점에 주의하세요.
-- 권한: 폴더 `0700`, 파일 `0600`. 기존 폴더가 더 넓으면 시작할 때 `0700`으로 좁히고 로그를 1줄 남깁니다. **Windows에는 POSIX 권한이 적용되지 않습니다.** 사용자 프로필 아래에 두고, 폴더 공유를 끄고, 보안 탭에서 다른 사용자의 접근을 확인하세요.
+- `dir`은 `sinks.markdown.dir`과 같거나 서로 포함할 수 없습니다(설정 로드 오류). Dropbox·OneDrive 같은 동기화 폴더도 막지는 않지만, 백업은 평문이므로 그 서비스로 기록 전체가 올라간다는 점에 주의하세요.
+- 권한: 폴더 `0700`, 파일 `0600`. 기존 폴더가 더 넓으면 시작할 때 `0700`으로 좁히고 로그를 1줄 남깁니다. Windows에는 POSIX 권한이 적용되지 않습니다. 사용자 프로필 아래에 두고, 폴더 공유를 끄고, 보안 탭에서 다른 사용자의 접근을 확인하세요.
 - 시작할 때 폴더 생성·쓰기 시험을 합니다. 실패하면 로그에 `backup: disabled: …`를 남기고 `/v1/health`의 `capabilities.backup`을 `false`로 둡니다(켜진 척하지 않음). 1시간 지난 `tmp/` 업로드 잔여물은 시작 시 지웁니다.
-- **systemd**: 유닛의 `ReadWritePaths=%h %t` 때문에 `$HOME` 밖(예: `/mnt/external`)은 쓸 수 없습니다. 외장 디스크를 쓰려면 `systemctl --user edit kirok-bridge`로 `[Service]` 아래 `ReadWritePaths=%h %t /mnt/external/kirok-backups`를 넣고 재시작하세요.
-- **토큰**: 백업을 켜면 페어링 토큰이 녹음 기록 전체를 읽고 지울 수 있는 열쇠가 됩니다. 브리지는 tailnet에만 노출하고(`tailscale serve`, Funnel 금지), 토큰이 새었다고 의심되면 `kirok-bridge pair --rotate` 후 재시작하세요.
+- systemd: 유닛의 `ReadWritePaths=%h %t` 때문에 `$HOME` 밖(예: `/mnt/external`)은 쓸 수 없습니다. 외장 디스크를 쓰려면 `systemctl --user edit kirok-bridge`로 `[Service]` 아래 `ReadWritePaths=%h %t /mnt/external/kirok-backups`를 넣고 재시작하세요.
+- 토큰: 백업을 켜면 페어링 토큰이 녹음 기록 전체를 읽고 지울 수 있는 열쇠가 됩니다. 브리지는 tailnet에만 노출하고(`tailscale serve`, Funnel 금지), 토큰이 새었다고 의심되면 `kirok-bridge pair --rotate` 후 재시작하세요.
 
 디스크 구조(경로는 모두 브리지가 만든 이름이며 클라이언트가 보낸 경로·파일명은 쓰지 않습니다):
 
@@ -484,7 +500,7 @@ kirok-bridge backup purge --all            # 전체 백업 즉시 삭제
 | `PUT /v1/backups/objects/{sha256}` | 원시 바이트, `Content-Length` 필수(없으면 411). 새로 저장 201 `{"status":"created"}`, 이미 있으면 본문을 읽지 않고 200 `{"status":"exists"}` |
 | `PUT /v1/backups/audio/{sha256}` | 같은 규칙, 상한 `max_audio_mb`. `allow_audio=false`면 403 `audio_disabled` |
 | `GET /v1/backups/objects/{sha256}` · `GET /v1/backups/audio/{sha256}` | 원시 바이트. `Range`·`If-Range: "<sha256>"`(ETag) 지원 → 끊긴 다운로드 이어받기 |
-| `PUT /v1/backups/sets/{device_id}/snapshots/{snapshot_id}` | 매니페스트 JSON(≤16MB). **커밋 지점.** 새 스냅샷 201, 같은 `snapshot_id` 재전송은 교체 200. `?confirm_shrink=1` |
+| `PUT /v1/backups/sets/{device_id}/snapshots/{snapshot_id}` | 매니페스트 JSON(≤16MB). 커밋 지점. 새 스냅샷 201, 같은 `snapshot_id` 재전송은 교체 200. `?confirm_shrink=1` |
 | `GET /v1/backups/sets/{device_id}/snapshots/{snapshot_id}` | 매니페스트. `snapshot_id=latest` 허용(응답 헤더 `X-Kirok-Snapshot-Id`) |
 | `DELETE /v1/backups/sets/{device_id}` · `…/snapshots/{snapshot_id}` | `{"deleted_snapshots","deleted_sets","removed_blobs","freed_bytes"}`. 없으면 404 |
 

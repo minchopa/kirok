@@ -1,8 +1,10 @@
 package io.github.stopthinkingman.kirok.data.backup
 
+import io.github.stopthinkingman.kirok.data.budget.NetworkRoute
 import io.github.stopthinkingman.kirok.data.budget.UploadDecision
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.gdrive.TokenResult
+import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.network.gdrive.DriveException
 import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.network.gdrive.DriveStore
@@ -60,7 +62,7 @@ class DriveBackup(
     private val config: suspend () -> DriveConfig,
     private val updates: DriveUpdates = DriveUpdates.Noop,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val metered: () -> Boolean = { false },
+    private val route: () -> NetworkRoute = { NetworkRoute.WIFI },
     private val freeSpace: () -> Long = { workDir.let { if (it.exists()) it.usableSpace else it.absoluteFile.parentFile?.usableSpace ?: Long.MAX_VALUE } },
     private val audioRows: () -> List<AudioCandidate> = { emptyList() },
     private val onAudioStage: suspend () -> Unit = {},
@@ -112,6 +114,13 @@ class DriveBackup(
         Outcome.NeedsReconnect
     } catch (e: DriveException.Unavailable) {
         Outcome.Unavailable(e.reason)
+    } catch (e: WifiOnlyHoldException) {
+        // Refused right before a request: the pending file and its session stay for the next run.
+        Outcome.Held
+    } catch (e: DriveException.Offline) {
+        // The connection broke because Wi-Fi went away: the same wait, not a failure.
+        if (UploadPolicy.routeAllowedNow({ config().wifiOnly }, route)) throw e
+        Outcome.Held
     } catch (e: BackupException.KeyLost) {
         throw e
     }
@@ -150,7 +159,7 @@ class DriveBackup(
 
         if (pending != null) {
             recordings = pending.recordings
-            if (UploadPolicy.decide(pending.size, metered(), cfg0.cellularLimitBytes, cfg0.wifiOnly) !is UploadDecision.Allowed) {
+            if (UploadPolicy.decide(pending.size, route(), cfg0.cellularLimitBytes, cfg0.wifiOnly) !is UploadDecision.Allowed) {
                 return Outcome.Held
             }
             when (val up = uploadArchive(pending, key, options.deadlineMs)) {
@@ -186,7 +195,9 @@ class DriveBackup(
                 // inside the live root (verified by files.get this run) and tagged with this fingerprint. A trashed
                 // or deleted root / archive is uploaded again from the file just written.
                 val archives = if (res.fingerprint == cfg.lastFp) store.list(ARCHIVE_Q, SPACE) else null
-                if (archives != null && hasLiveArchive(archives, resolveRoot(cfg), cfg.device.id, res.fingerprint)) {
+                // Held while a missing root would be created: there is no live archive either, so it becomes pending below.
+                val root = try { if (archives != null) resolveRoot(cfg) else null } catch (_: WifiOnlyHoldException) { null }
+                if (archives != null && root != null && hasLiveArchive(archives, root, cfg.device.id, res.fingerprint)) {
                     file.delete()
                     updates.onSeqOnly(seqNow)
                 } else {
@@ -209,7 +220,7 @@ class DriveBackup(
                     )
                     state = DriveBackupState.load(stateFile).copy(pending = p)
                     DriveBackupState.save(stateFile, state)
-                    if (UploadPolicy.decide(p.size, metered(), cfg.cellularLimitBytes, cfg.wifiOnly) !is UploadDecision.Allowed) {
+                    if (UploadPolicy.decide(p.size, route(), cfg.cellularLimitBytes, cfg.wifiOnly) !is UploadDecision.Allowed) {
                         return Outcome.Held
                     }
                     when (val up = uploadArchive(p, key, options.deadlineMs)) {
@@ -239,7 +250,9 @@ class DriveBackup(
             val rows = audioRows()
                 .filter { BackupFormat.isHash(it.sha256) && !RestoredAudio.isPlaceholder(it.mediaUri) && it.sha256 !in state.skip }
                 .distinctBy { it.sha256 }
-            if (rows.isNotEmpty()) {
+            // Files not finished yet, for a hold in the middle of the stage.
+            var left = rows.size
+            if (rows.isNotEmpty()) try {
                 // "Already uploaded" = a live (trashed = false) audio file inside the audio folder of the live root
                 // verified above. Descendants of a trashed folder can still match `trashed = false` (G-3), so the
                 // parent chain is checked too.
@@ -247,11 +260,13 @@ class DriveBackup(
                 val currentAudioFolder = liveAudioFolder(store.list(AUDIO_ROOT_Q, SPACE), root)?.also { audioFolderId = it }
                 val have = uploadedAudio(store.list(AUDIO_Q, SPACE), currentAudioFolder)
                 val todo = rows.filter { (it.sha256 to keyId) !in have }
+                left = todo.size
                 if (todo.isNotEmpty()) {
                     onAudioStage()
                     for ((i, a) in todo.withIndex()) {
+                        left = todo.size - i
                         if (clock() > options.deadlineMs) { audioPending += todo.size - i; break }
-                        if (metered()) { audioPending += todo.size - i; break }
+                        if (!UploadPolicy.unmeteredAllowed(route(), cfg.wifiOnly)) { audioPending += todo.size - i; break }
                         if (freeSpace() < a.sizeBytes + AUDIO_FREE_MARGIN) { audioPending += todo.size - i; break }
                         if (config().restoreInProgress) return Outcome.Restoring
                         workDir.mkdirs()
@@ -276,10 +291,8 @@ class DriveBackup(
                                 DriveBackupState.save(stateFile, state)
                                 continue
                             }
-                            val folder = ensureAudioFolder(cfg)
-                            val meta = audioMeta(a.sha256, keyId, key != null, folder, written.plainSize)
-                            val session = store.startUpload(meta, part.length())
-                            ap = DriveBackupState.PendingAudio(a.sha256, keyId, part.length(), session, written.plainSize, folder)
+                            // Saved before its session exists (uploadAudio starts it): a hold in between keeps the file.
+                            ap = DriveBackupState.PendingAudio(a.sha256, keyId, part.length(), null, written.plainSize, null)
                             state = state.copy(audioPending = ap)
                             DriveBackupState.save(stateFile, state)
                         }
@@ -298,6 +311,9 @@ class DriveBackup(
                         }
                     }
                 }
+            } catch (_: WifiOnlyHoldException) {
+                // Like the check per file: what was uploaded counts, the rest waits for Wi-Fi.
+                audioPending += left
             }
         }
         return Outcome.Done(recordings, archiveUploaded, audioUploaded, audioPending)

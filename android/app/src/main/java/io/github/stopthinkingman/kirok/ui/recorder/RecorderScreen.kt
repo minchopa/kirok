@@ -161,7 +161,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
         ui.lastRecordingId?.let { id ->
             val ms: Long = context.graph.db.recordings().get(id)?.durationMs ?: 0L
             val row = context.graph.db.recordings().get(id)
-            val wifi = if (io.github.stopthinkingman.kirok.data.budget.WifiWait.showsWaiting(context.graph.settings.current().wifiOnly, io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(context))) " · ${io.github.stopthinkingman.kirok.data.budget.WifiWait.QUEUED_SNACK}" else ""
+            val wifi = if (io.github.stopthinkingman.kirok.data.budget.WifiWait.showsWaiting(context.graph.settings.current().wifiOnly, io.github.stopthinkingman.kirok.util.NetworkGate.route(context))) " · ${io.github.stopthinkingman.kirok.data.budget.WifiWait.QUEUED_SNACK}" else ""
             val msg = if (row?.state == io.github.stopthinkingman.kirok.data.model.RecordingState.QUEUED) "저장했어요 · 전사를 시작합니다(예상 ${vm.costOf(ms)})$wifi"
                 else "저장했어요 · 상세 화면에서 처리할 수 있어요"
             // Navigate before consuming: clearing the key cancels this effect.

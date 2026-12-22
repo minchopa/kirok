@@ -29,7 +29,7 @@ import java.io.File
 import java.sql.DriverManager
 import java.time.ZoneOffset
 
-/** Regression tests for the four P1 findings of red-team review 1/3. */
+/** Regression tests for the four P1 findings of independent review 1/3. */
 class RedTeamP1Test {
     private val cutoff = INSTALL + 86_400_000L
     private val path = "Recordings/Voice Recorder/"

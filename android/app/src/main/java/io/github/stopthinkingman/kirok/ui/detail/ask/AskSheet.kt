@@ -50,7 +50,7 @@ fun AskSheet(vm: DetailViewModel, s: AppSettings, seed: String, close: () -> Uni
         sheet.expand()
     }
     DisposableEffect(vm) { onDispose { vm.cancelAsk() } }
-    // v3.1 (red-team P1): blocked for Wi-Fi only after the send was accepted → the question comes back into the field.
+    // v3.1 (review P1): blocked for Wi-Fi only after the send was accepted → the question comes back into the field.
     LaunchedEffect(state) {
         val st = state
         if (st is AskState.Failed && st.message == io.github.stopthinkingman.kirok.data.budget.WifiWait.ASK_BLOCKED && input.isBlank()) input = st.question

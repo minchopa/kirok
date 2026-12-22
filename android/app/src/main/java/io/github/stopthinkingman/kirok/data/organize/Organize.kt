@@ -3,8 +3,9 @@ package io.github.stopthinkingman.kirok.data.organize
 import androidx.room.withTransaction
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.CollectionEntity
-import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.db.Tags
+import io.github.stopthinkingman.kirok.data.search.SearchIndexer
 
 /** Home sort menu (§6.8). "고정됨" and "조치 필요" stay on top regardless. */
 enum class RecordingSort(val labelKo: String) {
@@ -13,11 +14,11 @@ enum class RecordingSort(val labelKo: String) {
     /** Only the newest/oldest orders keep the date headers. */
     val dateGroups: Boolean get() = this == NEWEST || this == OLDEST
 
-    fun comparator(recordedMs: (RecordingEntity) -> Long): Comparator<RecordingEntity> = when (this) {
-        NEWEST -> compareByDescending<RecordingEntity> { recordedMs(it) }.thenByDescending { it.id }
-        OLDEST -> compareBy<RecordingEntity> { recordedMs(it) }.thenBy { it.id }
-        LONGEST -> compareByDescending<RecordingEntity> { it.durationMs }.thenByDescending { recordedMs(it) }
-        TITLE -> compareBy<RecordingEntity, String>(java.text.Collator.getInstance(java.util.Locale.KOREAN)) { (it.title ?: it.displayName).trim() }.thenByDescending { recordedMs(it) }
+    fun comparator(recordedMs: (RecordingListItem) -> Long): Comparator<RecordingListItem> = when (this) {
+        NEWEST -> compareByDescending<RecordingListItem> { recordedMs(it) }.thenByDescending { it.id }
+        OLDEST -> compareBy<RecordingListItem> { recordedMs(it) }.thenBy { it.id }
+        LONGEST -> compareByDescending<RecordingListItem> { it.durationMs }.thenByDescending { recordedMs(it) }
+        TITLE -> compareBy<RecordingListItem, String>(java.text.Collator.getInstance(java.util.Locale.KOREAN)) { (it.title ?: it.displayName).trim() }.thenByDescending { recordedMs(it) }
     }
 
     companion object {
@@ -31,7 +32,7 @@ sealed interface CollectionFilter {
     data object Unfiled : CollectionFilter
     data class Of(val id: Long) : CollectionFilter
 
-    fun matches(r: RecordingEntity): Boolean = when (this) {
+    fun matches(r: RecordingListItem): Boolean = when (this) {
         All -> true
         Unfiled -> r.collectionId == null
         is Of -> r.collectionId == id
@@ -61,6 +62,7 @@ object TagOps {
 }
 
 class OrganizeStore(private val db: AppDatabase, private val clock: () -> Long = System::currentTimeMillis) {
+    private val index = SearchIndexer(db)
     fun collections() = db.collections().observeAll()
 
     suspend fun createCollection(name: String, color: String? = null): Long? {
@@ -91,7 +93,11 @@ class OrganizeStore(private val db: AppDatabase, private val clock: () -> Long =
         var n = 0
         for (r in db.recordings().withTags()) {
             val next = f(r.tags)
-            if (next != r.tags) { db.recordings().update(r.copy(tags = next, updatedAtMs = clock())); n++ }
+            if (next != r.tags) {
+                db.recordings().update(r.copy(tags = next, updatedAtMs = clock()))
+                index.refresh(r.id)
+                n++
+            }
         }
         n
     }

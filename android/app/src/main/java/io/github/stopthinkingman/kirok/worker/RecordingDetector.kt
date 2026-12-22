@@ -93,7 +93,7 @@ class RecordingDetector(
      * deleted recording again is an explicit wish: its tombstone is revived and queued (SKIPPED → QUEUED).
      */
     suspend fun import(uri: Uri): Long = withContext(Dispatchers.IO) {
-        // Red-team 2/3 P1: one path with the share/index imports. The committer re-hashes *this* URI right before any
+        // Review 2/3 P1: one path with the share/index imports. The committer re-hashes *this* URI right before any
         // revive, repoints the deleted row to it, and only then queues — a tombstone found by SHA is never revived at
         // its old URI (which may now hold other audio), and a failed read/repoint revives and queues nothing.
         var name = uri.lastPathSegment ?: "audio"

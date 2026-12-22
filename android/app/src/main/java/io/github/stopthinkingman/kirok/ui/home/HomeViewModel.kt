@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.db.awaitsManualProcessing
 import io.github.stopthinkingman.kirok.data.db.tagList
 import io.github.stopthinkingman.kirok.data.export.ExportFormatter
@@ -18,23 +19,36 @@ import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.data.model.SummaryResult
 import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.data.search.SearchField
+import io.github.stopthinkingman.kirok.data.search.SearchHit
+import io.github.stopthinkingman.kirok.data.search.SearchHits
+import io.github.stopthinkingman.kirok.data.search.SearchQuery
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.common.Format
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import io.github.stopthinkingman.kirok.data.organize.CollectionFilter
 import io.github.stopthinkingman.kirok.data.organize.RecordingSort
 import kotlinx.coroutines.flow.stateIn
 import io.github.stopthinkingman.kirok.worker.BulkCap
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 enum class BridgeIndicator { NOT_CONFIGURED, CHECKING, ONLINE, OFFLINE }
@@ -46,16 +60,16 @@ sealed interface HomeFilter {
     data class Tag(val tag: String) : HomeFilter
 }
 
-data class DateGroup(val label: String, val items: List<RecordingEntity>)
+data class DateGroup(val label: String, val items: List<RecordingListItem>)
 
 data class HomeLists(
-    val pinned: List<RecordingEntity> = emptyList(),
-    val active: List<RecordingEntity> = emptyList(),
+    val pinned: List<RecordingListItem> = emptyList(),
+    val active: List<RecordingListItem> = emptyList(),
     val groups: List<DateGroup> = emptyList(),
-    val skipped: List<RecordingEntity> = emptyList(),
+    val skipped: List<RecordingListItem> = emptyList(),
 ) {
     val isEmpty: Boolean get() = pinned.isEmpty() && active.isEmpty() && groups.isEmpty() && skipped.isEmpty()
-    val all: List<RecordingEntity> get() = pinned + active + groups.flatMap { it.items } + skipped
+    val all: List<RecordingListItem> get() = pinned + active + groups.flatMap { it.items } + skipped
 }
 
 sealed interface HomeEvent {
@@ -67,6 +81,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val g = app.graph
     private val json = Json { ignoreUnknownKeys = true }
     val query = MutableStateFlow("")
+    /** Search target column filter (전체/제목/전사/요약/메모); only shown with a non-blank query. */
+    val searchField = MutableStateFlow(SearchField.ALL)
     val filter = MutableStateFlow<HomeFilter>(HomeFilter.All)
     val bridge = MutableStateFlow(BridgeIndicator.NOT_CONFIGURED)
     val refreshing = MutableStateFlow(false)
@@ -74,7 +90,81 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<HomeEvent> = _events
 
-    private val source = query.flatMapLatest { q -> if (q.isBlank()) g.recordings.observeAll() else g.recordings.search(q) }
+    /** 250 ms debounce for non-blank input; clearing the field returns to the full list immediately. */
+    private val effectiveQuery: Flow<String> = query.flatMapLatest { q ->
+        if (q.isBlank()) flowOf(q) else flow { delay(250); emit(q) }
+    }
+    private val source = combine(effectiveQuery, searchField) { q, field -> q to field }
+        .flatMapLatest { (q, field) -> if (q.isBlank()) g.recordings.observeList() else g.recordings.search(q, field) }
+
+    // ---- v0.10.0 search hit snippets (computed only for visible cards, cached in memory for the current query)
+    val hits = MutableStateFlow<Map<Long, SearchHit>>(emptyMap())
+    private val hitCache = object : LinkedHashMap<Long, SearchHit?>(16, 0.75f, true) {}
+    private val hitJobs = mutableMapOf<Long, Job>()
+    private var hitQuery = ""
+    private var hitGeneration = 0
+
+    private fun resetHits(q: String) {
+        if (q == hitQuery) return
+        hitGeneration++
+        hitQuery = q
+        hitJobs.values.forEach { it.cancel() }
+        hitJobs.clear()
+        hitCache.clear()
+        hits.value = emptyMap()
+    }
+
+    init {
+        viewModelScope.launch {
+            query.map { it.trim() }.distinctUntilChanged().collect { q -> resetHits(q) }
+        }
+    }
+
+    /** Called by visible search result cards. Never stores the query; results live in memory only. */
+    fun requestHit(id: Long) {
+        val q = query.value.trim()
+        if (q.isEmpty()) return
+        resetHits(q)
+        if (id in hitCache) {
+            val cached = hitCache[id]
+            hits.value = if (cached != null) hits.value + (id to cached) else hits.value - id
+            return
+        }
+        if (hitJobs[id]?.isActive == true) return
+        val tokens = SearchQuery.tokens(q).takeIf { it.isNotEmpty() } ?: return
+        val gen = hitGeneration
+        val job = viewModelScope.launch {
+            try {
+                val h = withContext(Dispatchers.Default) { computeHit(id, tokens) }
+                if (gen != hitGeneration || query.value.trim() != q || hitQuery != q) return@launch
+                hitCache[id] = h
+                while (hitCache.size > HIT_CACHE_MAX) {
+                    val it = hitCache.entries.iterator()
+                    it.next(); it.remove()
+                }
+                hits.value = if (h != null) hits.value + (id to h) else hits.value - id
+            } finally {
+                if (gen == hitGeneration) hitJobs.remove(id)
+            }
+        }
+        hitJobs[id] = job
+    }
+
+    private suspend fun computeHit(id: Long, tokens: List<String>): SearchHit? {
+        val rec = g.recordings.get(id) ?: return null
+        val transcript = rec.transcriptJson?.let { s -> runCatching { json.decodeFromString(Transcript.serializer(), s) }.getOrNull() }
+            ?: rec.transcriptText?.let { Transcript(it) }
+        val effective = transcript?.let { t ->
+            val edits = runCatching { g.db.transcriptEdits().list(id) }.getOrDefault(emptyList())
+            io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.build(t, edits)
+        }.orEmpty()
+        val utterances = effective.map { it.startMs to it.text }
+        val timed = !transcript?.words.isNullOrEmpty()
+        return SearchHits.find(
+            tokens, rec.title, rec.displayName, rec.counterpart, utterances, timed,
+            rec.summaryText, rec.userNote, rec.searchExtra,
+        )
+    }
 
     /** §6.8: collection filter + sort (sort is remembered in DataStore). */
     val collection = MutableStateFlow<CollectionFilter>(CollectionFilter.All)
@@ -108,16 +198,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** v3.1 §1.6: current network (Wi-Fi rule of [io.github.stopthinkingman.kirok.util.NetworkGate]) held as state. */
-    val meteredNow: StateFlow<Boolean> = NetworkGate.observeMetered(app)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val routeNow: StateFlow<io.github.stopthinkingman.kirok.data.budget.NetworkRoute> = NetworkGate.observeRoute(app)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), io.github.stopthinkingman.kirok.data.budget.NetworkRoute.WIFI)
 
-    /** True while Wi-Fi only is on and the phone is on mobile data (the only time anything shows "Wi‑Fi 대기"). */
-    val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, meteredNow) { s, m -> WifiWait.showsWaiting(s.wifiOnly, m) }
+    /** True while Wi-Fi only is on and the active route is not Wi-Fi/Ethernet (the only time anything shows "Wi‑Fi 대기"). */
+    val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, routeNow) { s, m -> WifiWait.showsWaiting(s.wifiOnly, m) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Home "Wi‑Fi 대기 중 N개" (0 → hidden). */
-    val wifiWaitCount: StateFlow<Int> = combine(wifiWaiting, g.recordings.observeAll()) { w, rows ->
-        if (w) WifiWait.waitingCount(rows) else 0
+    val wifiWaitCount: StateFlow<Int> = wifiWaiting.flatMapLatest { w ->
+        if (w) g.recordings.observeWifiWaitCount() else flowOf(0)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** Snackbar after a manual request that will wait for Wi-Fi (§1.6). */
@@ -126,7 +216,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     val spentMicros: StateFlow<Long> = g.recordings.observeSpentThisMonth()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
-    private fun group(all: List<RecordingEntity>, f: HomeFilter, sort: RecordingSort): HomeLists {
+    private fun group(all: List<RecordingListItem>, f: HomeFilter, sort: RecordingSort): HomeLists {
         val filtered = when (f) {
             HomeFilter.All -> all
             HomeFilter.Starred -> all.filter { it.starred }
@@ -260,9 +350,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         _events.tryEmit(HomeEvent.Message("${n}개 전사를 시작합니다" + (wifiNotice()?.let { " · $it" } ?: "")))
     }
 
-    fun processable(ids: Collection<Long>): List<RecordingEntity> =
+    fun processable(ids: Collection<Long>): List<RecordingListItem> =
         lists.value.all.filter {
-            it.id in ids && (it.state == RecordingState.SKIPPED || it.state == RecordingState.DETECTED) && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(it)
+            it.id in ids && (it.state == RecordingState.SKIPPED || it.state == RecordingState.DETECTED) && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(it.mediaUri)
         }
 
     /** v3.1 §2.2: one automatic metadata-only index on the first home (rows 0, hashes 0, network 0). (calls, voice) */
@@ -326,9 +416,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun inProgressCount(ids: Collection<Long>): Int = lists.value.all.count { it.id in ids && it.state.isInProgress }
 
     /** Multi-select share: recordings' Markdown summary documents joined. */
-    fun shareText(ids: Collection<Long>): String {
-        val rows = lists.value.all.filter { it.id in ids }
-        return ExportFormatter.markdownMany(rows.map { exportInput(it) }, ExportOptions(scope = ExportScope.SUMMARY))
+    suspend fun shareText(ids: Collection<Long>): String = withContext(Dispatchers.Default) {
+        // List order; the bodies are read here, the list does not carry them.
+        val rows = lists.value.all.filter { it.id in ids }.mapNotNull { g.recordings.get(it.id) }.filter { it.deletedAtMs == null }
+        ExportFormatter.markdownMany(rows.map { exportInput(it) }, ExportOptions(scope = ExportScope.SUMMARY))
+    }
+
+    private companion object {
+        const val HIT_CACHE_MAX = 20
     }
 
     private fun exportInput(r: RecordingEntity) = ExportInput(

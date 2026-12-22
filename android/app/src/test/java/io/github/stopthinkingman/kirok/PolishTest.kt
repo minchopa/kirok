@@ -119,4 +119,18 @@ class PolishTest {
             assertNotNull(e)
         }
     }
+
+    @Test
+    fun doneMessageTellsWhatWasNotMade() {
+        fun msg(total: Int, rejected: Int, skipped: Int) =
+            PolishRules.doneMessage(io.github.stopthinkingman.kirok.data.polish.PolishProgress(total, total, rejected, skipped))
+        assertEquals("정리본을 만들었습니다", msg(2, 0, 0))
+        assertEquals("정리본을 만들었습니다 · 1개 묶음은 검증에 실패해 원문으로 둡니다 · 너무 긴 발화 3개는 보내지 못했습니다", msg(2, 1, 3))
+        assertEquals("정리본을 만들지 못했습니다 · 2개 묶음은 검증에 실패해 원문으로 둡니다", msg(2, 2, 0))
+        assertEquals("정리본을 만들지 못했습니다 · 너무 긴 발화 1개는 보내지 못했습니다", msg(0, 0, 1))
+        assertEquals("새로 정리할 발화가 없습니다", msg(0, 0, 0))
+        val list = listOf(u(0, "가".repeat(12_001)), u(1, "가".repeat(12_000)), u(2, " "))
+        assertEquals(1, PolishRules.skippedLong(list, emptyList()))
+        assertEquals(listOf(1), PolishRules.batches(list, emptyList()).flatten().map { it.u })
+    }
 }

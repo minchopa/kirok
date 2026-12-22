@@ -1,0 +1,789 @@
+[
+ {
+  "name": "empty array is a valid result",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": []}",
+  "want": {
+   "error": false,
+   "corrections": []
+  }
+ },
+ {
+  "name": "code fence is stripped",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "```json\n{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}\n```",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "top level array is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "[]",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "plain text is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "고칠 곳이 없습니다",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "trailing text after the object is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\":[]} 끝",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "corrections object is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\":{}}",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "corrections null is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\":null}",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "missing corrections is an error",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"items\":[]}",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "missing or wrong typed fields drop only that item",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": 0, \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": 0, \"from\": \"벨로나\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": \"0\", \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": 0.5, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": 0, \"from\": 7, \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"a\"}, \"벨로나\", {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"confidence\": \"high\", \"reason\": \"a\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "unsent utterance number is dropped",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 3,
+    "text": "노을빛 팀 회의는 세 시입니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 5, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "from is trimmed and must be 2 to 30 chars",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 1,
+    "text": "앞말 가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노 뒷말 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \" 벨 \", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노요\", \"to\": \"가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노\", \"to\": \"가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고오\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 1,
+     "from": "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노",
+     "to": "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고오",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "whitespace trimming covers NBSP and ideographic space",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"　벨로나 \", \"to\": \"\\t벨로라 \", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "from must appear verbatim (case-sensitive)",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 1,
+    "text": "kirok 앱으로 녹음했어요 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 1, \"from\": \"Kirok\", \"to\": \"키록\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로라\", \"to\": \"벨로나\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"kirok\", \"to\": \"키록\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 1,
+     "from": "kirok",
+     "to": "키록",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "to empty, equal or too long is dropped",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "출시는 벨로나로 정했어요 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"   \", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로나\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"가가가가가가가가가가가가가가가가가\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"가가가가가가가가가가가가가가가가\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "가가가가가가가가가가가가가가가가",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "space, punctuation or case only differences are dropped",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로 나 와 KIROK 이 그 팀입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로 나\", \"to\": \"벨로나\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"KIROK\", \"to\": \"kirok\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"KIROK\", \"to\": \"K.I.R.O.K\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로 나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로 나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "digits must stay the same",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "3층 벨로나 회의실은 삼십만 원이고 4시 시작 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"4시\", \"to\": \"5시\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"삼십만\", \"to\": \"30만\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"3층 벨로나\", \"to\": \"3층 벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"4시 시작\", \"to\": \"4시 출발\", \"kind\": \"homophone\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "3층 벨로나",
+     "to": "3층 벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 0,
+     "from": "4시 시작",
+     "to": "4시 출발",
+     "kind": "homophone",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "newline or control characters drop the item",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나\t팀 회의 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\\t팀\", \"to\": \"벨로라 팀\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로\\n라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로\\u0007라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "kind and confidence must be allowed values",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"typo\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"low\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"Name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"cut\", \"confidence\": \"medium\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "cut",
+     "confidence": "medium",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "duplicates and a second to for the same from keep the first kept item",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"bad\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"첫째\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"둘째\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨루나\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "첫째"
+    }
+   ]
+  }
+ },
+ {
+  "name": "reason is cleaned and cut to 60 code points",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 1,
+    "text": "출시는 벨로나로 정했어요 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 2,
+    "text": "kirok 앱으로 녹음했어요 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\"}, {\"u\": 1, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \" 제품\\n이름\\t입니다 \"}, {\"u\": 2, \"from\": \"kirok\", \"to\": \"키록\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": ""
+    },
+    {
+     "u": 1,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름 입니다"
+    },
+    {
+     "u": 2,
+     "from": "kirok",
+     "to": "키록",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    }
+   ]
+  }
+ },
+ {
+  "name": "non-string reason becomes empty",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": 3}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": ""
+    }
+   ]
+  }
+ },
+ {
+  "name": "lengths count code points (emoji)",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "😀벨 이모지와 🎉 축하 벨로나 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"🎉\", \"to\": \"축하\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"😀벨\", \"to\": \"웃음 벨\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "😀벨",
+     "to": "웃음 벨",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "at most five per utterance in model order",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "가가 나나 다다 라라 마마 바바 끝 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"가가\", \"to\": \"가요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"나나\", \"to\": \"나요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"다다\", \"to\": \"다요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"라라\", \"to\": \"라요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"마마\", \"to\": \"마요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"바바\", \"to\": \"바요\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "가가",
+     "to": "가요",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 0,
+     "from": "나나",
+     "to": "나요",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 0,
+     "from": "다다",
+     "to": "다요",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 0,
+     "from": "라라",
+     "to": "라요",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 0,
+     "from": "마마",
+     "to": "마요",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "result follows sent order then model order",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "벨로나 출시는 다음 주입니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   },
+   {
+    "u": 1,
+    "text": "노을빛 팀과 벨로나 회의 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 1, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"노을빛\", \"to\": \"노을빛소리\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 1,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 1,
+     "from": "노을빛",
+     "to": "노을빛소리",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "name only mode drops other kinds",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "출시는 벨로나로 정했어요 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다 그래서 오늘 회의에서는 다음 달 일정과 준비물을 하나씩 확인하고 각자 맡은 일을 다시 정리해 보기로 했습니다"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"homophone\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 0, \"from\": \"벨로나\", \"to\": \"벨로라\", \"kind\": \"name\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "벨로나",
+     "to": "벨로라",
+     "kind": "name",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  },
+  "name_only": true
+ },
+ {
+  "name": "small batch: 40 changed chars pass (floor)",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"가나다라마\", \"to\": \"가나다라바\", \"kind\": \"homophone\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "가나다라마",
+     "to": "가나다라바",
+     "kind": "homophone",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "small batch: 45 changed chars fail",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마 가나다라마"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"가나다라마\", \"to\": \"가나다라바\", \"kind\": \"homophone\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ },
+ {
+  "name": "large batch: exactly 20 percent passes",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "단어00가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 1,
+    "text": "단어01가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 2,
+    "text": "단어02가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 3,
+    "text": "단어03가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 4,
+    "text": "단어04가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 5,
+    "text": "단어05가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 6,
+    "text": "단어06가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 7,
+    "text": "단어07가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 8,
+    "text": "단어08가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 9,
+    "text": "단어09가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"단어00가나\", \"to\": \"단어00가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"단어01가나\", \"to\": \"단어01가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 2, \"from\": \"단어02가나\", \"to\": \"단어02가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 3, \"from\": \"단어03가나\", \"to\": \"단어03가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 4, \"from\": \"단어04가나\", \"to\": \"단어04가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": false,
+   "corrections": [
+    {
+     "u": 0,
+     "from": "단어00가나",
+     "to": "단어00가나다라마바사아자차카타",
+     "kind": "cut",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 1,
+     "from": "단어01가나",
+     "to": "단어01가나다라마바사아자차카타",
+     "kind": "cut",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 2,
+     "from": "단어02가나",
+     "to": "단어02가나다라마바사아자차카타",
+     "kind": "cut",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 3,
+     "from": "단어03가나",
+     "to": "단어03가나다라마바사아자차카타",
+     "kind": "cut",
+     "confidence": "high",
+     "reason": "제품 이름"
+    },
+    {
+     "u": 4,
+     "from": "단어04가나",
+     "to": "단어04가나다라마바사아자차카타",
+     "kind": "cut",
+     "confidence": "high",
+     "reason": "제품 이름"
+    }
+   ]
+  }
+ },
+ {
+  "name": "large batch: over 20 percent fails",
+  "utterances": [
+   {
+    "u": 0,
+    "text": "단어00가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 1,
+    "text": "단어01가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 2,
+    "text": "단어02가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 3,
+    "text": "단어03가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 4,
+    "text": "단어04가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 5,
+    "text": "단어05가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 6,
+    "text": "단어06가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 7,
+    "text": "단어07가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 8,
+    "text": "단어08가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   },
+   {
+    "u": 9,
+    "text": "단어09가나 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+   }
+  ],
+  "raw": "{\"corrections\": [{\"u\": 0, \"from\": \"단어00가나\", \"to\": \"단어00가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 1, \"from\": \"단어01가나\", \"to\": \"단어01가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 2, \"from\": \"단어02가나\", \"to\": \"단어02가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 3, \"from\": \"단어03가나\", \"to\": \"단어03가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 4, \"from\": \"단어04가나\", \"to\": \"단어04가나다라마바사아자차카타\", \"kind\": \"cut\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}, {\"u\": 5, \"from\": \"단어05가\", \"to\": \"단어05나\", \"kind\": \"homophone\", \"confidence\": \"high\", \"reason\": \"제품 이름\"}]}",
+  "want": {
+   "error": true,
+   "corrections": []
+  }
+ }
+]

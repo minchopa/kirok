@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Stopthinkingman/kirok/bridge/internal/config"
+	"github.com/Stopthinkingman/kirok/bridge/internal/correct"
 	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
 	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
 	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
@@ -68,6 +69,7 @@ type View struct {
 const (
 	KindSummary = "summary"
 	KindPolish  = "polish"
+	KindCorrect = "correct"
 )
 
 type job struct {
@@ -117,6 +119,13 @@ func (s Submission) Options() summary.Options {
 type PolishSubmission struct {
 	IdempotencyKey string
 	Request        polish.Request
+	Order          []string
+}
+
+// CorrectSubmission is a validated /v1/correct request.
+type CorrectSubmission struct {
+	IdempotencyKey string
+	Request        correct.Request
 	Order          []string
 }
 
@@ -247,6 +256,17 @@ func (m *Manager) SubmitPolish(s PolishSubmission) (View, bool, error) {
 	sum := sha256.Sum256(b)
 	key := "polish\x00" + hex.EncodeToString(sum[:]) + "\x00" + s.IdempotencyKey
 	return m.enqueue(KindPolish, key, prompt, polish.Schema(), validate, s.Order, nil)
+}
+
+// SubmitCorrect enqueues an AI correction (guess) job on the same serial queue.
+func (m *Manager) SubmitCorrect(s CorrectSubmission) (View, bool, error) {
+	req := s.Request
+	prompt := correct.Prompt(req)
+	validate := func(raw []byte) (json.RawMessage, error) { return correct.Validate(req, raw) }
+	b, _ := json.Marshal(req)
+	sum := sha256.Sum256(b)
+	key := "correct\x00" + hex.EncodeToString(sum[:]) + "\x00" + s.IdempotencyKey
+	return m.enqueue(KindCorrect, key, prompt, correct.Schema(req.NameOnly), validate, s.Order, nil)
 }
 
 func (m *Manager) enqueue(kind, key, prompt string, schema []byte, validate func([]byte) (json.RawMessage, error), order []string, onDone func(string, json.RawMessage)) (View, bool, error) {
@@ -387,6 +407,19 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+// primaryCode picks the code reported for a job whose providers all failed. A
+// temporary failure of any provider wins, because the job can succeed later
+// even if another CLI needs a login; otherwise the preferred (first) provider's
+// failure is reported.
+func primaryCode(attempts []Attempt) string {
+	for _, a := range attempts {
+		if a.ErrorCode == provider.CodeRateLimited || a.ErrorCode == provider.CodeTimeout {
+			return a.ErrorCode
+		}
+	}
+	return attempts[0].ErrorCode
+}
+
 func (m *Manager) process(ctx context.Context, j *job) {
 	m.mu.Lock()
 	j.Status = StatusRunning
@@ -463,10 +496,9 @@ func (m *Manager) process(ctx context.Context, j *job) {
 		return
 	}
 	j.Status = StatusFailed
-	// Report the preferred (first) provider's failure as the primary
-	// error; every attempt is listed in Attempts.
+	// Every attempt is listed in Attempts; see primaryCode for the summary code.
 	if len(attempts) > 0 {
-		j.ErrorCode = attempts[0].ErrorCode
+		j.ErrorCode = primaryCode(attempts)
 		msgs := make([]string, 0, len(attempts))
 		for _, a := range attempts {
 			msgs = append(msgs, a.Provider+": "+a.ErrorMessage)

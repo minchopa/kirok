@@ -46,7 +46,7 @@ class MigrationTest {
         // Room opens the migrated file with its own validation as well.
         val room = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext, AppDatabase::class.java, dbName)
             .addMigrations(
-                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6,
             ).build()
         room.openHelper.writableDatabase.query("SELECT COUNT(*) FROM summaries").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
         room.close()
@@ -69,6 +69,17 @@ class MigrationTest {
             var found = false
             while (c.moveToNext()) if (c.getString(1) == "profileId") found = true
             assertEquals(true, found)
+        }
+        db.close()
+    }
+
+    @Test
+    fun migrate5To6() {
+        helper.createDatabase(dbName, 5).close()
+        val db = helper.runMigrationsAndValidate(dbName, 6, true, AppDatabase.MIGRATION_5_6)
+        db.query("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('correction_guesses', 'term_suggestions')").use {
+            it.moveToFirst()
+            assertEquals(2, it.getInt(0))
         }
         db.close()
     }

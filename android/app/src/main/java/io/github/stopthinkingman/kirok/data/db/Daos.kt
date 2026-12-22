@@ -4,7 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Update
+import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Upsert
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import kotlinx.coroutines.flow.Flow
@@ -53,8 +55,12 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE audioSha256 = :sha LIMIT 1")
     suspend fun findBySha(sha: String): RecordingEntity?
 
-    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL ORDER BY dateAddedSec DESC, id DESC")
-    fun observeAll(): Flow<List<RecordingEntity>>
+    /** Home list without the transcript/summary bodies. */
+    @Query(ListSql.ALL)
+    fun observeList(): Flow<List<RecordingListItem>>
+
+    @Query(ListSql.WIFI_WAIT_COUNT)
+    fun observeWifiWaitCount(): Flow<Int>
 
     /** Recent diarized transcripts (voice registration: unregistered speakers). */
     @Query(
@@ -71,6 +77,10 @@ interface RecordingDao {
 
     @Query("SELECT * FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL ORDER BY id")
     suspend fun inStates(states: List<RecordingState>): List<RecordingEntity>
+
+    /** On-device jobs still attached to a row in any state, undoable deletions included (their checkpoints are kept). */
+    @Query("SELECT interactionId FROM recordings WHERE interactionId LIKE 'dev:%'")
+    suspend fun onDeviceJobRefs(): List<String>
 
     // Include undoable deletions so restoring one cannot authorize a different destination.
     @Query("SELECT * FROM recordings WHERE state IN ('QUEUED','RETRYING','UPLOADING') AND interactionId IS NULL AND transcriptText IS NULL")
@@ -112,6 +122,17 @@ interface RecordingDao {
 
     @Query("UPDATE recordings SET transcriptRev = transcriptRev + 1, updatedAtMs = :now WHERE id IN (:ids)")
     suspend fun bumpTranscriptRev(ids: List<Long>, now: Long)
+
+    /** v0.10.0 home search: bound-argument LIKE query built by [io.github.stopthinkingman.kirok.data.search.SearchQuery]. */
+    @RawQuery(observedEntities = [RecordingEntity::class])
+    fun searchRaw(q: SupportSQLiteQuery): Flow<List<RecordingListItem>>
+
+    /** Search-index write: only the derived column, never updatedAtMs. */
+    @Query("UPDATE recordings SET searchExtra = :value WHERE id = :id")
+    suspend fun setSearchExtra(id: Long, value: String?)
+
+    @Query("SELECT id FROM recordings WHERE deletedAtMs IS NULL ORDER BY id")
+    suspend fun liveIds(): List<Long>
 }
 
 @Dao

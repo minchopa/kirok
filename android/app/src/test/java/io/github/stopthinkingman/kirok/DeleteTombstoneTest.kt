@@ -249,4 +249,25 @@ class DeleteTombstoneTest {
         assertEquals(listOf(r), store.visible())
         assertTrue(r.awaitsManualProcessing)
     }
+
+    @Test
+    fun purgeAndReviveDropTheJobButUndoKeepsIt() = runBlocking {
+        val store = FakeStore()
+        val dropped = mutableListOf<String>()
+        val delete = RecordingDeleter(store, dropJob = { ref ->
+            // Dropped only once the wipe is written.
+            assertTrue(store.rows.values.none { it.interactionId == ref })
+            dropped += ref
+        })
+        for (id in 1L..3L) store.rows[id] = rec(id, RecordingState.RETRYING).copy(transcriptText = null, interactionId = "dev:job$id")
+        store.rows[4] = rec(4, RecordingState.DONE)
+        delete.softDelete(listOf(1, 2, 3, 4))
+        assertTrue(dropped.isEmpty())
+        delete.undo(listOf(1))
+        assertEquals("dev:job1", store.rows[1]!!.interactionId)
+        delete.purge(listOf(1, 2, 4))
+        assertEquals(listOf("dev:job2"), dropped)
+        delete.revive(listOf(3))
+        assertEquals(listOf("dev:job2", "dev:job3"), dropped)
+    }
 }

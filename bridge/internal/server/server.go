@@ -13,13 +13,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Stopthinkingman/kirok/bridge/internal/ask"
 	"github.com/Stopthinkingman/kirok/bridge/internal/backup"
 	"github.com/Stopthinkingman/kirok/bridge/internal/config"
+	"github.com/Stopthinkingman/kirok/bridge/internal/correct"
 	"github.com/Stopthinkingman/kirok/bridge/internal/jobs"
 	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
 	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
@@ -37,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.6.0"
+var Version = "0.7.1"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -49,16 +49,13 @@ type Server struct {
 	cfg        *config.Config
 	jobs       *jobs.Manager
 	ask        *ask.Executor
-	health     HealthFunc
 
 	// backup is nil when backup is disabled or failed its startup checks.
 	backup       *backup.Store
 	backupSem    chan struct{}
 	backupTiming backupTiming
 
-	hmu       sync.Mutex
-	hcache    []provider.Status
-	hcachedAt time.Time
+	hc *healthCache
 }
 
 // New builds a Server. health may be nil to use provider.Check. a may be
@@ -67,14 +64,17 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	if health == nil {
 		health = func(ctx context.Context) []provider.Status {
 			st := provider.Check(ctx, cfg)
-			provider.UpdateHealth(st)
+			if ctx.Err() != context.Canceled {
+				provider.UpdateHealth(st)
+			}
 			return st
 		}
 	}
 	if m != nil {
 		m.SetHourlyLimit(cfg.Summary.MaxJobsPerHour)
 	}
-	s := &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a, health: health,
+	s := &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a,
+		hc:           newHealthCache(health, func() []provider.Status { return provider.Unchecked(cfg) }),
 		backupSem:    make(chan struct{}, backupMaxUploads),
 		backupTiming: backupTiming{readIdle: backupReadIdle, writeIdle: backupWriteIdle, chunk: backupChunk},
 	}
@@ -121,6 +121,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/summaries/{id}", s.handleGet)
 	mux.HandleFunc("POST /v1/polish", s.handlePolish)
 	mux.HandleFunc("GET /v1/polish/{id}", s.handleGetPolish)
+	mux.HandleFunc("POST /v1/correct", s.handleCorrect)
+	mux.HandleFunc("GET /v1/correct/{id}", s.handleGetCorrect)
 	if s.ask != nil {
 		mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	}
@@ -159,13 +161,7 @@ func (s *Server) authorized(r *http.Request) bool {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	s.hmu.Lock()
-	if s.hcache == nil || time.Since(s.hcachedAt) > 60*time.Second {
-		s.hcache = s.health(r.Context())
-		s.hcachedAt = time.Now()
-	}
-	st := provider.Decorate(s.hcache)
-	s.hmu.Unlock()
+	st := provider.Decorate(s.hc.get(r.Context()))
 	providers := map[string]provider.Status{}
 	for _, p := range st {
 		providers[p.Name] = p
@@ -191,15 +187,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"summary_language": true,
 			"ask_multi":        s.ask != nil,
 			"polish":           true,
+			"correct":          true,
 			"backup":           s.backup != nil,
 			"backup_audio":     s.backup != nil && s.backup.AllowAudio(),
 			"backup_format":    backup.Format,
 			"limits": map[string]int{
 				"notes": summary.MaxNotes, "glossary": summary.MaxGlossary,
 				"sources": ask.MaxSources, "custom_instructions": summary.MaxCustomInstructions,
-				"polish_utterances": polish.MaxUtterances,
-				"backup_object_mb":  s.cfg.Backup.MaxObjectMB,
-				"backup_audio_mb":   s.cfg.Backup.MaxAudioMB,
+				"polish_utterances":  polish.MaxUtterances,
+				"correct_utterances": correct.MaxUtterances,
+				"backup_object_mb":   s.cfg.Backup.MaxObjectMB,
+				"backup_audio_mb":    s.cfg.Backup.MaxAudioMB,
 			},
 		},
 	})
@@ -383,6 +381,55 @@ func (s *Server) handleGetPolish(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+func (s *Server) handleCorrect(w http.ResponseWriter, r *http.Request) {
+	var req polishRequest // same wire shape: idempotency_key, utterances, glossary, provider, fallback_order
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > MaxKeyLen || !utf8.ValidString(req.IdempotencyKey) {
+		writeError(w, http.StatusBadRequest, "bad_request", "idempotency_key is required (max 256 bytes)")
+		return
+	}
+	cr := correct.Request{Utterances: req.Utterances, Glossary: req.Glossary}
+	if err := correct.Check(&cr); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	order, err := jobs.ResolveOrder(s.cfg, req.Provider, req.FallbackOrder)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	v, existing, err := s.jobs.SubmitCorrect(jobs.CorrectSubmission{IdempotencyKey: req.IdempotencyKey, Request: cr, Order: order})
+	switch {
+	case errors.Is(err, jobs.ErrQueueFull):
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, "queue_full", err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid correct request")
+		return
+	}
+	if !existing {
+		// Counts only: never utterance text, glossary terms or candidates.
+		log.Printf("correct: queued job=%s utterances=%d glossary=%d order=%v", v.JobID, len(cr.Utterances), len(cr.Glossary), order)
+	}
+	if existing && v.Status == jobs.StatusDone {
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": v.JobID, "status": v.Status})
+}
+
+func (s *Server) handleGetCorrect(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.jobs.GetKind(r.PathValue("id"), jobs.KindCorrect)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "unknown or expired job id")
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
 // decodeJSON reads one JSON object (body capped at MaxBodyBytes) and
 // writes the 400/413 response itself on failure.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -482,6 +529,7 @@ func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 }
 
 func (s *Server) Close() {
+	s.hc.close()
 	s.dispatcher.Close()
 	if s.backup != nil {
 		s.backup.Close()
