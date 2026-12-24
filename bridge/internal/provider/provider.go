@@ -291,10 +291,21 @@ func (c *Claude) Run(ctx context.Context, req Request) (json.RawMessage, error) 
 
 // ---------------------------------------------------------------- codex
 
-// Codex runs `codex exec` read-only and ephemeral with the prompt on
-// stdin. The schema and the last message go through absolute paths in a
-// private per-run temp dir (separate from the CLI's empty work dir) that
-// is removed on every return path: success, failure and timeout.
+// codexDisabledFeatures turns off every Codex feature that exposes a
+// model-callable tool: shell/code execution, file and image access, web
+// search, apps, plugins, sub-agents, goals, prompts and hooks.
+var codexDisabledFeatures = []string{
+	"shell_tool", "unified_exec", "code_mode", "code_mode_host",
+	"apps", "plugins", "multi_agent", "multi_agent_v2",
+	"goals", "sleep_tool", "view_image", "image_generation",
+	"browser_use", "computer_use", "skill_search", "tool_suggest", "hooks",
+}
+
+// Codex runs `codex exec` read-only, ephemeral and without model tools;
+// the prompt goes on stdin. The schema and the last message go through
+// absolute paths in a private per-run temp dir (separate from the CLI's
+// empty work dir) that is removed on every return path: success, failure
+// and timeout.
 type Codex struct {
 	Binary string
 	Model  string
@@ -313,13 +324,21 @@ func (c *Codex) Args(schemaPath, outPath string) []string {
 		// Skip ~/.codex/config.toml: user hooks / MCP servers must not
 		// see transcripts. Auth still comes from CODEX_HOME.
 		"--ignore-user-config",
+		"--ignore-rules",
 		"--sandbox", "read-only",
 		"--skip-git-repo-check",
 		"--ephemeral",
 		"--color", "never",
+		"-c", `web_search="disabled"`,
+		"-c", "project_doc_max_bytes=0",
+	}
+	for _, feature := range codexDisabledFeatures {
+		args = append(args, "--disable", feature)
+	}
+	args = append(args,
 		"--output-schema", schemaPath,
 		"--output-last-message", outPath,
-	}
+	)
 	if c.Model != "" {
 		args = append(args, "--model", c.Model)
 	}
