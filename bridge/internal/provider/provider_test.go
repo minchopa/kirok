@@ -204,6 +204,51 @@ func TestCodexSuccessUsesFiles(t *testing.T) {
 	assertCodexTmpRemoved(t, rec)
 }
 
+func TestCodexDisablesTools(t *testing.T) {
+	bin, rec := setup(t)
+	body := codexPaths + `echo '` + okJSON + `' > "$out"`
+	c := &Codex{Binary: fakeCLI(t, bin, "codex", body)}
+	if _, err := c.Run(context.Background(), Request{Prompt: "untrusted transcript", Schema: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimRight(read(t, filepath.Join(rec, "args")), "\n"), "\n")
+	has := func(flag, value string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag && args[i+1] == value {
+				return true
+			}
+		}
+		return false
+	}
+	for _, feature := range []string{
+		"shell_tool", "unified_exec", "code_mode", "code_mode_host",
+		"apps", "plugins", "multi_agent", "multi_agent_v2",
+		"goals", "sleep_tool", "view_image", "image_generation",
+		"browser_use", "computer_use", "skill_search", "tool_suggest", "hooks",
+	} {
+		if !has("--disable", feature) {
+			t.Errorf("codex must disable feature %s; args=%v", feature, args)
+		}
+	}
+	if !has("-c", `web_search="disabled"`) {
+		t.Errorf("codex must disable web search; args=%v", args)
+	}
+	if !has("-c", "project_doc_max_bytes=0") {
+		t.Errorf("codex must skip project instructions; args=%v", args)
+	}
+	hasFlag := func(flag string) bool {
+		for _, a := range args {
+			if a == flag {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("--sandbox", "read-only") || !hasFlag("--ignore-user-config") || !hasFlag("--ignore-rules") {
+		t.Errorf("codex must keep config/rules isolation; args=%v", args)
+	}
+}
+
 // assertCodexTmpRemoved checks the --output-last-message path was absolute,
 // inside a fresh kirok-bridge-codex-* dir under XDG_RUNTIME_DIR, and that the
 // whole dir is gone.
