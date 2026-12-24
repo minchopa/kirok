@@ -4,7 +4,7 @@
 
 - 순차 폴백: 기본 `agy → claude → codex` (요청·설정으로 변경)
 - 과금 방지: 모든 CLI 자식 프로세스에서 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`(및 `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`, Vertex/Bedrock 스위치 등)를 제거 → 구독 로그인으로만 실행
-- 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP) 없이 실행
+- 유출 방지: 자식 환경에서 `ORCA_*`도 제거(사용자 Orca 훅이 프롬프트를 IDE로 보내지 않게), agy는 파일·명령·웹·MCP 도구를 `--settings` deny 규칙으로 차단, claude는 도구·설정 파일·MCP 없이, codex는 사용자 `config.toml`(훅·MCP)과 규칙·프로젝트 지침을 읽지 않고 셸·코드 실행·파일·이미지·웹·앱·플러그인·훅 도구를 모두 비활성화
 - 격리: 실행마다 빈 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs)를 작업 디렉터리로 쓰고 종료 후 삭제, 기본 제한 시간 180초. Linux와 macOS는 프로세스 그룹 전체를 종료합니다. Windows는 직접 실행한 프로세스만 종료하므로 하위 프로세스가 남을 수 있습니다.
 - 백업(v0.5.0, 기본 OFF): 켜면 폰의 백업(전사·요약·메모·설정, 선택 시 원본 오디오·사진)을 이 PC의 백업 폴더에 영구 저장합니다. 자세한 내용은 [백업](#백업-v050-기본-off)
 - 자동 저장을 끈 기본 설정에서는 전사문·요약을 메모리에만(멱등 캐시 TTL 24시간, 최대 500건) 보관합니다. 단, `codex` 요약·Ask 실행 시 스키마·출력 전달용 임시 파일이 실행별 임시 디렉터리(가능하면 `$XDG_RUNTIME_DIR` tmpfs, 없으면 OS 임시 경로)에 생성되었다가 종료 즉시 삭제되며, `agy`는 로컬 세션 생성 후 즉시 정리를 호출합니다(강제 종료 등 비정상 종료 시 일시적으로 잔존할 수 있음)
@@ -316,14 +316,14 @@ providers:
 |---|---|---|
 | agy 1.5.x | `agy --input-format stream-json --output-format stream-json --json-schema <schema> --disable-slash-commands --sandbox --settings '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)",…]}}' --model gemini-4-hydrogen-medium -p ""` | stdin: `{"event":"user","message":{"content":<prompt>}}` |
 | claude 2.1.x | `claude -p --output-format json --json-schema <schema> --no-session-persistence --tools "" --disable-slash-commands --strict-mcp-config --setting-sources ""` | stdin: prompt |
-| codex 0.177.x | `codex exec --ignore-user-config --sandbox read-only --skip-git-repo-check --ephemeral --color never --output-schema schema.json --output-last-message last-message.json -` | stdin: prompt |
+| codex 0.177.x | `codex exec --ignore-user-config --ignore-rules --sandbox read-only --skip-git-repo-check --ephemeral --color never -c web_search="disabled" -c project_doc_max_bytes=0 --disable shell_tool --disable unified_exec --disable code_mode … --output-schema schema.json --output-last-message last-message.json -` | stdin: prompt |
 
 참고:
 - `agy`의 `-p`는 바로 다음 인자를 프롬프트로 먹고 일반 stdin은 읽지 않습니다. 그래서 프롬프트를 stream-json 메시지로 stdin에 넣습니다(인자 길이 제한 없음, `ps`에 노출 안 됨).
 - `agy`에는 대화 저장을 끄는 옵션이 없습니다. 그래서 대화가 실행 중에 `~/.gemini`에 잠시 기록되고, 실행 직후(타임아웃 포함) `agy conversations clean -y <id>`로 지웁니다. 정리에 실패하면 로그에 `WARNING: agy conversation cleanup failed`가 남습니다.
 - agy 헤드리스 모드에서는 작업 디렉터리 밖 파일 읽기, 명령 실행, MCP 호출이 자동 거부되고 URL 읽기 도구는 없습니다(확인함). 여기에 deny 규칙을 더해 작업 디렉터리 안의 읽기까지 막습니다. stdin 한 줄로 약 2MB까지 받는 것도 확인했습니다.
 - `codex`의 스키마·결과 파일은 실행마다 만드는 임시 디렉터리(tmpfs)에 있고 실행 직후 삭제됩니다. 스키마는 OpenAI strict 규칙(`additionalProperties:false`, 모든 속성 required, 선택 섹션은 `anyOf [obj, null]`)을 따릅니다.
-- `codex`는 `--ignore-user-config`로 사용자 `config.toml`(훅·MCP·모델 설정)을 읽지 않습니다. 인증은 `CODEX_HOME`에서 그대로 읽습니다. 모델은 브리지 설정의 `providers.codex.model`로 지정합니다.
+- `codex`는 `--ignore-user-config --ignore-rules`로 사용자 `config.toml`(훅·MCP·모델 설정)과 규칙 파일을 읽지 않고, `--disable`로 셸·코드 실행·파일·이미지·웹 검색·앱·플러그인·훅 도구를 끕니다. `-c project_doc_max_bytes=0`은 작업 폴더 지침을 건너뜁니다. 인증은 `CODEX_HOME`에서 그대로 읽습니다. 모델은 브리지 설정의 `providers.codex.model`로 지정합니다.
 - systemd 유닛의 PATH에 `%h/.local/bin`이 들어 있습니다(`codex`는 `#!/usr/bin/env node`). 브리지도 CLI 실행 파일의 디렉터리를 자식 PATH에 덧붙입니다.
 
 ## 자동 저장 (v0.4.0)
