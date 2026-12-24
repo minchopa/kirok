@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -193,6 +194,23 @@ func Run(w http.ResponseWriter, r *http.Request, c config.TranscribeConfig) (*Re
 	return result, 200, ""
 }
 
+// safeUploadName mirrors the Android upload allowlist. The runner passes the name to ffmpeg,
+// so it must never come from a client-controlled container extension.
+func safeUploadName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	ext := strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")
+	if audioExtensions[ext] {
+		return "audio." + ext
+	}
+	return "audio"
+}
+
+var audioExtensions = map[string]bool{
+	"m4a": true, "mp4": true, "mp3": true, "wav": true, "ogg": true, "opus": true,
+	"flac": true, "aac": true, "amr": true, "3gp": true, "webm": true, "mka": true,
+	"wma": true, "aiff": true,
+}
+
 func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *multipart.FileHeader, language, transcriptMode string) (*Result, error) {
 	// Build only the envelope in memory and stream the file between its halves.
 	var buf bytes.Buffer
@@ -206,7 +224,7 @@ func forward(ctx context.Context, c config.TranscribeConfig, file io.Reader, h *
 	if transcriptMode != "" {
 		m.WriteField("transcript_mode", transcriptMode)
 	}
-	m.CreateFormFile("file", strings.NewReplacer("\r", "_", "\n", "_").Replace(h.Filename))
+	m.CreateFormFile("file", safeUploadName(h.Filename))
 	split := buf.Len()
 	m.Close()
 	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), file, bytes.NewReader(buf.Bytes()[split:]))
