@@ -73,6 +73,17 @@ object PlaybackRules {
     /** Swiping the app from recents: keep playing music-style, but end a paused session. */
     fun onTaskRemoved(playing: Boolean): Lifecycle = if (playing) Lifecycle.KEEP else Lifecycle.CLOSE
 
+    fun mayConnect(
+        ownUid: Boolean,
+        privilegedUid: Boolean,
+        packageMatchesUid: Boolean,
+        trusted: Boolean,
+        mediaNotification: Boolean,
+        automotive: Boolean,
+        autoCompanion: Boolean,
+    ): Boolean = ownUid || privilegedUid ||
+        (packageMatchesUid && (trusted || mediaNotification || automotive || autoCompanion))
+
     /**
      * In-app now playing bar: shown while something is loaded, except on screens that already
      * have the full player for that recording (its detail) or that own the microphone (recorder).
