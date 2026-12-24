@@ -9,8 +9,8 @@ to loopback (127.0.0.1) for kirok-bridge. Designed for CPU-only hosts with tight
 - Enforces admission concurrency/queue limit BEFORE reading uploads or decoding
 - Enforces upload byte cap (COHERE_MAX_UPLOAD_MB) and decoded duration/PCM cap
   (COHERE_MAX_DURATION_SEC), returning HTTP 413 on overflow
-- Hardens ffmpeg invocation (-nostdin -vn -sn -dn -protocol_whitelist file) and
-  whitelists file extensions (^[.][a-z0-9]{1,8}$)
+- Hardens ffmpeg invocation (-nostdin -vn -sn -dn -protocol_whitelist file and an
+  audio-only -format_whitelist) and keeps only known audio container extensions
 - Streams 16kHz PCM in <=35s energy-split windows and extracts features per chunk
   under a single inference lock to prevent OOM on long recordings
 - Stops ffmpeg/inference promptly on client disconnect and cleans up temp files
@@ -28,7 +28,6 @@ import gc
 import hmac
 import ipaddress
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -81,7 +80,23 @@ MAX_PCM_BYTES = MAX_DURATION_SEC * SAMPLE_RATE * 2
 MAX_INFLIGHT = _env_int("COHERE_MAX_INFLIGHT", 2, minimum=1)
 SEGMENT_PAUSE_SEC = 1.5
 SENTENCE_ENDINGS = (".", "?", "!", "。", "？", "！")
-EXT_WHITELIST_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
+AUDIO_EXTENSIONS = frozenset(
+    {".m4a", ".mp4", ".mp3", ".wav", ".ogg", ".opus", ".flac", ".aac", ".amr", ".3gp", ".webm", ".mka", ".wma", ".aiff"}
+)
+# Demuxers for real audio (and common audio-capable media) containers. Reference-carrying
+# playlist/script formats such as hls, dash, concat, sdp, rtp and webm_dash_manifest are
+# deliberately absent. Names are those shown by `ffmpeg -demuxers`.
+FFMPEG_FORMAT_WHITELIST = ",".join(
+    (
+        "aac", "ac3", "ac4", "aiff", "alaw", "amr", "amrnb", "amrwb", "ape", "asf", "asf_o",
+        "au", "avi", "bfstm", "brstm", "caf", "dsf", "dts", "dtshd", "eac3", "flac", "flv",
+        "gsm", "hca", "ilbc", "loas", "matroska", "mlp", "mov", "mp3", "mpc", "mpc8", "mpeg",
+        "mpegts", "mpegtsraw", "mulaw", "nut", "ogg", "oma", "qoa", "s16be", "s16le", "s24be",
+        "s24le", "s32be", "s32le", "s8", "sox", "s337m", "spdif", "tak", "truehd", "tta",
+        "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u8", "voc", "w64", "wav",
+        "wavarc", "wv", "wve",
+    )
+)
 
 # Official language set supported by CohereLabs/cohere-transcribe-2.0-nano.
 SUPPORTED_LANGUAGES = frozenset(
@@ -132,7 +147,7 @@ def _find_ffmpeg() -> str:
 def _sanitize_extension(filename: Optional[str]) -> str:
     cleaned = (filename or "").replace("\x00", "")
     ext = os.path.splitext(os.path.basename(cleaned))[1].lower()
-    if EXT_WHITELIST_RE.fullmatch(ext):
+    if ext in AUDIO_EXTENSIONS:
         return ext
     return ".bin"
 
@@ -576,6 +591,8 @@ def decode_to_wav16k(
         "error",
         "-protocol_whitelist",
         "file",
+        "-format_whitelist",
+        FFMPEG_FORMAT_WHITELIST,
         "-i",
         src_path,
         "-vn",
