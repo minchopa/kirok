@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.transcript
 
+import io.github.stopthinkingman.kirok.voice.VoiceMatcher
 import io.github.stopthinkingman.kirok.data.backup.BackupSql
 import io.github.stopthinkingman.kirok.data.backup.RoomBackupSql
 import io.github.stopthinkingman.kirok.data.backup.SqlRow
@@ -130,6 +131,16 @@ class TranscriptEditor internal constructor(
             (before.keys - after.keys).forEach { sql.exec("DELETE FROM transcript_edits WHERE recordingId = ? AND wordStart = ?", listOf(recordingId, it)) }
             val assigned = after.values.filter { it.speaker != before[it.wordStart]?.speaker }.mapNotNull { it.speaker }.distinct()
             for (id in assigned) upsertAlias(recordingId, id)
+            // The voice of a speaker that loses an utterance was computed with it: take back an automatic sample, and do
+            // not enroll the stored voice under a name given later: that name computes it again. The row stays, because
+            // taking a name back finds the sample it left by this vector.
+            val spokenBy = EffectiveTranscript.build(t, before.values.toList()).associate { it.wordStart to it.speaker }
+            EffectiveTranscript.build(t, after.values.toList()).filter { it.speaker != spokenBy[it.wordStart] }
+                .mapNotNull { spokenBy[it.wordStart] }.distinct()
+                .forEach {
+                    sql.exec("DELETE FROM voice_samples WHERE origin = 'auto' AND sourceRecordingId = ? AND sourceSpeaker = ?", listOf(recordingId, it))
+                    sql.exec("UPDATE speaker_voice SET decision = ? WHERE recordingId = ? AND speaker = ?", listOf(VoiceMatcher.DECISION_UNRELIABLE, recordingId, it))
+                }
             after.values.filter { before[it.wordStart] != it }.forEach { upsertEdit(it) }
             val effBefore = EffectiveTranscript.build(t, before.values.toList()).associate { it.wordStart to it.text }
             val effAfter = EffectiveTranscript.build(t, after.values.toList())
@@ -144,18 +155,11 @@ class TranscriptEditor internal constructor(
             true
         }
 
-    /** Same effect as Room's `@Upsert` of `SpeakerAliasEntity(recordingId, speaker, existingAlias)` before M2. */
-    private fun upsertAlias(recordingId: Long, speaker: String) {
-        val existing = sql.query("SELECT alias FROM speaker_aliases WHERE recordingId = ? AND speaker = ?", listOf(recordingId, speaker)).firstOrNull()
-        if (existing == null) {
-            sql.exec("INSERT INTO speaker_aliases (recordingId, speaker, alias, origin, profileId) VALUES (?, ?, '', 'user', NULL)", listOf(recordingId, speaker))
-        } else {
-            sql.exec(
-                "UPDATE speaker_aliases SET alias = ?, origin = 'user', profileId = NULL WHERE recordingId = ? AND speaker = ?",
-                listOf(existing["alias"] as? String ?: "", recordingId, speaker),
-            )
-        }
-    }
+    /** A row for a speaker that has none. Giving a speaker one more utterance says nothing about who it is: name, origin and profile stay. */
+    private fun upsertAlias(recordingId: Long, speaker: String) = sql.exec(
+        "INSERT INTO speaker_aliases (recordingId, speaker, alias, origin, profileId) VALUES (?, ?, '', 'user', NULL) ON CONFLICT(recordingId, speaker) DO NOTHING",
+        listOf(recordingId, speaker),
+    )
 
     private fun upsertEdit(e: TranscriptEditEntity) {
         val exists = sql.query("SELECT 1 AS x FROM transcript_edits WHERE recordingId = ? AND wordStart = ?", listOf(e.recordingId, e.wordStart)).isNotEmpty()

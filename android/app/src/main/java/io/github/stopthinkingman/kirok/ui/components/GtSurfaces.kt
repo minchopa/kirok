@@ -67,7 +67,7 @@ fun GtScaffold(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val c = Gt.colors
-    val behavior = if (large) TopAppBarDefaults.exitUntilCollapsedScrollBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
+    val behavior = if (large) largeTopBarBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
     val colors = TopAppBarDefaults.topAppBarColors(
         containerColor = c.bgBody, scrolledContainerColor = c.bgSurface,
         titleContentColor = c.textPrimary, navigationIconContentColor = c.textPrimary, actionIconContentColor = c.textPrimary,

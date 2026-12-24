@@ -9,9 +9,15 @@
     <string name="ob_step_consent">데이터 전송 동의</string>
     <string name="ob_step_permissions">오디오·알림 권한</string>
     <string name="ob_step_key">전사 엔진</string>
+    <string name="ob_step_voice">화자 이름 자동 표시 (선택)</string>
+    <string name="ob_voice_title">한 번 붙인 이름을 다음 녹음에도</string>
+    <string name="ob_voice_body">녹음에서 화자 이름을 저장하면 목소리를 기억해 두었다가 다음 녹음부터 이름을 자동으로 표시합니다.</string>
+    <string name="ob_voice_on">켜져 있습니다</string>
+    <string name="ob_voice_later">나중에</string>
+    <string name="ob_voice_later_note">꺼진 채로 두면 음성 지문을 만들지 않습니다. 홈의 시작 체크리스트나 설정에서 켤 수 있습니다.</string>
     <string name="ob_step_bridge">PC 연결 (선택)</string>
     <string name="ob_back">이전</string>
-    <string name="ob_consent_summary">녹음 오디오는 \'이 폰에서 전사(무료)\'를 고르면 기기 밖으로 나가지 않고, 다른 엔진을 고르면 그 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송됩니다. 전사 텍스트는 정리를 위해 본인 PC 브리지(연결 시)로만 전송됩니다. 개발자 서버는 데이터를 수집하지 않습니다.</string>
+    <string name="ob_consent_summary">녹음 오디오는 \'이 기기에서 전사(무료)\'를 고르면 기기 밖으로 나가지 않고, 다른 엔진을 고르면 그 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송됩니다. 전사 텍스트는 정리를 위해 본인 PC 브리지(연결 시)로만 전송됩니다. 개발자 서버는 데이터를 수집하지 않습니다.</string>
     <string name="ob_consent_check">위 내용을 이해했으며 데이터 전송에 동의합니다</string>
     <string name="ob_consent_agree">동의하고 계속</string>
 
@@ -60,7 +66,7 @@
     <string name="bridge_old">옛 버전 브리지 QR입니다. PC에서 최신 kirok-bridge pair를 다시 실행해 주세요.</string>
     <string name="bridge_invalid">브리지 QR 또는 JSON 형식이 다릅니다. PC에서 kirok-bridge pair를 다시 실행하고 HTTPS 주소와 토큰이 포함된 QR 또는 JSON을 사용하세요.</string>
     <string name="ob_bridge_later">나중에 연결하기(건너뛰기)</string>
-    <string name="ob_bridge_later_note">설정 &gt; PC 브리지에서 언제든 연결할 수 있어요.</string>
+    <string name="ob_bridge_later_note">설정 &gt; AI 분석 및 PC 브리지에서 언제든 연결할 수 있어요.</string>
     <string name="ob_finish">시작하기</string>
 
     <!-- Home start checklist -->
@@ -77,6 +83,13 @@
     <string name="cl_bridge_sub">요약·마인드맵·AI 질문</string>
     <string name="cl_first">첫 녹음 테스트</string>
     <string name="cl_first_sub">15초 정도 말해 보고 전사 결과를 확인하세요</string>
+    <string name="cl_speaker_model">화자 분리 모델</string>
+    <string name="cl_speaker_model_sub">화자가 없는 전사를 이 기기에서 나눕니다</string>
+    <string name="cl_speaker_model_body">15분이 넘는 녹음은 전사에 화자가 없을 수 있습니다. 모델을 한 번 받아 두면 이 기기에서 화자를 나눕니다. 녹음은 밖으로 보내지 않습니다.</string>
+    <string name="cl_speaker_model_skip">받지 않고 넘어가기</string>
+    <string name="cl_voice">화자 이름 자동 표시 켜기</string>
+    <string name="cl_voice_sub">한 번 붙인 이름을 다음 녹음에도 표시합니다</string>
+    <string name="cl_voice_skip">켜지 않고 넘어가기</string>
     <string name="cl_done_ack">확인했어요</string>
     <string name="cl_battery_body">새 녹음은 Android 표준 백그라운드 작업으로 처리됩니다. 일부 기기는 절전 정책으로 앱을 잠재울 수 있으니 아래 설정을 확인해 주세요.\n\n1. 아래 버튼으로 앱 정보를 엽니다.\n2. 배터리 → 제한 없음을 선택합니다.</string>
     <string name="cl_battery_samsung">이 기기에서는 추가로 설정 &gt; 배터리 &gt; 백그라운드 사용 제한에서 이 앱이 \'절전 상태 앱\'·\'완전 절전 상태 앱\'에 없는지 확인하고 \'절전 예외 앱\'에 추가해 주세요.</string>
@@ -89,6 +102,9 @@
     <string name="help_checklist">시작 체크리스트 다시 보기</string>
     <string name="help_checklist_sub">홈 상단에 다시 표시합니다</string>
     <string name="help_checklist_shown">홈에 시작 체크리스트를 다시 표시합니다</string>
+    <string name="help_speakers">화자 구분</string>
+    <string name="help_speakers_open">화자 · 음성 지문 설정</string>
+    <string name="help_speakers_body">이 기기에서 나눈 화자는 이전 버전과 다를 수 있습니다. 목소리가 비슷한 사람은 한 명으로 합쳐질 수 있습니다. 그럴 때는 설정에서 화자 수를 정하거나, 전사문 위의 ‘다시 나누기’에서 사람 수를 고르세요. 이름을 붙이거나 화자를 고친 녹음에는 ‘다시 나누기’가 없습니다.</string>
     <string name="help_key">API 키 발급 안내</string>
     <string name="help_key_sub">Gemini · OpenRouter · Azure 발급 방법</string>
     <string name="help_disclaimer">Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다.</string>

@@ -163,6 +163,7 @@ class ModelCatalogTest {
             file = RemoteFile("files/1", "https://example.invalid/files/1", "audio/mp4", "ACTIVE"),
             mimeType = "audio/mp4",
             options = TranscriptionOptions(durationMs = 30L * 60 * 1000, diarizeMaxMs = 60L * 60 * 1000),
+            format = io.github.stopthinkingman.kirok.network.gemini.RequestFormat.REQ_NESTED,
         )
         assertEquals("gemini-transcribe-2-preview", req["model"]?.jsonPrimitive?.content)
         val cfg = req["generation_config"]!!.toString()

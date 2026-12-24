@@ -30,7 +30,7 @@ class OnDeviceRulesTest {
         assertNull(s.transcribeNotReadyReason)
         assertEquals(0L, s.effectiveMicrosPerMinute(id))
         assertEquals(0L, s.sttBudget.microsPerMinute)
-        assertEquals("무료(이 폰)", s.costLabel(1234))
+        assertEquals("무료(이 기기)", s.costLabel(1234))
         assertEquals(id, s.resolveEngine(60_000))
         assertTrue(s.sttOnDeviceModel.isEmpty())
 

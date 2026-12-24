@@ -25,6 +25,8 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
         if (pending || g.recordings.withRemoteFile().isNotEmpty()) {
             WorkScheduler.enqueueTranscribe(applicationContext, ExistingWorkPolicy.KEEP)
         }
+        runCatching { g.separation.resumeQueue() }
+        runCatching { g.separation.summaries.releaseDue() }
         WorkScheduler.enqueueSummarizePending(applicationContext)
         // Make sure the content trigger is still registered (cheap no-op if it is).
         WorkScheduler.registerMediaTrigger(applicationContext, ExistingWorkPolicy.KEEP)

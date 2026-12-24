@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.10.1"
+        versionCode = 21
+        versionName = "0.11.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -196,6 +196,8 @@ dependencies {
 
 // The voice embedding instrumentation test reads the synthetic signal and golden vectors from these test resources.
 android.sourceSets.getByName("androidTest").assets.srcDir("$projectDir/src/test/resources")
+// The voice threshold report is measured on a device and checked on the JVM. Test code only.
+listOf("test", "androidTest").forEach { android.sourceSets.getByName(it).java.srcDir("$projectDir/src/sharedTest/java") }
 
 // Rust decode core (android/rust/kirok-audio, R1): cargo-ndk builds libkirok_audio.so per shipped ABI into
 // build/rustJniLibs, which is packaged like any jniLibs folder. Needs rustup targets aarch64-linux-android and

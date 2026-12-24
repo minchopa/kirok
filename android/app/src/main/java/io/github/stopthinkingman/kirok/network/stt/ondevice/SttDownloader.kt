@@ -25,12 +25,13 @@ enum class SttDownloadPhase { DOWNLOADING, VERIFYING, EXTRACTING }
  */
 class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
 
-    fun isReady(id: String, requiredFiles: List<String>): Boolean {
+    /** [exactBytes]: the size a single-file model must have, so that a damaged one is installed again. */
+    fun isReady(id: String, requiredFiles: List<String>, exactBytes: Long? = null): Boolean {
         if (requiredFiles.isEmpty()) return false
         val dir = File(baseDir, id)
         return dir.isDirectory && requiredFiles.all { name ->
             val f = File(dir, name)
-            name.isSafeFileName() && f.isFile && f.length() > 0L
+            name.isSafeFileName() && f.isFile && f.length() > 0L && (exactBytes == null || f.length() == exactBytes)
         }
     }
 
@@ -49,7 +50,8 @@ class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
         val required = (files.values + notices)
         require(required.isNotEmpty() && required.all { it.isSafeFileName() }) { "invalid model file list" }
         val finalDir = File(baseDir, id)
-        if (isReady(id, required)) return@withContext finalDir
+        val exact = downloadBytes.takeUnless { url.endsWith(".tar.bz2", ignoreCase = true) }
+        if (isReady(id, required, exact)) return@withContext finalDir
         if (!baseDir.exists() && !baseDir.mkdirs()) throw SttDownloadException("모델 폴더를 만들 수 없습니다")
         val part = File(baseDir, "$id.part")
         onPhase(SttDownloadPhase.DOWNLOADING)

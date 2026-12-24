@@ -103,6 +103,19 @@ object TranscribeQueue {
 
     const val LOST_RESPONSE = "전사 요청 전송 중 연결이 끊어졌습니다. 중복 과금 방지를 위해 확인 후 다시 시도해 주세요"
 
+    /**
+     * [rec] with its length, measured and saved when the row has none (some providers report 0). Unchanged when it
+     * cannot be measured, or when the restored row has no audio here.
+     */
+    suspend fun withDuration(
+        rec: RecordingEntity, measure: suspend (RecordingEntity) -> Long, save: suspend (Long) -> RecordingEntity?,
+    ): RecordingEntity {
+        if (rec.durationMs > 0 || io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) return rec
+        val ms = measure(rec)
+        if (ms <= 0) return rec
+        return rec.copy(durationMs = save(ms)?.durationMs ?: ms)
+    }
+
     fun submissionUnknown(r: RecordingEntity) =
         r.state == RecordingState.TRANSCRIBING && r.interactionId == null
 

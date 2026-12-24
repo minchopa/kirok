@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingRulesTest {
-    private val none = ChecklistFacts(audioGranted = false, batteryUnrestricted = false, bridgeConfigured = false, hasTranscribedRecording = false)
+    private val none = ChecklistFacts(audioGranted = false, batteryUnrestricted = false, bridgeConfigured = false, hasTranscribedRecording = false, speakerModel = false, voiceNames = false)
 
     @Test fun `fresh install shows every item undone`() {
         val rows = ChecklistRules.rows(none, emptySet())
@@ -20,7 +20,7 @@ class OnboardingRulesTest {
     }
 
     @Test fun `facts auto-check their items`() {
-        val rows = ChecklistRules.rows(ChecklistFacts(true, true, true, true), emptySet()).associate { it.item to it.done }
+        val rows = ChecklistRules.rows(ChecklistFacts(true, true, true, true, true, true), emptySet()).associate { it.item to it.done }
         assertTrue(rows[ChecklistItem.AUDIO_PERMISSION]!!)
         assertTrue(rows[ChecklistItem.BATTERY]!!)
         assertTrue(rows[ChecklistItem.BRIDGE]!!)
@@ -39,10 +39,25 @@ class OnboardingRulesTest {
     }
 
     @Test fun `card hides when hidden or all done`() {
-        val all = ChecklistRules.rows(ChecklistFacts(true, true, true, true), setOf(ChecklistItem.CALL_RECORDING.wire))
+        val all = ChecklistRules.rows(ChecklistFacts(true, true, true, true, true, true), setOf(ChecklistItem.CALL_RECORDING.wire))
         assertFalse(ChecklistRules.visible(all, hidden = false))
-        assertEquals(5 to 5, ChecklistRules.progress(all))
+        assertEquals(7 to 7, ChecklistRules.progress(all))
         assertFalse(ChecklistRules.visible(ChecklistRules.rows(none, emptySet()), hidden = true))
+    }
+
+    @Test fun `speaker model row is checked by the models, can be skipped and is hidden without them`() {
+        fun row(ready: Boolean?, acked: Set<String> = emptySet()) =
+            ChecklistRules.rows(none.copy(speakerModel = ready), acked).firstOrNull { it.item == ChecklistItem.SPEAKER_MODEL }?.done
+        assertEquals(false, row(false))
+        assertEquals(true, row(true))
+        assertEquals(true, row(false, setOf(ChecklistItem.SPEAKER_MODEL.wire)))
+        assertEquals(null, row(null))
+    }
+
+    @Test fun `names row is checked by the switch and can be skipped`() {
+        fun row(on: Boolean, acked: Set<String> = emptySet()) =
+            ChecklistRules.rows(none.copy(voiceNames = on), acked).first { it.item == ChecklistItem.VOICE_NAMES }.done
+        assertEquals(listOf(false, true, true), listOf(row(false), row(true), row(false, setOf(ChecklistItem.VOICE_NAMES.wire))))
     }
 
     @Test fun `key format warns but stays loose`() {

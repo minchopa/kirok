@@ -57,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.stopthinkingman.kirok.voice.VoiceMessages
+import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.data.budget.Money
 import io.github.stopthinkingman.kirok.data.db.RecordingListItem
 import io.github.stopthinkingman.kirok.data.export.ExportFiles
@@ -143,7 +145,12 @@ fun HomeScreen(
     val bulkHeld by vm.bulkHeld.collectAsState()
     val wifiWaitCount by vm.wifiWaitCount.collectAsState()
     val wifiWaiting by vm.wifiWaiting.collectAsState()
+    val chargeWaiting by vm.chargeWaiting.collectAsState()
     var bulkSheet by remember { mutableStateOf(false) }
+    val graph = androidx.compose.ui.platform.LocalContext.current.graph
+    val voiceProfiles by remember { graph.voiceStore.observeProfiles() }.collectAsState(initial = emptyList())
+    var voiceConsent by rememberSaveable { mutableStateOf(false) }
+    if (voiceConsent) io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { voiceConsent = false }
     var skippedOpen by rememberSaveable { mutableStateOf(false) }
     var deleteRequest by remember { mutableStateOf<DeleteRequest?>(null) }
     val selecting = selection.isNotEmpty()
@@ -299,6 +306,15 @@ fun HomeScreen(
                         androidx.compose.material3.TextButton({ vm.dismissIndexOffer() }) { Text("닫기") }
                     }
                 }
+                if (VoiceMessages.offerRestored(settings, voiceProfiles.size)) item(key = "voice-restored") {
+                    GtBanner(
+                        "복원된 음성 지문 ${voiceProfiles.size}명 · 이 기기에서 켜기",
+                        "켜면 등록해 둔 목소리의 이름을 다음 녹음부터 표시합니다.",
+                        tone = Tone.INFO, icon = GtIcons.recordVoiceOver, actionText = "켜기",
+                        onAction = { voiceConsent = true }, modifier = Modifier.padding(top = GtSpace.md),
+                    )
+                    androidx.compose.material3.TextButton({ scope.launch { graph.settings.closeVoiceRestored() } }) { Text("닫기") }
+                }
                 if (wifiWaitCount > 0) item(key = "wifi-wait") {
                     GtBanner(
                         "${io.github.stopthinkingman.kirok.data.budget.WifiWait.LABEL} ${wifiWaitCount}개",
@@ -312,7 +328,7 @@ fun HomeScreen(
                     }
                 }
                 val cardArgs = CardArgs(
-                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting,
+                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting, chargeWaiting,
                     query = query.trim(), searching = query.isNotBlank(), hits = hits,
                     openResult = { id, tMs, q -> openSearchResult?.invoke(id, tMs, q) ?: openDetail(id) },
                 )
@@ -424,6 +440,7 @@ private data class CardArgs(
     val requestDelete: (List<RecordingListItem>) -> Unit,
     val openDetail: (Long) -> Unit,
     val wifiWaiting: Boolean = false,
+    val chargeWaiting: Set<Long> = emptySet(),
     val query: String = "",
     val searching: Boolean = false,
     val hits: Map<Long, SearchHit> = emptyMap(),
@@ -456,6 +473,7 @@ private fun LazyListScope.cards(rows: List<RecordingListItem>, a: CardArgs, proc
                 // A restored row without its audio cannot be transcribed (B5): no button, the detail screen links audio.
                 onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) ({ a.vm.processSkipped(r.id) }) else null,
                 wifiWaiting = a.wifiWaiting,
+                chargeWaiting = r.id in a.chargeWaiting,
                 searchQuery = if (a.searching) a.query else "",
                 searchHit = hit,
             )
@@ -508,6 +526,7 @@ private fun RecordingCard(
     onStar: () -> Unit,
     onProcess: (() -> Unit)?,
     wifiWaiting: Boolean = false,
+    chargeWaiting: Boolean = false,
     searchQuery: String = "",
     searchHit: SearchHit? = null,
 ) {
@@ -544,7 +563,9 @@ private fun RecordingCard(
                     if (r.hasNote) GtIcon(GtIcons.editNote, "메모 있음", tint = c.textSecondary, size = 16.dp)
                 }
                 val line = if (r.state == RecordingState.DONE) r.summaryFirstLine
-                else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting) ?: r.summaryFirstLine
+                else if (chargeWaiting && r.stateReason == io.github.stopthinkingman.kirok.data.summaries.SummaryStart.HELD) io.github.stopthinkingman.kirok.ui.detail.SeparationRules.HELD_CHARGE
+                else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
+                    ?.let { io.github.stopthinkingman.kirok.ui.common.ReasonText.of(it).guide } ?: r.summaryFirstLine
                 if (searchHit != null && searchQuery.isNotBlank()) {
                     SearchHitLine(searchHit, searchQuery, c.warningMuted)
                 } else {

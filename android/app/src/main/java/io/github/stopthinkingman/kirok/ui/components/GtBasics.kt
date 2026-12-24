@@ -104,7 +104,7 @@ fun GtCard(
 fun GtBadge(text: String, tone: Tone = Tone.NEUTRAL, modifier: Modifier = Modifier, pulsing: Boolean = false, @DrawableRes icon: Int? = null) {
     val tc = toneColors(tone)
     Row(
-        modifier.height(22.dp).clip(GtShapes.inner).background(tc.bg).padding(horizontal = 8.dp),
+        modifier.heightIn(min = 22.dp).clip(GtShapes.inner).background(tc.bg).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {

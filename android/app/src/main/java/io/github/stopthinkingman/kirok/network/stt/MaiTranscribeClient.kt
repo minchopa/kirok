@@ -41,12 +41,17 @@ class MaiTranscribeClient(
             val terms = options.customVocabulary.take(1000)
             val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             val request = Request.Builder()
+            val diarize = options.diarize && options.durationMs <= (modelSpec.diarizeMaxMs ?: Long.MAX_VALUE)
             if (azure) {
+                // learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe (read 2026-12-23). No "locales": the
+                // language is detected, and naming one is meant for when that fails.
                 val definition = buildJsonObject {
-                    putJsonArray("locales") { add("ko") }
-                    putJsonObject("enhancedMode") { put("enabled", true); put("model", modelSpec.azureModel ?: modelSpec.id) }
-                    putJsonObject("modelOptions") { put("timestamps", "word") }
-                    putJsonObject("diarization") { put("enabled", true) }
+                    putJsonObject("enhancedMode") {
+                        put("enabled", true)
+                        put("model", modelSpec.azureModel ?: modelSpec.id)
+                        putJsonObject("modelOptions") { put("timestamps", "word") }
+                    }
+                    if (diarize) putJsonObject("diarization") { put("enabled", true) }
                     if (terms.isNotEmpty()) putJsonObject("phraseList") { putJsonArray("phrases") { terms.forEach { add(it) } } }
                 }
                 body.addFormDataPart("definition", definition.toString()).addFormDataPart("audio", source.displayName, source.body())
@@ -56,8 +61,9 @@ class MaiTranscribeClient(
                 body.addFormDataPart("model", modelSpec.openRouterId ?: modelSpec.id)
                     .addFormDataPart("response_format", "verbose_json")
                     .addFormDataPart("timestamp_granularities[]", "word")
-                    .addFormDataPart("diarize", "true")
-                terms.forEach { body.addFormDataPart("keyterms[]", it) }
+                if (diarize) body.addFormDataPart("diarize", "true")
+                // openrouter.ai/openapi.json (read 2026-12-24): at most 1000 terms of 100 characters.
+                terms.filter { it.length <= MAX_KEYTERM }.forEach { body.addFormDataPart("keyterms[]", it) }
                 body.addFormDataPart("file", source.displayName, source.body())
                 request.url((testBase ?: "https://openrouter.ai") + "/api/v1/audio/transcriptions")
                     .header("Authorization", "Bearer $key")
@@ -72,20 +78,20 @@ class MaiTranscribeClient(
                 call.await().use {
                     val code = it.code
                     if (!it.isSuccessful) {
-                        if (code in listOf(400,401,402,403,404,413,429)) {
-                            val message = when (code) {
-                                401,403 -> "MAI API 키와 권한을 확인해 주세요."
-                                402 -> "OpenRouter 크레딧을 충전해 주세요."
-                                413 -> "오디오 파일이 너무 큽니다."
-                                else -> "MAI 전사 요청 실패 ($code)"
-                            }
-                            throw EngineException(message, code == 429)
-                        }
-                        // 5xx (including OpenRouter 502): the request may already have been billed. Keep the
-                        // confirmed charge (Billing.UNKNOWN) for manual review instead of refunding and retrying.
-                        lost()
+                        val said = try { it.peekBody(MAX_ERROR_BYTES).string() } catch (_: java.io.IOException) { null }
+                        // Turned down (4xx but 408): not billed. Only 429 is tried again on its own.
+                        // Everything else (408, 5xx, OpenRouter's 502 and 504 included) may already have been billed: the
+                        // confirmed charge stays (Billing.UNKNOWN) for manual review instead of refunding and retrying.
+                        throw EngineException(MaiErrors.message(code, said, key, options.speakerHint.takeIf { diarize }), code == 429,
+                            MaiErrors.billing(code))
                     }
-                    parseStt(Json.parseToJsonElement(it.body!!.string()).jsonObject, id, azure, modelSpec.id)
+                    val answer = it.body!!.string() // broken off here: a lost response
+                    try {
+                        parseStt(Json.parseToJsonElement(answer).jsonObject, id, azure, modelSpec.id)
+                    } catch (_: Exception) {
+                        // It did arrive and was paid for, so it is neither lost nor worth sending again unasked.
+                        throw EngineException(MaiErrors.badResponse(answer, key), billing = Billing.UNKNOWN)
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
@@ -101,4 +107,9 @@ class MaiTranscribeClient(
     private fun lost(): Nothing = throw EngineException(TranscribeQueue.LOST_RESPONSE, billing = Billing.UNKNOWN)
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript = lost()
     override suspend fun deleteRemote(remoteRef: String) = Unit
+
+    private companion object { 
+        const val MAX_ERROR_BYTES = 64L * 1024
+        const val MAX_KEYTERM = 100
+    }
 }

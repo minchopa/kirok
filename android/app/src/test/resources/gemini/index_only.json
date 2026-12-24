@@ -1,0 +1,71 @@
+{
+  "_note": "문서 기준 합성, 실 응답 미검증",
+  "id": "int-1",
+  "status": "completed",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": "안녕하세요 😀 회의, 시작! 네👍🏽 좋습니다",
+          "annotations": [
+            {
+              "type": "word_info",
+              "speaker": "spk:0",
+              "language_code": "ko",
+              "start_offset": "0.100s",
+              "end_offset": "0.500s",
+              "end_index": 15
+            },
+            {
+              "type": "word_info",
+              "speaker": "spk:0",
+              "language_code": "ko",
+              "start_offset": "0.600s",
+              "end_offset": "1.000s",
+              "start_index": 16,
+              "end_index": 20
+            },
+            {
+              "type": "word_info",
+              "speaker": "spk:0",
+              "language_code": "ko",
+              "start_offset": "1.100s",
+              "end_offset": "1.500s",
+              "start_index": 21,
+              "end_index": 28
+            },
+            {
+              "type": "word_info",
+              "speaker": "spk:0",
+              "language_code": "ko",
+              "start_offset": "1.600s",
+              "end_offset": "2.000s",
+              "start_index": 29,
+              "end_index": 36
+            },
+            {
+              "type": "word_info",
+              "speaker": "spk:1",
+              "language_code": "ko",
+              "start_offset": "2.100s",
+              "end_offset": "2.500s",
+              "start_index": 37,
+              "end_index": 48
+            },
+            {
+              "type": "word_info",
+              "speaker": "spk:1",
+              "language_code": "ko",
+              "start_offset": "2.600s",
+              "end_offset": "3.000s",
+              "start_index": 49,
+              "end_index": 61
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

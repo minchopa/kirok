@@ -103,8 +103,20 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     val data: StateFlow<DetailData?> = DetailDataFlow().of(g.recordings.observe(id), g.db.transcriptEdits().observe(id))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** The recording is gone. [data] alone is null before the first read too, which said "deleted" for a moment. */
+    val missing: StateFlow<Boolean> = g.recordings.observe(id).map { it == null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     val aiSpeakers = g.recordings.observeAliases(id)
         .map { rows -> rows.filter { it.origin == "ai" }.map { it.speaker }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** Speakers whose voice was added on its own: "맞아요" confirms it. */
+    val autoLearnedSpeakers = g.voiceStore.observeAutoSpeakers(id).map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** Names the app found by voice. The origin alone does not tell: a name the user typed gets the same one once its voice is learned. */
+    val foundByVoice: StateFlow<Set<String>> = combine(g.recordings.observeAliases(id), g.voiceStore.observeSpeakerVoices(id), g.voiceStore.observeProfiles()) { _, _, _ -> g.separation.foundByVoice(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val aliases: StateFlow<Map<String, String>> = g.recordings.observeAliases(id)
@@ -137,6 +149,50 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         WifiWait.showsWaiting(s.wifiOnly, m)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    // ---- v0.11.0 speaker separation on this phone
+    val separationJob: StateFlow<io.github.stopthinkingman.kirok.data.db.DiarizeJobEntity?> = g.db.diarizeJobs().observe(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** The speaker line of a transcript without speakers, null while loading or with speakers. */
+    val separationLine: StateFlow<SeparationRules.Line?> = combine(data, g.db.diarizeJobs().observe(id), g.sttModels.states) { d, job, states ->
+        val t = d?.transcript?.takeIf { !d.rec.diarized } ?: return@combine null
+        SeparationRules.line(
+            t, job, d.rec.durationMs, supported = g.sttModels.canDiarize, model = g.sttModels.diarizeState(states),
+            modelBytes = g.sttModels.diarizeDownloadBytes(),
+            hasAudio = !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(d.rec),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** "다시 나누기", its state, or null when this recording has none. */
+    val separationAgain: StateFlow<SeparationRules.Line?> = combine(
+        data, g.db.diarizeJobs().observe(id), g.sttModels.states, g.recordings.observeAliases(id), g.db.transcriptEdits().observe(id),
+    ) { d, job, states, _, _ ->
+        val t = d?.transcript?.takeIf { d.rec.diarized } ?: return@combine null
+        SeparationRules.again(
+            t, job, d.rec.durationMs, supported = g.sttModels.canDiarize, model = g.sttModels.diarizeState(states),
+            modelBytes = g.sttModels.diarizeDownloadBytes(), hasAudio = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { g.voiceLearner.audioAvailable(d.rec) },
+            user = g.separation.userWork(id),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun separateAgain(people: Int) = viewModelScope.launch {
+        // Without the models the job waits for them and starts by itself.
+        if (g.sttModels.diarizeState(g.sttModels.states.value) == io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState.Absent) g.sttModels.enqueueDiarizeInstall()
+        g.separation.requestAgain(id, people)?.let { _events.tryEmit(DetailEvent.Message(it)) }
+    }
+
+    fun separate(action: SeparationRules.Action) = viewModelScope.launch {
+        if (action == SeparationRules.Action.GET_MODEL) {
+            g.sttModels.enqueueDiarizeInstall()
+            wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
+        }
+        // Without the models the job waits for them and starts by itself. Nothing to ask for when it waits already.
+        g.separation.request(id)?.let { _events.tryEmit(DetailEvent.Message(it)) }
+    }
+
+    /** Labels stored for this recording in any way: a new speaker must not take one of them. Asked of the database: the flows above are empty until someone watches them. */
+    suspend fun newSpeaker(shown: Collection<String>): String = g.separation.newSpeaker(id, shown)
+
     val askState = MutableStateFlow<AskState>(AskState.Idle)
     private var askJob: Job? = null
 
@@ -144,9 +200,13 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     val moments: StateFlow<List<MomentEntity>> = g.db.moments().observe(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** Two-person call: "○○ 목소리로 기억하기" (one tap names the other speaker and remembers the voice). */
-    val voiceChip: StateFlow<io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip?> = combine(
-        data, g.recordings.observeAliases(id), speakerVoices, voiceProfiles, g.settings.settings,
+    /**
+     * The hint about speakers in the header: "어느 쪽이 나인가요?", "○○ 목소리로 기억하기" (one tap names the other speaker of
+     * a two-person call and remembers the voice), or names for the speakers without one.
+     */
+    val voiceHint: StateFlow<io.github.stopthinkingman.kirok.voice.VoiceHint?> = combine(
+        // Not the state flows above: their empty start value would ask "어느 쪽이 나인가요?" for a moment although it is known.
+        data, g.recordings.observeAliases(id), g.voiceStore.observeSpeakerVoices(id), g.voiceStore.observeProfiles(), g.settings.settings,
     ) { d, aliasRows, voices, profiles, s ->
         val rec = d?.rec ?: return@combine null
         val t = d.transcript ?: return@combine null
@@ -162,16 +222,18 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         val aliasBy = aliasRows.associateBy { it.speaker }
         val voiceBy = voices.associateBy { it.speaker }
         val self = profiles.filter { it.isSelf }
-        io.github.stopthinkingman.kirok.voice.VoiceLearnRules.oneTapChip(
+        val isCall = rec.source == io.github.stopthinkingman.kirok.data.model.RecordingSource.CALL || rec.type == RecordingType.CALL
+        val states = speakers.map { sp ->
+            io.github.stopthinkingman.kirok.voice.VoiceLearnRules.SpeakerState(
+                sp, aliasBy[sp]?.alias.orEmpty(), aliasBy[sp]?.profileId, voiceBy[sp]?.decision, voiceBy[sp]?.matchedProfileId,
+            )
+        }
+        val oneTap = io.github.stopthinkingman.kirok.voice.VoiceLearnRules.oneTapChip(
             enabled = s.voiceIdEnabled,
             modelReady = g.voiceModels.isReady(spec),
-            isCall = rec.source == io.github.stopthinkingman.kirok.data.model.RecordingSource.CALL || rec.type == RecordingType.CALL,
+            isCall = isCall,
             counterpart = rec.counterpart,
-            speakers = speakers.map { sp ->
-                io.github.stopthinkingman.kirok.voice.VoiceLearnRules.SpeakerState(
-                    sp, aliasBy[sp]?.alias.orEmpty(), aliasBy[sp]?.profileId, voiceBy[sp]?.decision, voiceBy[sp]?.matchedProfileId,
-                )
-            },
+            speakers = states,
             selfProfileIds = self.map { it.id }.toSet(),
             selfNames = self.map { it.name }.toSet() + "나",
             canLearn = { sp ->
@@ -180,12 +242,25 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                 )
             },
         )
+        io.github.stopthinkingman.kirok.voice.VoiceHints.of(
+            io.github.stopthinkingman.kirok.voice.VoiceHints.Input(
+                enabled = s.voiceIdEnabled, isCall = isCall, counterpart = rec.counterpart, speakers = states,
+                guessed = aliasRows.filter { it.origin == "ai" }.map { it.speaker }.toSet(),
+                labels = SpeakerLabels.defaults(EffectiveTranscript.ids(effective), aliasBy.mapValues { it.value.alias }), utterances = utterances, hasSelfProfile = self.isNotEmpty(),
+                hasAudio = hasAudio && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { g.voiceLearner.audioAvailable(rec) },
+                closed = id in s.voiceChipClosed,
+            ), oneTap,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun acceptVoiceChip(chip: io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip) = viewModelScope.launch {
-        val outcome = g.voiceLearner.nameAndLearn(id, chip.speaker, chip.name, announce = true)
-        if (!outcome.learned) _events.tryEmit(DetailEvent.Message("${chip.name}(으)로 이름을 저장했어요 · 목소리는 말소리가 더 필요해요"))
+        g.voiceLearner.nameAndLearn(id, chip.speaker, chip.name)
     }
+
+    /** Goes on when the screen is left. */
+    fun registerPair(me: String, other: String, otherName: String) { g.voiceLearner.registerPairInBackground(id, me, other, otherName) }
+
+    fun closeVoiceHint() = viewModelScope.launch { g.settings.closeVoiceChip(id) }
 
 
     val templates: StateFlow<List<SummaryTemplateEntity>> = g.db.summaryTemplates().observeActive()
@@ -230,7 +305,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         try {
             val row = g.summaries.request(id, choice, provider, includeMap)
             selectedSummary.value = row.id
-            WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
+            g.separation.summaries.byUser(id)
             _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${choice.name} 요약을 만듭니다 · 기존 요약은 그대로 유지됩니다"))
         } catch (e: TooManySummaries) {
             _events.tryEmit(DetailEvent.Message(e.message ?: "요약이 너무 많습니다"))
@@ -397,12 +472,12 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
     /** Names save immediately; each named speaker's voice is remembered in the background (no checkbox). */
     fun saveAliases(names: Map<String, String>) {
-        for ((sp, n) in names) g.voiceLearner.renameInBackground(id, sp, n)
+        if (names.isNotEmpty()) g.voiceLearner.renameInBackground(id, names)
     }
 
     fun acceptVoiceCandidate(speaker: String, profileId: Long) = viewModelScope.launch {
-        runCatching { g.voiceStore.acceptCandidate(id, speaker, profileId) }
-            .onSuccess { _events.tryEmit(DetailEvent.Message("음성 지문으로 화자 이름을 저장했습니다")) }
+        runCatching { g.voiceStore.book.accept(id, speaker, profileId, g.settings.current().voiceModelId) }
+            .onSuccess { _events.tryEmit(DetailEvent.Message(if (it) "음성 지문으로 화자 이름을 저장했습니다" else "화자 이름을 저장하지 못했습니다")) }
             .onFailure { _events.tryEmit(DetailEvent.Message("화자 이름을 저장하지 못했습니다")) }
     }
 
@@ -412,9 +487,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     }
 
     fun registerSelfVoice(speaker: String) = viewModelScope.launch {
-        g.recordings.setAlias(id, speaker, "나")
-        val ok = runCatching { g.voiceLearner.learn(id, speaker, "나", isSelf = true).learned }.getOrDefault(false)
-        _events.tryEmit(DetailEvent.Message(if (ok) "내 목소리로 등록했습니다" else "이 화자는 말소리가 짧아 목소리를 등록하지 못했어요"))
+        g.voiceLearner.registerSelf(id, speaker)
     }
 
     // ---- moments (§6.3)
@@ -441,15 +514,6 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     }
 
     // ---- speakers
-    fun rename(speaker: String, alias: String) { g.voiceLearner.renameInBackground(id, speaker, alias) }
-    /** Swap two names; remembered voices follow the names (un-learned from the old profile, learned for the new). */
-    fun swap(a: String, b: String, defA: String, defB: String) = viewModelScope.launch {
-        val m = g.recordings.aliases(id)
-        val aliasA = m[a]?.takeIf { it.isNotBlank() } ?: defA
-        val aliasB = m[b]?.takeIf { it.isNotBlank() } ?: defB
-        g.voiceLearner.renameInBackground(id, a, aliasB)
-        g.voiceLearner.renameInBackground(id, b, aliasA)
-    }
 
     // ---- processing
     fun resummarize(template: RecordingType, provider: String?, includeMap: Boolean) = viewModelScope.launch {
@@ -457,7 +521,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             it.copy(summaryTemplate = template, summaryProvider = provider, includeMindmap = includeMap)
         }
         if (moved != null) {
-            WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
+            g.separation.summaries.byUser(id)
             _events.tryEmit(DetailEvent.Message(wifiNotice() ?: "${template.labelKo} 템플릿으로 다시 요약합니다"))
         } else _events.tryEmit(DetailEvent.Message("지금은 다시 요약할 수 없어요 (처리 중)"))
     }
@@ -469,7 +533,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         }
         val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
         g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
-        if (target == RecordingState.SUMMARY_PENDING) WorkScheduler.enqueueSummarize(getApplication(), id, manual = true)
+        if (target == RecordingState.SUMMARY_PENDING) g.separation.summaries.byUser(id)
         else WorkScheduler.enqueueTranscribe(getApplication())
         wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
     }
@@ -582,7 +646,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             try {
                 val s = g.settings.current()
                 if (!bridgeAllowedNow()) { askState.value = AskState.Failed(q, WifiWait.ASK_BLOCKED); return@launch }
-                val aliases = SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.value.mapNotNull { it.speaker }, aliases.value)
+                val aliases = EffectiveTranscript.names(d.effective, aliases.value)
                 val transcript = if (d.transcript != null) EffectiveTranscript.format(d.effective, aliases) else d.rec.transcriptText.orEmpty()
                 val history = AskLogic.history(g.recordings.askHistory(id))
                 val req = AskRequest(
@@ -595,7 +659,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                         titleHint = d.rec.title ?: d.rec.displayName,
                         durationSec = d.rec.durationMs / 1000.0,
                         recordedAt = d.rec.recordedAtMs?.let { Instant.ofEpochMilli(it).toString() },
-                        speakers = d.transcript?.speakers?.map { SpeakerLabels.display(it, aliases) }.orEmpty(),
+                        speakers = EffectiveTranscript.speakers(d.effective).map { SpeakerLabels.display(it, aliases) },
                     ),
                     fallbackOrder = emptyList(),
                     glossary = if (s.bridgeCapabilities.glossary) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.forBridge(g.glossary.all(), transcript).takeIf { it.isNotEmpty() } else null,

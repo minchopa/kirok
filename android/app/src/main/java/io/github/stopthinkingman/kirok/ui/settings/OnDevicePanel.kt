@@ -104,7 +104,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
             Column(Modifier.weight(1f)) {
                 Text("API 비용 0원 모드", style = Gt.type.label)
                 Text(
-                    "전사는 이 폰에서 무료로, 요약은 내 PC 구독으로. API 키를 입력하지 않아도 돼요.",
+                    "전사는 이 기기에서 무료로, 요약은 내 PC 구독으로. API 키를 입력하지 않아도 돼요.",
                     style = Gt.type.supporting,
                 )
             }
@@ -118,7 +118,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
                     scope.launch {
                         repo.setSttOnDeviceModel(catalog.defaultModelId(flavor).orEmpty())
                         repo.selectEngine(SttEngineId.ON_DEVICE)
-                        messages?.showSnackbar("전사 엔진을 이 폰으로 바꿨어요. 아래에서 모델을 내려받아 주세요.")
+                        messages?.showSnackbar("전사 엔진을 이 기기로 바꿨어요. 아래에서 모델을 내려받아 주세요.")
                     }
                 },
                 Modifier.fillMaxWidth(),
@@ -146,12 +146,12 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
             }
             CheckLine("PC 구독 CLI", cliLabel, installedProviders.isNotEmpty())
             Text(
-                "요약은 PC가 켜져 있고 연결돼 있어야 해요. 모델을 내려받은 뒤에는 API 키 없이 이 폰에서 무료로 전사할 수 있어요.",
+                "요약은 PC가 켜져 있고 연결돼 있어야 해요. 모델을 내려받은 뒤에는 API 키 없이 이 기기에서 무료로 전사할 수 있어요.",
                 style = Gt.type.supporting,
                 modifier = Modifier.padding(top = GtSpace.xs),
             )
             if (onboarding) {
-                Text("아래 전사 엔진에서 '이 폰에서 전사(무료)'가 선택됩니다.", style = Gt.type.supporting)
+                Text("아래 전사 엔진에서 '이 기기에서 전사(무료)'가 선택됩니다.", style = Gt.type.supporting)
             }
         }
     }
@@ -167,7 +167,7 @@ private fun CheckLine(label: String, value: String, ok: Boolean) {
     }
 }
 
-/** Settings > 전사 엔진 > 이 폰에서 전사(무료): model cards, downloads, progress, delete and charge-only option. */
+/** Settings > 전사 엔진 > 이 기기에서 전사(무료): model cards, downloads, progress, delete and charge-only option. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, onboarding: Boolean = false) {
@@ -254,7 +254,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
 
     Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
         Text(
-            if (onboarding) "모델을 고르면 새 녹음부터 이 폰에서 자동으로 전사해요."
+            if (onboarding) "모델을 고르면 새 녹음부터 이 기기에서 자동으로 전사해요."
             else "처음 내려받을 때만 인터넷을 쓰고, 전사는 인터넷 없이 동작해요.",
             style = Gt.type.supporting,
         )

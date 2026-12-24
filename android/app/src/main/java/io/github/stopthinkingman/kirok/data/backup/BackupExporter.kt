@@ -1,8 +1,10 @@
 package io.github.stopthinkingman.kirok.data.backup
 
+import io.github.stopthinkingman.kirok.data.backup.BackupRows.str
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.with
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.without
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
 import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -136,8 +138,9 @@ class BackupExporter(
             BackupRows.toJson(row).with("vector" to java.util.Base64.getEncoder().encodeToString(vector))
         }
         if (profiles.isEmpty() && samples.isEmpty()) return null
+        val (auto, user) = samples.partition { it.str("origin") == VoiceSampleEntity.ORIGIN_AUTO }
         return stage(
-            BackupFormat.json.encodeToString(VoiceObject.serializer(), VoiceObject(profiles = profiles, samples = samples)),
+            BackupFormat.json.encodeToString(VoiceObject.serializer(), VoiceObject(profiles = profiles, samples = user, autoSamples = auto)),
         ).first
     }
 

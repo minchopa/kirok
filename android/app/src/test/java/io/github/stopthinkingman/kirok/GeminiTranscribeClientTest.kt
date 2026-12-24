@@ -230,9 +230,10 @@ class GeminiTranscribeClientTest {
         assertEquals("gemini-transcribe-1", body["model"]!!.jsonPrimitive.content)
         assertEquals("true", body["background"]!!.jsonPrimitive.content)
         val cfg = body["generation_config"]!!.jsonObject["transcription_config"]!!.jsonObject
-        assertEquals("verbatim", cfg["mode"]!!.jsonPrimitive.content)
-        assertEquals("word", cfg["timestamp_granularities"]!!.jsonArray.single().jsonPrimitive.content)
-        assertEquals("speaker", cfg["diarization_mode"]!!.jsonPrimitive.content)
+        val mode = cfg["mode"]!!.jsonObject
+        assertEquals("verbatim", mode["type"]!!.jsonPrimitive.content)
+        assertEquals("word", mode["timestamp_granularities"]!!.jsonArray.single().jsonPrimitive.content)
+        assertEquals("speaker", mode["diarization_mode"]!!.jsonPrimitive.content)
         assertEquals(listOf("홍길동", "갤럭시"), cfg["custom_vocabulary"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals("https://example.invalid/v1beta/files/abc",
             body["input"]!!.jsonArray[0].jsonObject["uri"]!!.jsonPrimitive.content)
@@ -248,8 +249,8 @@ class GeminiTranscribeClientTest {
         client().transcribe(audio(1000), TranscriptionOptions(durationMs = 20 * 60_000))
         val cfg = Json.parseToJsonElement(bodyOf("POST", "/v1beta/interactions")).jsonObject["generation_config"]!!
             .jsonObject["transcription_config"]!!.jsonObject
-        assertNull(cfg["diarization_mode"])
-        assertEquals("word", cfg["timestamp_granularities"]!!.jsonArray.single().jsonPrimitive.content)
+        assertNull(cfg["mode"]!!.jsonObject["diarization_mode"])
+        assertEquals("word", cfg["mode"]!!.jsonObject["timestamp_granularities"]!!.jsonArray.single().jsonPrimitive.content)
         assertNull(cfg["custom_vocabulary"])
         // single chunk upload
         assertEquals(1, requests.count { it.path!!.startsWith("/upload-session/") })
@@ -413,7 +414,7 @@ class GeminiTranscribeClientTest {
         assertEquals(1000, merged.size)
         assertEquals(listOf("홍길동", "갤럭시", "w1"), merged.take(3))
         // phone numbers are not useful vocabulary
-        assertEquals(listOf("a"), VocabularyMerger.merge("010-1234-5678", listOf("a")))
+        assertEquals(listOf("a"), VocabularyMerger.merge("010-0000-0000", listOf("a")))
     }
 
     companion object {

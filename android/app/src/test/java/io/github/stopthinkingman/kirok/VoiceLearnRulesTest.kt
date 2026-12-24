@@ -40,7 +40,7 @@ class VoiceLearnRulesTest {
     @Test fun storedVectorWinsEvenWithoutAudio() {
         assertEquals(Plan.USE_STORED, plan(stored = VoiceMatcher.DECISION_NONE, audio = false, speech = 0))
         assertEquals(Plan.USE_STORED, plan(stored = VoiceMatcher.DECISION_CANDIDATE))
-        assertEquals(Plan.SKIP_UNRELIABLE, plan(stored = VoiceMatcher.DECISION_UNRELIABLE))
+        assertEquals(Plan.EXTRACT, plan(stored = VoiceMatcher.DECISION_UNRELIABLE))
     }
 
     @Test fun extractionNeedsAudioAndEnoughSpeech() {
@@ -104,8 +104,8 @@ class VoiceLearnRulesTest {
         assertNull(chip(ready = false))
         assertNull(chip(call = false))
         assertNull(chip(counterpart = null))
-        assertNull(chip(counterpart = "010-1234-5678"))
-        assertNull(chip(counterpart = "+82 10 1234 5678"))
+        assertNull(chip(counterpart = "010-0000-0000"))
+        assertNull(chip(counterpart = "+82 10 0000 0000"))
         assertNull(chip(selfIds = emptySet()))
         assertNull(chip(speakers = listOf(me, other, other.copy(speaker = "S3"))))
         assertNull(chip(speakers = listOf(other, other.copy(speaker = "S3")))) // my voice not identified
@@ -120,7 +120,7 @@ class VoiceLearnRulesTest {
 
     @Test fun learnableMatchesPlan() {
         assertTrue(VoiceLearnRules.learnable(VoiceMatcher.DECISION_NONE, audioAvailable = false, usableSpeechMs = 0))
-        assertFalse(VoiceLearnRules.learnable(VoiceMatcher.DECISION_UNRELIABLE, true, 60_000))
+        assertTrue("extracted once more", VoiceLearnRules.learnable(VoiceMatcher.DECISION_UNRELIABLE, true, 60_000))
         assertFalse(VoiceLearnRules.learnable(null, false, 60_000))
         assertFalse(VoiceLearnRules.learnable(null, true, 4_800))
         assertTrue(VoiceLearnRules.learnable(null, true, 5_000))

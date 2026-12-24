@@ -1,7 +1,5 @@
 package io.github.stopthinkingman.kirok.ui.voice
 
-import android.net.Uri
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -9,7 +7,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,18 +14,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -40,26 +41,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
-import io.github.stopthinkingman.kirok.ui.components.GtIcon
 import io.github.stopthinkingman.kirok.ui.settings.SettingsGroup
 import io.github.stopthinkingman.kirok.ui.settings.SettingsPage
 import io.github.stopthinkingman.kirok.ui.settings.SettingsRow
 import io.github.stopthinkingman.kirok.ui.settings.VoiceEnrollSheet
+import io.github.stopthinkingman.kirok.ui.settings.voiceLabel
+import io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState
 import io.github.stopthinkingman.kirok.ui.theme.Gt
-import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.ui.theme.GtShapes
 import io.github.stopthinkingman.kirok.ui.theme.grouped
 import io.github.stopthinkingman.kirok.voice.VoiceLearnRules
 import io.github.stopthinkingman.kirok.voice.VoiceLearner
+import io.github.stopthinkingman.kirok.voice.VoiceMessages
 import io.github.stopthinkingman.kirok.voice.VoiceModels
 import io.github.stopthinkingman.kirok.voice.VoiceStore
+import io.github.stopthinkingman.kirok.voice.installing
 import kotlinx.coroutines.launch
 
 /**
@@ -74,47 +72,37 @@ fun VoiceAddOtherScreen(settings: AppSettings, onBack: () -> Unit) {
     val messages = remember { SnackbarHostState() }
     fun say(text: String) { scope.launch { messages.showSnackbar(text) } }
     val spec = VoiceModels.byId(settings.voiceModelId) ?: VoiceModels.default
-    val usable = settings.voiceIdEnabled && g.voiceModels.isReady(spec)
+    val model by remember(spec.id) { g.voiceModels.observe(spec) }.collectAsState(initial = null)
+    LaunchedEffect(spec.id) { g.voiceModels.prepare(spec) }
+    val ready = model == ModelState.Ready || g.voiceModels.isReady(spec)
+    val usable = settings.voiceIdEnabled && ready
     val profiles by g.voiceStore.observeProfiles().collectAsState(initial = emptyList())
     val selfNames = remember(profiles) { profiles.filter { it.isSelf }.map { it.name }.toSet() + VoiceLearner.SELF_NAME }
 
     var rows by remember { mutableStateOf<List<VoiceLearnRules.Unregistered>?>(null) }
     var refresh by remember { mutableStateOf(0) }
     LaunchedEffect(refresh, usable) { rows = if (usable) g.voiceLearner.unregisteredSpeakers() else emptyList() }
-    val names = remember { mutableStateMapOf<String, String>() }
+    // By recording and speaker, and kept when the activity is made anew (rotation, theme, font).
+    var names by rememberSaveable { mutableStateOf(emptyMap<String, String>()) }
+    var field by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var direct by remember { mutableStateOf(false) }
+    var direct by rememberSaveable { mutableStateOf(false) }
+    var consent by rememberSaveable { mutableStateOf(false) }
 
-    // Throwaway preview player (not the app's media session): takes audio focus, so other playback pauses.
-    val preview = remember {
-        ExoPlayer.Builder(context).build().apply {
-            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
-        }
-    }
-    var previewKey by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(preview) {
-        val l = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) previewKey = null }
-        }
-        preview.addListener(l)
-        onDispose { preview.removeListener(l); preview.release() }
-    }
-    fun togglePreview(key: String, row: VoiceLearnRules.Unregistered, uri: String) {
-        if (previewKey == key) { preview.stop(); previewKey = null; return }
-        preview.setMediaItem(
-            MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(row.previewStartMs).setEndPositionMs(row.previewEndMs).build(),
-            ).build(),
-        )
-        preview.prepare()
-        preview.play()
-        previewKey = key
-    }
+    val preview = rememberClipPreview()
 
     SettingsPage("다른 사람 목소리", onBack, backLabel = "뒤로", messages = messages) {
-        if (!usable) {
-            SettingsGroup(footer = "설정 > 화자 · 음성 지문에서 ‘이름 자동 표시’를 켜면 등록할 수 있어요.") {
-                SettingsRow("음성 지문이 꺼져 있어요", enabled = false)
+        if (!settings.voiceIdEnabled) {
+            SettingsGroup(footer = "음성 지문을 켜면 다른 사람 목소리를 등록할 수 있어요.") {
+                SettingsRow("음성 지문이 꺼져 있어요", titleLines = 3, value = "켜기", chevron = true, onClick = { consent = true })
+            }
+            if (consent) VoiceConsentSheet { consent = false }
+            return@SettingsPage
+        }
+        if (!ready) {
+            val waiting = model.installing()
+            SettingsGroup(footer = "음성 모델을 받으면 등록할 수 있어요.") {
+                SettingsRow(model.voiceLabel(), value = if (waiting) null else "받기", chevron = !waiting, enabled = !waiting, onClick = { g.voiceModels.install(spec) })
             }
             return@SettingsPage
         }
@@ -126,31 +114,41 @@ fun VoiceAddOtherScreen(settings: AppSettings, onBack: () -> Unit) {
                 else -> list.forEach { row ->
                     val key = "${row.recordingId}/${row.speaker}"
                     val name = names[key] ?: row.suggestion.orEmpty()
-                    UnregisteredRow(
+                    key(key) { UnregisteredRow(
                         row = row,
                         name = name,
-                        playing = previewKey == key,
+                        playing = preview.playing == key,
                         busy = busy == key,
-                        onName = { names[key] = it.take(VoiceStore.MAX_NAME) },
+                        onName = { names = names + (key to it.take(VoiceStore.MAX_NAME)) },
                         onPreview = {
                             scope.launch {
                                 val rec = g.recordings.get(row.recordingId) ?: return@launch
-                                togglePreview(key, row, rec.mediaUri)
+                                preview.toggle(key, rec.mediaUri, row.previewStartMs, row.previewEndMs)
                             }
                         },
                         onRegister = register@{
                             VoiceLearnRules.nameProblem(name, selfNames)?.let { say(it); return@register }
                             busy = key
-                            if (previewKey == key) { preview.stop(); previewKey = null }
+                            if (preview.playing == key) preview.stop()
                             scope.launch {
+                                val rec = g.recordings.get(row.recordingId)
+                                if (rec == null || !VoiceLearnRules.same(row, g.voiceLearner.utterancesOf(rec.id, rec))) {
+                                    busy = null
+                                    VoiceMessages.forPlan(VoiceLearnRules.Plan.SKIP_GONE)?.let { say(it.text) }
+                                    names = names - key
+                                    refresh++
+                                    return@launch
+                                }
                                 val outcome = g.voiceLearner.nameAndLearn(row.recordingId, row.speaker, name, announce = false)
                                 busy = null
-                                say(if (outcome.learned) "${outcome.name} 목소리를 기억했어요" else "이 화자는 말소리가 부족해 등록하지 못했어요")
-                                names.remove(key)
+                                VoiceMessages.forOutcome(outcome)?.let { say(it.text) }
+                                names = names - key
                                 refresh++
                             }
                         },
-                    )
+                        cursor = field == key,
+                        onCursor = { on -> field = if (on) key else field.takeIf { it != key } },
+                    ) }
                 }
             }
         }
@@ -178,30 +176,32 @@ private fun UnregisteredRow(
     onName: (String) -> Unit,
     onPreview: () -> Unit,
     onRegister: () -> Unit,
+    /** The cursor was here before the screen was made anew. */
+    cursor: Boolean,
+    onCursor: (Boolean) -> Unit,
 ) {
     val c = Gt.colors
+    val edit = io.github.stopthinkingman.kirok.ui.common.rememberNameEdit(name)
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (cursor) { withFrameNanos { }; runCatching { focus.requestFocus() } } }
     val g = c.grouped
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 8.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(44.dp).clip(GtShapes.full).clickable(role = Role.Button, onClick = onPreview)
-                .semantics { contentDescription = if (playing) "듣기 멈춤" else "짧게 들어보기" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.size(30.dp).clip(GtShapes.full).background(g.link.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                GtIcon(if (playing) GtIcons.pause else GtIcons.play, null, tint = g.link, size = 18.dp)
-            }
-        }
+        ClipButton(playing, if (playing) "듣기 멈춤" else "짧게 들어보기", onPreview)
         Text(
             "${row.label} · ${row.title}", Modifier.weight(1f).padding(start = 4.dp, end = 8.dp),
             style = TextStyle(fontSize = 17.sp, lineHeight = 22.sp), color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         BasicTextField(
-            value = name,
-            onValueChange = onName,
-            modifier = Modifier.width(96.dp).semantics { contentDescription = "${row.label} 이름" },
+            value = edit.value(name),
+            onValueChange = { t -> edit.typed(t, VoiceStore.MAX_NAME).let { if (it != name) onName(it) } },
+            modifier = Modifier.width(96.dp).focusRequester(focus).onFocusChanged {
+                if (it.isFocused != focused) onCursor(it.isFocused)
+                focused = it.isFocused
+            }.semantics { contentDescription = "${row.label} 이름" },
             singleLine = true,
             textStyle = TextStyle(fontSize = 17.sp, color = c.textPrimary, textAlign = TextAlign.End),
             cursorBrush = SolidColor(g.link),

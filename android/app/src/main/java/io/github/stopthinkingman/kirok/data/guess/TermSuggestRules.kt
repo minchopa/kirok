@@ -141,7 +141,7 @@ object TermSuggestRules {
 
     /** The one-time notice before the first registration from a suggestion (§5.2 ③). */
     const val NOTICE = "등록한 단어는 전사 정확도를 높이려고 선택한 전사 서비스(Gemini·MAI)와 PC 브리지로 전달됩니다. " +
-        "이 폰 전사와 PC 로컬 전사에는 전달되지 않고, 전사 뒤 '추측 보정'으로 알려 드립니다."
+        "이 기기 전사와 PC 로컬 전사에는 전달되지 않고, 전사 뒤 '추측 보정'으로 알려 드립니다."
 
     /** Snackbar question: `'민스' → '민수'를 용어집에 등록할까요?` (을/를 by the last syllable). */
     fun prompt(misheard: String, term: String): String {

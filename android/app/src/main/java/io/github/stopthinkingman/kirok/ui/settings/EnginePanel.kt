@@ -38,12 +38,21 @@ internal object EngineCards {
             "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간",
             "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
         SttEngineId.LOCAL_COHERE to Card("Cohere Transcribe 2.0 Nano (PC 로컬)", "무료 · PC 브리지",
-            "$0 무료 · 완전 로컬", "화자 분리 미지원", "10ms 단어 타임스탬프",
+            "$0 무료 · 완전 로컬", "화자는 이 기기에서 구분(모델 필요)", "10ms 단어 타임스탬프",
             "API 키·요금 없이 내 PC(CPU/GPU)에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지"),
-        SttEngineId.ON_DEVICE to Card("이 폰에서 전사(무료)", "무료 · 온디바이스",
+        SttEngineId.ON_DEVICE to Card("이 기기에서 전사(무료)", "무료 · 온디바이스",
             "$0 무료 · 인터넷 불필요", "화자 분리 베타", "모델 선택·내려받기",
-            "API 키 없이 이 폰에서 모델을 골라 내려받아 직접 전사합니다. 요약은 PC가 있어야 합니다.", "이 기기 안"),
+            "API 키 없이 이 기기에서 모델을 골라 내려받아 직접 전사합니다. 요약은 PC가 있어야 합니다.", "이 기기 안"),
     )
+
+    /** The PC sends words and times only; the speakers are found afterwards, here, when both conditions hold. */
+    const val PC_SPEAKERS = "화자는 PC에서 나누지 않고, 전사가 끝난 뒤 이 기기에서 나눕니다. " +
+        "화자 분리 모델을 받아 두고 설정 > 화자 · 음성 지문의 \"${io.github.stopthinkingman.kirok.network.stt.MaiSpeakers.PHONE_SWITCH}\"가 켜져 있어야 해요."
+
+    fun consentText(id: SttEngineId): String =
+        if (id == SttEngineId.LOCAL_COHERE) "녹음 오디오를 본인 PC의 브리지로 보내 PC에서 전사합니다. 외부 AI 서비스로는 보내지 않고 용어집도 보내지 않습니다. " +
+            "전사가 끝나면 PC에 보낸 오디오를 지우도록 요청합니다."
+        else "전송 대상은 ${cards.getValue(id).target}입니다. 오디오와 지원되는 용어를 보내며 데이터 보관은 제공자 정책을 따릅니다."
 
     private fun hourlyUsd(microsPerMinute: Long): String =
         String.format(Locale.US, "$%.2f", (microsPerMinute * 60.0) / 1_000_000.0)
@@ -109,7 +118,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     }
     pending?.let { id ->
         GtConfirmDialog("녹음 전송에 동의하시나요?",
-            "전송 대상은 " + EngineCards.cards.getValue(id).target + "입니다. 오디오와 지원되는 용어를 보내며 데이터 보관은 제공자 정책을 따릅니다.",
+            EngineCards.consentText(id),
             "동의하고 선택", { select(id); pending = null }, { pending = null }, icon = GtIcons.graphicEq, destructive = false)
     }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
@@ -149,7 +158,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             OutlinedTextField(value, { value = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text(if (azure) "Speech 리소스 키" else "OpenRouter API 키") },
                 visualTransformation = PasswordVisualTransformation())
-            Text(if (azure) "Azure 구독으로 지원 리전에 Speech 리소스를 만들고 키와 엔드포인트를 복사하세요."
+            Text(if (azure) "Azure 구독으로 지원 리전에 Speech 리소스를 만들고 키와 엔드포인트를 복사하세요. 지원 리전은 키 발급 안내에 있습니다."
                 else "OpenRouter에서 키를 만들고 크레딧을 충전하세요.", style = Gt.type.supporting)
             val valid = value.isEmpty() || (value.length >= 8 && value.all { it.code in 33..126 } && (!azure || validAzureEndpoint(endpoint)))
             if (!valid) Text("키 형식과 HTTPS 리소스 주소를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
@@ -177,7 +186,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             else -> "PC에서 로컬 전사가 꺼져 있어요"
         }, if (ready) Tone.SUCCESS else Tone.WARNING)
         Text(
-            "Cohere Transcribe 2.0 Nano (PC 로컬)은 API 키 없이 내 PC에서 10ms 단어 타임스탬프로 전사합니다. 화자 구분과 용어집은 적용되지 않아요.",
+            "Cohere Transcribe 2.0 Nano (PC 로컬)은 API 키 없이 내 PC에서 10ms 단어 타임스탬프로 전사합니다. 용어집은 적용되지 않아요. " + EngineCards.PC_SPEAKERS,
             style = Gt.type.supporting,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(GtSpace.xs)) {

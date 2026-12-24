@@ -13,6 +13,22 @@ class SpeakerLabelsTest {
         assertEquals(listOf("화자 1", "화자 2", "나"), SpeakerLabels.names(ids, mapOf("other" to "나")).values.toList())
     }
 
+    @Test fun colonLabels() {
+        assertEquals("화자 1", SpeakerLabels.display("spk:0"))
+        assertEquals("화자 2", SpeakerLabels.display("spk:1"))
+        assertEquals(listOf("화자 1", "화자 2"), SpeakerLabels.names(listOf("spk:0", "spk:1"), emptyMap()).values.toList())
+    }
+
+    /** Labels of transcripts made before: what they are shown as did not move. */
+    @Test fun olderLabelsKeepTheirNames() {
+        val shown = mapOf("1" to "화자 1", "2" to "화자 2", "speaker_1" to "화자 1", "speaker_2" to "화자 2", "speaker 3" to "화자 3",
+            "SPEAKER_00" to "화자 1", "A" to "화자", "speaker_B" to "화자 B", "spk0" to "화자 1", "spk_1" to "화자 2", "Guest-1" to "화자")
+        for ((raw, name) in shown) {
+            assertEquals(raw, name, SpeakerLabels.display(raw))
+            assertEquals("a stored name is found under the label itself", "나래", SpeakerLabels.display(raw, mapOf(raw to "나래")))
+        }
+    }
+
     @Test fun onlyHighAndUnedited() {
         val ids = listOf("spk0", "spk1", "spk2")
         val names = SpeakerLabels.names(ids, emptyMap())

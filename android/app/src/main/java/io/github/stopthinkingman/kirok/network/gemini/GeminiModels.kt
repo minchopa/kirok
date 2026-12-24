@@ -58,6 +58,8 @@ data class TranscriptionOptions(
     val customVocabulary: List<String> = emptyList(),
     val languageCodes: List<String> = listOf("ko-KR"),
     val diarizeMaxMs: Long? = DIARIZATION_MAX_MS,
+    /** What would help when a request for speakers fails; null when nothing the user can do changes the next request. */
+    val speakerHint: String? = null,
 ) {
     val diarize: Boolean get() = durationMs > 0 && (diarizeMaxMs == null || durationMs <= diarizeMaxMs)
 }
@@ -65,6 +67,8 @@ data class TranscriptionOptions(
 /** Persistence hooks so a crash/reboot can resume without re-uploading (or re-billing). */
 interface TranscribeListener {
     suspend fun onSubmitting() {}
+    /** Stopped after [onSubmitting] with nothing on its way: every request was answered with a refusal. */
+    suspend fun onNotSubmitted() {}
     suspend fun onFileUploaded(remoteFileName: String) {}
     suspend fun onInteractionCreated(interactionId: String) {}
     suspend fun onRemoteFileDeleted(remoteFileName: String) {}
@@ -95,6 +99,9 @@ sealed class GeminiException(message: String, val retryable: Boolean, cause: Thr
      */
     val fileGone: Boolean get() = this is Http && code == 404 || this is Auth && code == 403
 
+    /** The server's words, shown and stored: without what may be a key ([io.github.stopthinkingman.kirok.network.stt.MaiErrors.clean]). */
+    private val said: String get() = io.github.stopthinkingman.kirok.network.stt.MaiErrors.clean(message.orEmpty(), "")
+
     /** Korean user-facing explanation. */
     val messageKo: String
         get() = when (this) {
@@ -104,10 +111,10 @@ sealed class GeminiException(message: String, val retryable: Boolean, cause: Thr
                 code == 429 -> "Gemini API 사용 한도에 걸렸습니다. 잠시 후 자동으로 다시 시도합니다."
                 code >= 500 -> "Gemini 서버 오류($code). 잠시 후 자동으로 다시 시도합니다."
                 code == 400 -> "오디오 파일을 처리할 수 없습니다(손상 또는 미지원 형식)."
-                else -> "Gemini API 오류($code): $message"
+                else -> "Gemini API 오류($code): $said"
             }
-            is InteractionFailed -> "전사 실패: $message"
-            is FileProcessingFailed -> "오디오 파일 처리 실패: $message"
+            is InteractionFailed -> "전사 실패: $said"
+            is FileProcessingFailed -> "오디오 파일 처리 실패: $said"
             is Timeout -> "전사가 오래 걸리고 있습니다. 자동으로 이어서 확인합니다."
             is PollTimeout -> "전사가 제한 시간 안에 끝나지 않았습니다. '다시 시도'로 결과를 다시 확인할 수 있습니다."
             is Network -> "네트워크 연결이 없어 대기 중입니다."

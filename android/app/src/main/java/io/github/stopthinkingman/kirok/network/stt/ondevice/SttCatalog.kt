@@ -60,6 +60,9 @@ data class SttSupportSpec(
     val requires: List<String> = emptyList(),
 ) {
     val requiredFiles: List<String> get() = files.values + notices
+
+    /** Size of the installed file when the download is the file itself, else null (an archive). */
+    val exactBytes: Long? get() = downloadBytes.takeUnless { url.endsWith(".tar.bz2", ignoreCase = true) }
 }
 
 @Serializable

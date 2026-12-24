@@ -28,14 +28,27 @@ data class Transcript(
     val diarized: Boolean = false,
     val engine: String? = null,
     val usageMicros: Long? = null,
-    /** On-device only: why speaker diarization was skipped (too long, no memory, no model, ...). */
+    /** Why there are no speakers: on-device (too long, no memory, no model, ...) or remote (`DiarizeNotes`). */
     val diarizeNote: String? = null,
+    /** [BY_DEVICE]: the speakers were added on this phone after a transcription without speakers. */
+    val diarizedBy: String? = null,
+    /** Speaker → place in the palette, once separated again: who was there before keeps the color. Null: by appearance. */
+    val colors: Map<String, Int>? = null,
 ) {
     val speakers: List<String> get() = words.mapNotNull { it.speaker }.distinct()
+
+    /** Place in the palette of each of [shown] (in order of appearance). One without a stored place takes the next free one. */
+    fun colorsOf(shown: List<String>): Map<String, Int> {
+        val kept = colors.orEmpty().filterKeys { it in shown }
+        val free = generateSequence(0) { it + 1 }.filter { it !in kept.values }.iterator()
+        return shown.distinct().associateWith { kept[it] ?: free.next() }
+    }
 
     fun utterances(): List<Utterance> = groupUtterances(words)
 
     companion object {
+        const val BY_DEVICE = "ondevice"
+
         /** Groups consecutive words by speaker into utterances. */
         fun groupUtterances(words: List<TranscriptWord>, maxGapMs: Long = 4_000): List<Utterance> {
             if (words.isEmpty()) return emptyList()
@@ -76,7 +89,7 @@ object SpeakerLabels {
     private val NUMERIC = Regex("^(?:speaker[ _-]?)?(\\d+)$", RegexOption.IGNORE_CASE)
     private val LETTER = Regex("^(?:speaker[ _-]?)([A-Za-z])$", RegexOption.IGNORE_CASE)
 
-    private val spk = Regex("""spk[ _-]?(\d+)""", RegexOption.IGNORE_CASE)
+    private val spk = Regex("""spk[: _-]?(\d+)""", RegexOption.IGNORE_CASE)
 
     fun requested(active: List<String>, names: Map<String, String>, users: Set<String>, enabled: Boolean): Map<String, String> {
         if (!enabled) return emptyMap()
@@ -102,15 +115,41 @@ object SpeakerLabels {
         return updates
     }
 
-    fun names(ids: List<String>, aliases: Map<String, String>): Map<String, String> {
+    /**
+     * What every speaker of a recording is called, on the screen and everywhere the transcript goes. [ids]: all of them
+     * ([io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.ids]), or two places would count differently.
+     */
+    fun names(ids: List<String>, aliases: Map<String, String>): Map<String, String> =
+        defaults(ids, aliases).mapValues { (id, label) -> aliases[id]?.takeIf { it.isNotBlank() } ?: label }
+
+    /**
+     * The numbers of the speakers. Separated again, the labels go on after the ones that were used (speaker_3, speaker_4),
+     * so that no name moves to someone else; on the screen they start at 1 again. Transcripts that have a speaker 1
+     * keep their numbers, which the summaries made from them mention.
+     *
+     * A "화자 N" the user wrote as a name stands: a speaker without a name who would be called the same gets the next number
+     * that nobody has.
+     */
+    fun defaults(ids: List<String>, aliases: Map<String, String>): Map<String, String> {
         val unique = ids.distinct()
-        val defaults = unique.map { display(it) }
-        val sequential = defaults.distinct().size != unique.size || "화자" in defaults ||
-            unique.any { spk.matches(it) || NUMERIC.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() == 0 }
-        return unique.mapIndexed { i, id ->
-            id to (aliases[id]?.takeIf { it.isNotBlank() } ?: if (sequential) "화자 ${i + 1}" else defaults[i])
-        }.toMap()
+        val shown = unique.map { display(it) }
+        val numbers = unique.map(::number)
+        val sequential = shown.distinct().size != unique.size || "화자" in shown || unique.any { spk.matches(it) } || 0 in numbers
+        val base = when {
+            sequential -> unique.indices.map { it + 1 }
+            null !in numbers && numbers.minOfOrNull { it!! } != 1 -> numbers.filterNotNull().sorted().let { all -> numbers.map { all.indexOf(it) + 1 } }
+            else -> null
+        }
+        val labels = base?.map { "화자 $it" } ?: shown
+        val written = unique.mapNotNullTo(mutableSetOf()) { id -> aliases[id]?.let { WRITTEN.matchEntire(it.trim()) }?.let { "화자 ${it.groupValues[1].toBigInteger()}" } }
+        val free = generateSequence(unique.size + 1) { it + 1 }.map { "화자 $it" }.filter { it !in written && it !in labels }.iterator()
+        return unique.mapIndexed { i, id -> id to if (labels[i] in written && aliases[id].isNullOrBlank()) free.next() else labels[i] }.toMap()
     }
+
+    private val WRITTEN = Regex("화자\\s*(\\d+)")
+
+    /** "speaker_3" and "3" → 3. Null: a label without a number of this kind. */
+    fun number(raw: String): Int? = NUMERIC.matchEntire(raw.trim())?.groupValues?.get(1)?.toIntOrNull()
 
     /** Human readable default label for a raw diarization label: "speaker_1"/"1"/"A" → "화자 1". */
     fun display(raw: String?, aliases: Map<String, String> = emptyMap()): String {

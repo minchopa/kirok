@@ -46,7 +46,7 @@ class MigrationTest {
         // Room opens the migrated file with its own validation as well.
         val room = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext, AppDatabase::class.java, dbName)
             .addMigrations(
-                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7,
             ).build()
         room.openHelper.writableDatabase.query("SELECT COUNT(*) FROM summaries").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
         room.close()
@@ -80,6 +80,22 @@ class MigrationTest {
         db.query("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('correction_guesses', 'term_suggestions')").use {
             it.moveToFirst()
             assertEquals(2, it.getInt(0))
+        }
+        db.close()
+    }
+
+    @Test
+    fun migrate6To7() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL("INSERT INTO voice_profiles (id, name, isSelf, createdAtMs, updatedAtMs) VALUES (1, '가람', 0, 1, 1)")
+            execSQL("INSERT INTO voice_samples (profileId, modelId, dim, vector, channel, speechMs, createdAtMs) VALUES (1, 'm', 1, X'00', 'mic', 1, 1)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
+        db.query("SELECT origin, sourceRecordingId FROM voice_samples").use {
+            it.moveToFirst()
+            assertEquals("user", it.getString(0))
+            assertEquals(true, it.isNull(1))
         }
         db.close()
     }

@@ -66,6 +66,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A separation of speakers that could not get its service in the background starts now. */
+    override fun onStart() {
+        super.onStart()
+        val g = graph
+        (application as KirokApp).appScope.launch { runCatching { g.separation.appOpened() } }
+    }
+
     /** §6.1 트리거: edits made in this visit (notes, tags, highlights) go to the PC backup, debounced. */
     override fun onStop() {
         super.onStop()
@@ -128,9 +135,20 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
             if (result == SnackbarResult.ActionPerformed) deletes.undo(batch)
         }
     }
-    // Zero-friction voice learning reports "○○ 목소리를 기억했어요" from any screen.
+    // Zero-friction voice learning reports "○○ 목소리를 기억했어요", or why not, from any screen.
     val learner = LocalContext.current.graph.voiceLearner
-    LaunchedEffect(learner) { learner.events.collect { snackbar.showSnackbar(it) } }
+    var voiceConsent by rememberSaveable { mutableStateOf(false) }
+    if (voiceConsent) io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { voiceConsent = false }
+    LaunchedEffect(learner) {
+        learner.events.collect { m ->
+            val tapped = snackbar.showSnackbar(m.text, actionLabel = m.action?.label, duration = SnackbarDuration.Short)
+            if (tapped == SnackbarResult.ActionPerformed) when (m.action) {
+                io.github.stopthinkingman.kirok.voice.VoiceMessage.Action.TURN_ON -> voiceConsent = true
+                io.github.stopthinkingman.kirok.voice.VoiceMessage.Action.DOWNLOAD -> learner.installModel()
+                null -> Unit
+            }
+        }
+    }
     // Deleting the recording that is playing ends its playback (the undo window does not resume it).
     val playback = LocalContext.current.graph.playback
     LaunchedEffect(deletes) { deletes.events.collect { batch -> playback.closeIf(batch.ids) } }

@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.data.model.TranscriptWord
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarOutcome
+import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
 import io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceJobSteps
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpoint
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore
@@ -91,7 +92,7 @@ class OnDeviceJobStepsTest {
     @Test
     fun skippedDiarizationNoteIsStored() = runTest {
         val cp = recognized()
-        OnDeviceJobSteps.diarize(cp, store) { DiarOutcome.Skipped("화자를 나누지 못했습니다") }
+        OnDeviceJobSteps.diarize(cp, store) { DiarOutcome.Skipped(DiarizationRules.Skip.NO_SPEAKERS, "화자를 나누지 못했습니다") }
         assertEquals("화자를 나누지 못했습니다", store.load(jobId)!!.diarizeNote)
         assertFalse(cp.diarized)
     }

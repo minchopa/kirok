@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
+import io.github.stopthinkingman.kirok.ui.components.largeTopBarBehavior
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -193,6 +194,7 @@ fun SettingsRow(
     enabled: Boolean = true,
     titleColor: Color? = null,
     onClick: (() -> Unit)? = null,
+    titleLines: Int = 1,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = Gt.colors
@@ -207,7 +209,7 @@ fun SettingsRow(
             Spacer(Modifier.size(BadgeGap))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = SettingsType.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(title, style = SettingsType.title, maxLines = titleLines, overflow = TextOverflow.Ellipsis,
                 color = if (!enabled) c.textDisabled else titleColor ?: c.textPrimary)
             subtitle?.let { Text(it, style = SettingsType.secondary, color = if (enabled) c.grouped.header else c.textDisabled) }
         }
@@ -232,7 +234,7 @@ data class SummaryLine(@DrawableRes val icon: Int, val text: String, val ok: Boo
  */
 @Composable
 fun SettingsSummaryCard(
-    @DrawableRes icon: Int, title: String, lines: List<SummaryLine>, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null,
+    @DrawableRes icon: Int, title: String, lines: List<SummaryLine>, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, titleLines: Int = 1,
 ) {
     val g = Gt.colors.grouped
     Column(
@@ -245,7 +247,7 @@ fun SettingsSummaryCard(
             GtIcon(icon, null, tint = g.blue, size = 24.dp)
             Spacer(Modifier.size(10.dp))
             Text(title, style = SettingsType.title.copy(fontWeight = FontWeight.Bold), color = Gt.colors.textPrimary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = titleLines, overflow = TextOverflow.Ellipsis)
         }
         lines.forEach { line ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -282,7 +284,7 @@ internal fun SettingsPage(
                 if (!large) Text(backLabel, style = SettingsType.title, color = g.link)
             }
         }
-        val behavior = if (large) TopAppBarDefaults.exitUntilCollapsedScrollBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
+        val behavior = if (large) largeTopBarBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
         Scaffold(
             modifier = Modifier.nestedScroll(behavior.nestedScrollConnection),
             containerColor = g.background,

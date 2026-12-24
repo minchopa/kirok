@@ -33,7 +33,7 @@ class GeminiEngineParityTest {
                     val req = server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)!!
                     listOf(req.method, req.path, req.headers.toMultimap(), req.body.readUtf8())
                 }
-                check("010-1234-5678" !in requests.toString() && sampleAudio.displayName !in requests.toString())
+                check("010-0000-0000" !in requests.toString() && sampleAudio.displayName !in requests.toString())
                 check("audio.wav" in requests.first().toString())
                 return listOf(result, events, requests)
             }

@@ -4,16 +4,16 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 
 | 엔진 | 오디오 전송 대상 | 예상 비용 | 사용 조건 |
 |---|---|---|---|
-| Gemini Transcribe 1 (기본) | Google | 약 $0.19/시간 | Gemini 키, 화자 분리는 15분 이하 |
+| Gemini Transcribe 1 (기본) | Google | 약 $0.19/시간 | Gemini 키, 화자 분리는 15분 이하(더 긴 녹음은 전사 뒤 이 기기에서 나눔, 모델 필요) |
 | MAI-Transcribe 2.5 | OpenRouter 경유 Microsoft Azure 또는 Azure 직접 연결 | 약 $0.10/시간 | 제공자별 키, Azure는 Speech 엔드포인트 필요, 2시간 이하 |
-| Cohere Transcribe 2.0 Nano | 내 PC의 kirok-bridge | 무료 | 브리지 로컬 전사 활성화 필요, 화자 분리·용어집 미지원 |
-| 이 폰에서 전사(무료, 온디바이스) | 이 폰(sherpa-onnx) | 무료 | 모델을 골라 내려받음(SHA-256 검증). 화자 분리 베타·화자 수 지정, 용어집 미지원. Play 판은 SenseVoice 숨김 |
+| Cohere Transcribe 2.0 Nano | 내 PC의 kirok-bridge | 무료 | 브리지 로컬 전사 활성화 필요, 용어집 미지원. 화자는 전사 뒤 이 기기에서 나눔(모델 필요) |
+| 이 기기에서 전사(무료, 온디바이스) | 이 기기(sherpa-onnx) | 무료 | 모델을 골라 내려받음(SHA-256 검증). 화자 분리 베타·화자 수 지정, 용어집 미지원. Play 판은 SenseVoice 숨김 |
 
-새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI가 응답을 잃으면 추정 과금을 유지하고 자동 재전송을 중단한다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
+새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI가 응답을 잃거나 서버 오류(5xx), 읽을 수 없는 결과를 보내면 추정 과금을 유지하고 자동 재전송을 중단한다. 15분이 넘는 녹음은 이 기기에서 화자를 나눌 수 있으면 MAI에 화자를 요청하지 않고 이 기기에서 나눈다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 20` / `versionName 0.10.1`
+- 현재 버전: `versionCode 21` / `versionName 0.11.0`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -142,7 +142,7 @@ GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확
    - 앱 이름 `Kirok` / 한국어 `키록`. 이름·아이콘·스크린숏에 Google·Samsung·Gemini 상표를 쓰지 않는다.
    - 설명에 비제휴 고지: "Kirok은 Google·삼성과 제휴하거나 승인받은 앱이 아닙니다."
    - 개인정보처리방침 URL: 저장소의 [`PRIVACY_POLICY.md`](../PRIVACY_POLICY.md) 공개 URL.
-5. 데이터 보안 양식: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 이 폰 안에서만(온디바이스))으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Notion 등)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
+5. 데이터 보안 양식: 개발자 서버 수집 없음. 오디오는 사용자가 지정한 서비스(Google, OpenRouter·Azure, 내 PC 또는 이 기기 안에서만(온디바이스))으로 처리되고, 전사 텍스트는 사용자 PC로 전송 — 전송 중 암호화(HTTPS), 판매·광고 공유 없음, 앱 삭제로 데이터 삭제. 온디바이스 모델은 공개 GitHub 릴리스에서 내려받으며(고정 SHA-256), PC 자동 저장(Markdown·Notion 등)은 사용자가 PC 설정에서 켠 경우만 동작하고 통화 녹음은 기본 제외(싱크별 `include_call: true` 명시 시에만 저장)된다.
 6. 권한·정책 신고
    - `FOREGROUND_SERVICE_DATA_SYNC` · `FOREGROUND_SERVICE_MEDIA_PROCESSING`: 업로드·전사가 실제로 진행되는 동안만 사용(온디바이스 전사는 Android 15+에서 미디어 처리 유형 우선).
    - `FOREGROUND_SERVICE_MICROPHONE` / `RECORD_AUDIO`: 사용자가 시작한 앱 안 녹음 중에만 사용.

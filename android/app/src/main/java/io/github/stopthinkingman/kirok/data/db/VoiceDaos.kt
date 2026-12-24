@@ -41,6 +41,9 @@ interface VoiceSampleDao {
     @Query("SELECT * FROM voice_samples WHERE profileId = :profileId ORDER BY createdAtMs, id")
     suspend fun listForProfile(profileId: Long): List<VoiceSampleEntity>
 
+    @Query("SELECT DISTINCT sourceSpeaker FROM voice_samples WHERE origin = 'auto' AND sourceRecordingId = :recordingId AND sourceSpeaker IS NOT NULL")
+    fun observeAutoSpeakers(recordingId: Long): Flow<List<String>>
+
     @Query("SELECT * FROM voice_samples ORDER BY profileId, createdAtMs, id")
     suspend fun all(): List<VoiceSampleEntity>
 

@@ -44,6 +44,7 @@ object WorkScheduler {
     const val GDRIVE_BACKUP_DELAY_MS = 10 * 60 * 1000L
     const val KEY_MODEL_ID = "model_id"
     const val MODEL_DOWNLOAD_PREFIX = "stt-model-download-"
+    const val SEPARATE_TAG = "diarize"
     const val MODEL_DOWNLOAD_TAG = "stt-model-download"
 
     private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -98,6 +99,8 @@ object WorkScheduler {
             .addTag("transcribe")
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(TranscribeQueue.UNIQUE_NAME, policy, req)
+        // A run that a separation keeps going looks at once; the work above is for a run that is just ending.
+        TranscribePass.poke()
     }
 
     /**
@@ -284,6 +287,43 @@ object WorkScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(MODEL_DOWNLOAD_PREFIX + id)
     }
 
+    // ---- v0.11.0 speaker separation of stored transcripts
+
+    /** Behind a running work of the same recording: a new transcript or press must not be lost with it. */
+    fun enqueueSeparate(context: Context, recordingId: Long) {
+        val req = OneTimeWorkRequestBuilder<DiarizeWorker>().addTag(SEPARATE_TAG).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("diarize-$recordingId", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    fun scheduleSeparateOnCharging(context: Context) {
+        val req = OneTimeWorkRequestBuilder<DiarizeKickWorker>()
+            .setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+            .addTag(SEPARATE_TAG)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("diarize-charge-kick", ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** One timer for a job that does not start, one for the whole hold. No constraint may keep them from running. */
+    fun scheduleSummaryRelease(context: Context, recordingId: Long, startByMs: Long, untilMs: Long) {
+        val now = System.currentTimeMillis()
+        for ((name, at) in listOf("summary-release-start-$recordingId" to startByMs, "summary-release-$recordingId" to untilMs)) {
+            val req = OneTimeWorkRequestBuilder<SummaryReleaseWorker>()
+                .setInitialDelay((at - now).coerceAtLeast(0) + 1_000, TimeUnit.MILLISECONDS)
+                .addTag(SEPARATE_TAG)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, req)
+        }
+    }
+
+    fun resendToPc(context: Context, recordingId: Long) {
+        val req = OneTimeWorkRequestBuilder<PcResendWorker>()
+            .setConstraints(connected)
+            .setInputData(workDataOf(KEY_RECORDING_ID to recordingId))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("pc-resend-$recordingId", ExistingWorkPolicy.REPLACE, req)
+    }
+
     /** Unique works cancelled while a restore writes the DB (§6.4 ①), plus the Drive ones (§4.3). */
     val RESTORE_CANCEL_WORKS = listOf(
         TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SUMMARIZE_RETRY_KICK, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
@@ -295,6 +335,7 @@ object WorkScheduler {
         WorkManager.getInstance(context).apply {
             RESTORE_CANCEL_WORKS.forEach { cancelUniqueWork(it) }
             cancelAllWorkByTag("summarize")
+            cancelAllWorkByTag(SEPARATE_TAG)
         }
     }
 

@@ -8,6 +8,7 @@ import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.worker.Notifications
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
+import io.github.stopthinkingman.kirok.graph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,6 +51,12 @@ class DeleteCoordinator(
         synchronized(pending) { pending.remove(batch.ids)?.cancel() }
         scope.launch {
             val back = repo.deleter.undo(batch.ids)
+            if (back.isNotEmpty()) runCatching {
+                // A separation, or a summary waiting for one, that the deletion stopped.
+                val separation = context.graph.separation
+                separation.appOpened()
+                separation.summaries.releaseDue()
+            }
             if (back.any { it.state == RecordingState.QUEUED || it.state == RecordingState.RETRYING }) WorkScheduler.enqueueTranscribe(context)
         }
     }

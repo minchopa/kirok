@@ -10,6 +10,16 @@ object BatteryState {
         status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL ||
             (plugged != 0 && status == BatteryManager.BATTERY_STATUS_NOT_CHARGING)
 
+    /** 0..100, or -1 when unknown. */
+    fun percent(context: Context): Int {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return -1
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        return if (level < 0 || scale <= 0) -1 else level * 100 / scale
+    }
+
     fun isCharging(context: Context): Boolean {
         val intent = runCatching {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))

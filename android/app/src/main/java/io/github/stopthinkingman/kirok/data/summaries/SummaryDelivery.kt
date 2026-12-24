@@ -3,13 +3,13 @@ package io.github.stopthinkingman.kirok.data.summaries
 import io.github.stopthinkingman.kirok.AppGraph
 import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
 import io.github.stopthinkingman.kirok.network.bridge.SummaryMeta
 import io.github.stopthinkingman.kirok.network.bridge.SummaryRequest
 import io.github.stopthinkingman.kirok.util.Hashing
 import io.github.stopthinkingman.kirok.worker.summaryMeta
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 
 /** Explicit "PC에 다시 저장" / bulk save: re-delivers stored summary results to the bridge's automatic-save sinks. */
 object SummaryDelivery {
@@ -23,15 +23,21 @@ object SummaryDelivery {
         val rows = g.summaries.list(recordingId).filter { it.resultJson != null }
         if (rows.isEmpty()) return 0
         val parsed = rec.transcriptJson?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
-        val speakers = parsed?.speakers.orEmpty().map { SpeakerLabels.display(it, g.recordings.aliases(recordingId)) }
+        // The same text a summary sends (corrections, times, speakers), so the PC's file does not lose them.
+        val effective = parsed?.let { EffectiveTranscript.build(it, g.db.transcriptEdits().list(recordingId)) }.orEmpty()
+        val names = EffectiveTranscript.names(effective, g.recordings.aliases(recordingId))
+        val speakers = EffectiveTranscript.speakers(effective).map { SpeakerLabels.display(it, names) }
+        val transcript = if (effective.isEmpty()) rec.transcriptText.orEmpty() else EffectiveTranscript.format(effective, names)
         val meta = rec.summaryMeta(speakers).copy(
             counterparty = rec.counterpart?.trim()?.takeIf { it.isNotBlank() && !it.matches(Regex("[+0-9 ()-]+")) },
         )
         val audioSha = rec.audioSha256?.takeIf { it.isNotBlank() } ?: Hashing.sha256Hex(rec.transcriptText.orEmpty())
         val client = g.bridge(s)
+        val templates = g.db.summaryTemplates().active().associateBy { it.id }
+        val asked = SummaryPlanner.resolve(rec, rec.sourceId?.let { g.db.watchSources().get(it) }, s) { templates[it] }.wire
         var delivered = 0
         for (row in rows) {
-            val result: JsonElement = runCatching { json.parseToJsonElement(row.resultJson!!) }.getOrNull() ?: continue
+            val result = g.summaries.result(row) ?: continue
             val wire: String
             val custom = if (row.templateKey.startsWith("custom:")) {
                 wire = "custom"
@@ -40,7 +46,7 @@ object SummaryDelivery {
                 if (tmpl != null) SummaryPlanner.customWire(tmpl)
                 else io.github.stopthinkingman.kirok.network.bridge.CustomTemplateWire(row.templateName.ifBlank { "custom" }, "", emptyList())
             } else {
-                wire = row.templateKey.removePrefix("builtin:").takeIf { it.isNotBlank() } ?: row.type.takeIf { it.isNotBlank() } ?: "memo"
+                wire = SummaryWire.template(row, result.type, asked)
                 null
             }
             val base = SummaryRequest(
@@ -48,16 +54,17 @@ object SummaryDelivery {
                 provider = row.provider.orEmpty(),
                 fallbackOrder = emptyList(),
                 template = wire,
-                transcript = rec.transcriptText.orEmpty(),
+                transcript = transcript,
                 meta = meta,
                 customTemplate = custom,
                 recordingId = audioSha,
                 noSink = false,
             )
             val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))
-            client.deliverToSinks(request, result)
+            client.deliverToSinks(request, SummaryWire.result(result))
             delivered++
         }
+        if (delivered > 0 && s.bridgeCapabilities.sinks.isNotEmpty()) g.settings.setPcSaved(recordingId, true)
         return delivered
     }
 

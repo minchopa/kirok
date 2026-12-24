@@ -29,6 +29,8 @@ import io.github.stopthinkingman.kirok.ui.theme.GtSpace
  */
 object ApiKeyGuides {
     const val OPENROUTER_KEYS_URL = "https://openrouter.ai/settings/keys"
+    /** learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe, "Supported regions" (read 2026-12-23). */
+    const val AZURE_REGIONS = "centralindia, centralus, eastus, northeurope, southeastasia, swedencentral, westeurope, westus, westus2"
     const val AZURE_PORTAL_URL = "https://portal.azure.com/"
 
     data class ProviderGuide(
@@ -83,8 +85,8 @@ object ApiKeyGuides {
             urlLabel = "portal.azure.com",
             buttonLabel = "Azure Portal 열기",
             steps = listOf(
-                "Azure Portal에 로그인하고 지원 리전에 Speech(음성) 리소스를 만듭니다.",
-                "리소스의 키 및 엔드포인트에서 키와 https://<이름>.cognitiveservices.azure.com 주소를 복사합니다.",
+                "Azure Portal에 로그인하고 MAI-Transcribe를 지원하는 리전에 Speech용 Foundry 리소스를 만듭니다: $AZURE_REGIONS",
+                "리소스의 키 및 엔드포인트에서 키와 https://<이름>.cognitiveservices.azure.com 주소를 복사합니다. 이 주소가 없을 때만 https://<이름>.services.ai.azure.com을 씁니다.",
                 "설정 > 전사 모델 > MAI 2.5에서 Azure Foundry를 고르고 엔드포인트와 키를 입력해 저장합니다.",
             ),
             note = "OpenRouter를 거치지 않고 본인 Azure 구독으로 직접 연결할 때 사용합니다.",
@@ -92,7 +94,7 @@ object ApiKeyGuides {
     )
 
     const val NO_KEY_NOTE =
-        "이 폰에서 전사(무료)와 Cohere Transcribe 2.0 Nano (PC 로컬) 전사는 API 키가 필요하지 않습니다. 요약·마인드맵·AI 질문은 API 키 없이 PC 브리지에 로그인된 본인 AI 구독을 사용합니다."
+        "이 기기에서 전사(무료)와 Cohere Transcribe 2.0 Nano (PC 로컬) 전사는 API 키가 필요하지 않습니다. 요약·마인드맵·AI 질문은 API 키 없이 PC 브리지에 로그인된 본인 AI 구독을 사용합니다."
 
     const val BRIDGE_LOCAL_STT_URL = "https://github.com/minchopa/kirok/blob/main/bridge/README.md"
 

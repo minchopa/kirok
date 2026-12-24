@@ -94,6 +94,8 @@ data class AppSettings(
     val diarizeSpeakers: Int = 0,
     /** Diarize long recordings (DiarizationRules.CHARGE_ONLY_MIN_MS) only while charging; the job waits after recognition. */
     val diarizeChargeOnlyLong: Boolean = false,
+    /** Transcripts without speakers are separated on this phone afterwards (needs the two models; v0.11.0). */
+    val postDiarize: Boolean = true,
     /** Recordings excluded from PC automatic-save sinks (recording id strings). */
     val noSinkIds: Set<String> = emptySet(),
     val maiProvider: MaiProvider = MaiProvider.OPENROUTER,
@@ -125,7 +127,22 @@ data class AppSettings(
     val backupKeyStored: Boolean = false,
     // ---- v0.4.1 local voice fingerprint (VOICE_FINGERPRINT_PLAN)
     val voiceIdEnabled: Boolean = false,
+    /** The user has chosen on or off on this phone; false on a new phone and after "나중에". */
+    val voiceEverSet: Boolean = false,
+    /** "음성 지문이 꺼져 있어…" was shown once; afterwards the speaker sheet says it. */
+    val voiceOffTold: Boolean = false,
+    /** The card about restored voices was closed. */
+    val voiceRestoredClosed: Boolean = false,
+    /** Recordings whose speaker hint was closed. */
+    val voiceChipClosed: Set<Long> = emptySet(),
     val voiceModelId: String = VoiceModels.DEFAULT_ID,
+    /**
+     * A very sure automatic match also adds a voice sample; counts only while [voiceIdEnabled]. Never on without
+     * [voiceAutoAgreed]; on by default with it.
+     */
+    val voiceAutoLearn: Boolean = false,
+    /** Agreed to the text that tells of [voiceAutoLearn]. Not so for who turned fingerprints on before v0.11.0. */
+    val voiceAutoAgreed: Boolean = false,
     /** Include local voice profiles/samples in PC automatic backups (default off). */
     val voiceBackupPc: Boolean = false,
     // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.1; device-bound, account email is a secret)
@@ -186,7 +203,7 @@ data class AppSettings(
     }
     fun costLabel(cost: Long) = when (sttEngine) {
         SttEngineId.LOCAL_COHERE -> "무료(내 PC)"
-        SttEngineId.ON_DEVICE -> "무료(이 폰)"
+        SttEngineId.ON_DEVICE -> "무료(이 기기)"
         else -> io.github.stopthinkingman.kirok.data.budget.Money.format(cost)
     }
     val transcribeNotReadyReason get() = notReadyReason(sttEngine)

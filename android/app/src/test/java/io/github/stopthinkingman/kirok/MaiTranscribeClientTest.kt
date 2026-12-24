@@ -4,13 +4,14 @@ import io.github.stopthinkingman.kirok.network.gemini.*
 import io.github.stopthinkingman.kirok.network.stt.*
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
-internal val sampleAudio = AudioSource("통화 녹음 010-1234-5678.wav", "audio/wav", 3) { "abc".byteInputStream() }
+internal val sampleAudio = AudioSource("통화 녹음 010-0000-0000.wav", "audio/wav", 3) { "abc".byteInputStream() }
 internal class Submission : TranscribeListener {
     var ref: String? = null
     var submitting = false
@@ -49,6 +50,30 @@ class MaiTranscribeClientTest {
         }
     }
 
+    /** Every part of the request, against openrouter.ai/openapi.json and its speech-to-text guide (read 2026-12-24). */
+    @Test fun onlyWhatOpenRouterDocuments() = runBlocking {
+        MockWebServer().use { server ->
+            suspend fun parts(o: TranscriptionOptions): List<Triple<String, String?, String>> {
+                server.enqueue(MockResponse().setBody("{\"text\":\"네\"}"))
+                server.client().transcribe(sampleAudio, o, Submission())
+                val req = server.takeRequest()
+                val type = req.getHeader("Content-Type")!!
+                assertTrue(type, type.startsWith("multipart/form-data; boundary="))
+                return req.body.readUtf8().split("--" + type.substringAfter("boundary=")).drop(1).dropLast(1).map { p ->
+                    val (head, value) = p.removePrefix("\r\n").split("\r\n\r\n", limit = 2)
+                    Triple(Regex("name=\"([^\"]*)\"").find(head)!!.groupValues[1], Regex("filename=\"([^\"]*)\"").find(head)?.groupValues?.get(1), value.removeSuffix("\r\n"))
+                }
+            }
+            val fixed = listOf(Triple("model", null, "microsoft/mai-transcribe-2.5"), Triple("response_format", null, "verbose_json"), Triple("timestamp_granularities[]", null, "word"))
+            val file = Triple("file", "audio.wav", "abc")
+            assertEquals(fixed + Triple("diarize", null, "true") + file, parts(TranscriptionOptions(5000)))
+            assertEquals("left out, not false", fixed + file, parts(TranscriptionOptions(16 * 60_000L, diarizeMaxMs = 15 * 60_000L)))
+            // One part each, and none longer than the 100 characters the reference allows.
+            val terms = listOf("키록", "가".repeat(100), "나".repeat(101), "용어, 집")
+            assertEquals(listOf(terms[0], terms[1], terms[3]), parts(TranscriptionOptions(5000, terms)).filter { it.first == "keyterms[]" }.map { it.third })
+        }
+    }
+
     @Test fun azure() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"combinedPhrases":[{"text":"one two"}],"phrases":[{"speaker":3,"words":[{"text":"one","offsetMilliseconds":20,"durationMilliseconds":50}]},{"text":"two","offsetMilliseconds":90,"durationMilliseconds":30}]}"""))
@@ -62,8 +87,12 @@ class MaiTranscribeClientTest {
             assertEquals("tok-123", req.getHeader("Ocp-Apim-Subscription-Key"))
             val body = req.body.readUtf8()
             assertPrivateUpload(req, body)
-            listOf("definition", "MAI-Transcribe-2.5", "timestamps", "diarization", "phraseList", "name=\"audio\"")
-                .forEach { assertTrue(body.contains(it)) }
+            assertTrue(body.contains("name=\"audio\""))
+            val definition = definition(body)
+            assertEquals(setOf("enhancedMode", "diarization", "phraseList"), definition.keys)
+            assertEquals("""{"enabled":true,"model":"MAI-Transcribe-2.5","modelOptions":{"timestamps":"word"}}""", definition["enhancedMode"].toString())
+            assertEquals("""{"enabled":true}""", definition["diarization"].toString())
+            assertEquals(1000, definition["phraseList"]!!.jsonObject["phrases"]!!.jsonArray.size)
         }
     }
 
@@ -75,10 +104,10 @@ class MaiTranscribeClientTest {
             assertEquals(MAI_TOO_LONG, tooLong?.message)
             assertNull(listener.ref)
             assertEquals(0, server.requestCount)
-            for (code in listOf(400,401,402,403,404,413,429,502,500)) {
+            for (code in listOf(400,401,402,403,404,408,409,413,415,422,429,451,500,502,503,504)) {
                 server.enqueue(MockResponse().setResponseCode(code))
                 val e = runCatching { client.transcribe(sampleAudio, TranscriptionOptions(5000), Submission()) }.exceptionOrNull() as EngineException
-                assertEquals(if (code == 500 || code == 502) Billing.UNKNOWN else Billing.NOT_BILLED, e.billing)
+                assertEquals(if (code >= 500 || code == 408) Billing.UNKNOWN else Billing.NOT_BILLED, e.billing)
                 assertEquals(code == 429, e.retryable)
             }
             val e = runCatching { client.resume("mai:x", null, Submission()) }.exceptionOrNull() as EngineException
@@ -122,7 +151,7 @@ class MaiTranscribeClientTest {
                 .exceptionOrNull() as EngineException
             assertEquals(Billing.UNKNOWN, failure.billing)
             assertFalse(failure.retryable)
-            assertEquals(TranscribeQueue.LOST_RESPONSE, failure.message)
+            assertEquals("MAI 서버 오류 (502). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.", failure.message)
             assertEquals(1, server.requestCount)
             val row = store.rows.single()
             assertTrue(row.interactionId!!.startsWith("mai:"))
@@ -130,10 +159,399 @@ class MaiTranscribeClientTest {
         }
     }
 
+    private fun definition(body: String): JsonObject =
+        Json.parseToJsonElement(Regex("""name="definition"[^{]*(\{.*\})\r\n--""").find(body)!!.groupValues[1]).jsonObject
+
+    private val limit = ModelCatalog.BUILTIN_MAI.diarizeMaxMs!!
+
+    @Test fun speakersAreAskedForAsTheOptionsAndTheModelSay() = runBlocking {
+        val cases = listOf(
+            TranscriptionOptions(limit, diarizeMaxMs = limit) to true,
+            TranscriptionOptions(60_000, diarizeMaxMs = null) to true,
+            TranscriptionOptions(60_000, diarizeMaxMs = 59_999) to false, // off by the options
+            TranscriptionOptions(0, diarizeMaxMs = limit) to false,
+        )
+        for (azure in listOf(false, true)) MockWebServer().use { server ->
+            for ((o, asked) in cases) assertEquals("$azure $o", asked, server.asksForSpeakers(azure, server.client(azure), o))
+            // The options allow it, the model does not.
+            val short = MaiTranscribeClient(OkHttpClient(), "tok-123", if (azure) MaiProvider.AZURE else MaiProvider.OPENROUTER, "https://speech.cognitiveservices.azure.com",
+                AudioPreparer(File(".")), server.url("/").toString().trimEnd('/'), ModelCatalog.BUILTIN_MAI.copy(diarizeMaxMs = 60_000))
+            assertTrue(server.asksForSpeakers(azure, short, TranscriptionOptions(60_000, diarizeMaxMs = null)))
+            assertFalse(server.asksForSpeakers(azure, short, TranscriptionOptions(60_001, diarizeMaxMs = null)))
+        }
+    }
+
+    private suspend fun MockWebServer.asksForSpeakers(azure: Boolean, client: MaiTranscribeClient, o: TranscriptionOptions): Boolean {
+        enqueue(MockResponse().setBody(if (azure) """{"combinedPhrases":[{"text":"하나"}]}""" else """{"text":"하나"}"""))
+        client.transcribe(sampleAudio, o, Submission())
+        val body = takeRequest().body.readUtf8()
+        return if (azure) definition(body).also { assertFalse("locales" in it || "modelOptions" in it) }.containsKey("diarization")
+        else Regex("""name="diarize"\r\n(?:.*\r\n)*?\r\ntrue\r\n""").containsMatchIn(body).also { assertEquals(it, "diarize" in body) }
+    }
+
+    private suspend fun MockWebServer.failure(client: MaiTranscribeClient, code: Int, body: String, o: TranscriptionOptions = TranscriptionOptions(5000)): EngineException {
+        enqueue(MockResponse().setResponseCode(code).setBody(body))
+        return runCatching { client.transcribe(sampleAudio, o, Submission()) }.exceptionOrNull() as EngineException
+    }
+
+    private fun refused(code: Int, said: String?) =
+        "MAI가 요청을 거절했습니다 ($code). 요금은 없는 것으로 처리했습니다. 되풀이되면 다른 전사 엔진을 골라 주세요." + said?.let { "\n서버 응답: $it" }.orEmpty()
+
+    @Test fun theServersReasonIsShownForEveryCode() = runBlocking {
+        MockWebServer().use { server ->
+            val c = server.client(true)
+            fun body(m: String) = """{"error":{"code":"InvalidRequest","message":"$m"}}"""
+            assertEquals(refused(400, "Unknown field enhancedMode.modelOptions.timestamps"), server.failure(c, 400, body("Unknown field enhancedMode.modelOptions.timestamps")).message)
+            assertEquals(refused(404, "No model microsoft/mai-transcribe-2.5"), server.failure(c, 404, body("No model microsoft/mai-transcribe-2.5")).message)
+            for (code in listOf(415, 422, 429)) {
+                val e = server.failure(c, code, body("why"))
+                assertEquals(if (code == 429) "MAI가 요청이 많아 거절했습니다 (429). 요금은 없는 것으로 처리했습니다. 잠시 뒤 다시 시도해 주세요.\n서버 응답: why" else refused(code, "why"), e.message)
+                assertEquals(Billing.NOT_BILLED, e.billing)
+                assertEquals(code == 429, e.retryable)
+            }
+            // The server may have run out of time after working on it: the text, the budget and the retry agree.
+            val slow = server.failure(c, 408, body("why"))
+            assertEquals("MAI 서버가 제시간에 끝내지 못했습니다 (408). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.\n서버 응답: why", slow.message)
+            assertEquals(Billing.UNKNOWN to false, slow.billing to slow.retryable)
+            assertEquals("MAI API 키와 권한을 확인해 주세요 (401).\n서버 응답: Access denied", server.failure(c, 401, body("Access denied")).message)
+            val late = server.failure(c, 504, body("The operation was aborted due to timeout"))
+            assertEquals("MAI 서버 오류 (504). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.\n서버 응답: The operation was aborted due to timeout", late.message)
+            assertEquals(Billing.UNKNOWN to false, late.billing to late.retryable)
+            // Only a code, the fields without "error" around them, a number for a code, and bodies that say nothing.
+            assertEquals(refused(422, "InvalidLocale"), server.failure(c, 422, """{"error":{"code":"InvalidLocale"}}""").message)
+            assertEquals(refused(400, "Invalid model"), server.failure(c, 400, """{"code":"InvalidRequest","message":"Invalid model"}""").message)
+            assertEquals(refused(400, "400"), server.failure(c, 400, """{"error":{"code":400,"message":""}}""").message)
+            for (nothing in listOf("", "<html>Bad Request</html>", "[]", """{"error":null}""", """{"error":{"message":{"a":1}}}"""))
+                assertEquals(refused(400, null), server.failure(c, 400, nothing).message)
+        }
+    }
+
+    /** Whatever the code: a text that speaks of money says what the budget does. */
+    @Test fun theTextAndTheBudgetAgree() {
+        for (code in 400..599) {
+            val text = MaiErrors.message(code, null, "tok-123", null)
+            if ("청구됐을 수" in text) assertEquals("$code", Billing.UNKNOWN, MaiErrors.billing(code))
+            if ("요금은 없는" in text) assertEquals("$code", Billing.NOT_BILLED, MaiErrors.billing(code))
+            if (MaiErrors.billing(code) == Billing.UNKNOWN) assertTrue("$code", MaiErrors.BILLED in text)
+        }
+    }
+
+    @Test fun nothingSecretComesBackInAMessage() = runBlocking {
+        val key = "sk-" + "or-v1-0123456789abcdef0123456789abcdef"
+        val audio = "UklGRiQAAABXQVZFZm10IBAAAAABAAEA".repeat(20)
+        fun client(server: MockWebServer) = MaiTranscribeClient(OkHttpClient(), key, preparer = AudioPreparer(File(".")), testBase = server.url("/").toString().trimEnd('/'))
+        MockWebServer().use { server ->
+            val c = client(server)
+            for (m in listOf(
+                "Incorrect key $key given", "Incorrect key ${key.take(14)}***${key.takeLast(4)} given", "Incorrect key ***${key.takeLast(8)} given",
+                "Authorization: Bearer $key is wrong", "Ocp-Apim-Subscription-Key=$key", "header 'authorization': 'Bearer ${"other-secret"}'",
+                "Cannot read https://acc.blob.core.windows.net/a.wav?sv=2024&sig=abc%2Bdef= now", "Cannot read acc.blob.core.windows.net/a?x=1&sig=abc%2Bdef", "signature=\"acc.blob.core.windows.net/a?sig=abc%2Bdef other-secret\"",
+                "Bad file $audio", "x".repeat(MaiErrors.MAX - 12) + " " + key, "${"단어 ".repeat(60)}$key",
+            )) for (code in listOf(400, 500)) {
+                val shown = server.failure(c, code, buildJsonObject { putJsonObject("error") { put("message", m) } }.toString()).message!!
+                for (secret in listOf("sk-or", "0123456", "89abcdef", "cdef", "other-secret", "blob.core", "sig=", "abc%2B", "UklGR")) assertFalse("$secret in $shown", secret in shown)
+                assertTrue(shown, shown.length < MaiErrors.MAX + 80)
+            }
+        }
+    }
+
+    /** Made-up values in every shape an authorization may come back in. None of [SECRETS] may be shown (or stored, or backed up: it is the same text). */
+    @Test fun noPartOfAnAuthorizationWithSeveralFieldsComesBack() = runBlocking {
+        val secrets = listOf("Garam", "f00dcafe", "AKIA0", "20261224", "host;x-date", "beefbeef", "c2VjcmV0", "n0nce", "0pAque", "s3ss10n", "tail99")
+        val digest = """Digest username="Garam", realm="stt", nonce="n0nce1", uri="/v1", response="f00dcafe12", opaque="0pAque""""
+        val aws = "AWS4-HMAC-SHA256 Credential=AKIA0/20261224/east/stt, SignedHeaders=host;x-date, Signature=beefbeef01"
+        val said = buildList {
+            for (v in listOf(digest, aws, "Basic c2VjcmV0", "Bearer " + "c2VjcmV0", "HMAC Credential=AKIA0&Signature=beefbeef01", "SharedKey acc:c2VjcmV0", "MAC id=\"AKIA0\", mac=\"beefbeef\"", "Negotiate c2VjcmV0")) {
+                add("Bad header Authorization: $v"); add("bad header AUTHORIZATION=$v, x=tail99"); add("bad header proxy-authorization : $v")
+                add("Bad request {\"headers\":{\"Authorization\":\"$v\",\"Cookie\":\"sid=s3ss10n\"}}")
+                add("Bad request {\\\"authorization\\\": \\\"${v.replace("\"", "\\\"")}\\\"}")
+                add("Bad header\nAuthorization: ${v.replace(", ", ",\n\t")}\nHost: tail99"); add("Bad header Authorization:\r\n $v")
+                add("Bad value $v"); add("bad value ${v.uppercase()}"); add("bad value ${v.lowercase()}")
+            }
+            add("Bad: Credential=AKIA0/20261224, Signature = beefbeef01"); add("Bad: \"signature\": \"beefbeef01\", \"nonce\":\"n0nce1\""); add("Bad Set-Cookie: sid=s3ss10n; Path=/"); add("Bad X-Amz-Security-Token: s3ss10n")
+            // The cut comes last: the start of a value right at the limit is not left behind.
+            for (n in MaiErrors.MAX - 40..MaiErrors.MAX) add("가".repeat(n) + " Authorization: $digest")
+        }
+        MockWebServer().use { server ->
+            val c = server.client()
+            for (m in said) for (code in listOf(400, 401, 500)) {
+                val shown = server.failure(c, code, buildJsonObject { putJsonObject("error") { put("message", m) } }.toString()).message!!
+                for (x in secrets) assertFalse("$x in $shown", x.lowercase() in shown.lowercase())
+            }
+        }
+        // What was wrong is still told.
+        for (plain in listOf("Unknown field keyterms[]", "Missing Authorization header", "The basic plan has no diarization", "Invalid signature", "Invalid value for timestamp_granularities: segment"))
+            assertEquals(plain, MaiErrors.clean(plain, "tok-123"))
+        assertEquals("Bad header (가림)", MaiErrors.clean("Bad header Authorization: $digest", "tok-123"))
+    }
+
+    /** OpenRouter's error with [metadata] as documented; [message] is what its API reference shows for a provider's error. */
+    private fun passedOn(metadata: String, message: String? = "Provider returned error") =
+        """{"error":{"code":400,${message?.let { "\"message\":${JsonPrimitive(it)}," }.orEmpty()}"metadata":$metadata}}"""
+
+    private fun raw(text: String) = """{"raw":${JsonPrimitive(text)},"provider_name":"Azure"}"""
+
+    @Test fun theProvidersOwnReasonIsShown() = runBlocking {
+        val inner = """{"error":{"code":"InvalidAudio","message":"Too many channels"}}"""
+        val cases = listOf(
+            // The provider's answer as text, as an object, and as plain words.
+            passedOn(raw(inner)) to "Too many channels",
+            passedOn("""{"raw":$inner}""") to "Too many channels",
+            passedOn(raw("Too many channels")) to "Too many channels",
+            passedOn(raw("[InvalidAudio] Too many channels")) to "[InvalidAudio] Too many channels",
+            // error.message, message, error.code, code.
+            passedOn("""{"raw":{"code":"d","message":"b","error":{"code":"c","message":"a"}}}""") to "a",
+            passedOn("""{"raw":{"code":"d","message":"b","error":{"code":"c"}}}""") to "b",
+            passedOn("""{"raw":{"code":"d","error":{"code":"c","message":" "}}}""") to "c",
+            passedOn("""{"raw":{"code":"d","error":null}}""") to "d",
+            // The outer message is kept when it says something, and the same words are said once.
+            passedOn(raw(inner), "Invalid request") to "Too many channels / Invalid request",
+            passedOn(raw(inner), "too many channels.") to "Too many channels",
+            passedOn(raw(inner), "Azure: Too many channels (stereo)") to "Azure: Too many channels (stereo)",
+            passedOn(raw("Provider returned error")) to "Provider returned error",
+            passedOn(raw(inner), null) to "Too many channels",
+            // Only the provider's code. The second is the example in the documentation.
+            passedOn("""{"provider_code":"InvalidAudio"}""") to "Provider returned error / InvalidAudio",
+            passedOn("""{"error_type":"rate_limit_exceeded","provider_code":"rate_limited"}""", "Rate limit exceeded") to "Rate limit exceeded / rate_limited",
+            passedOn("""{"provider_code":"InvalidAudio"}""", "InvalidAudio: stereo") to "InvalidAudio: stereo",
+            passedOn("""{"provider_code":"InvalidAudio"}""", null) to "InvalidAudio",
+            passedOn("""{"raw":"","provider_code":"InvalidAudio"}""") to "Provider returned error / InvalidAudio",
+            passedOn("""{"raw":$inner,"provider_code":"InvalidAudio"}""") to "Too many channels",
+        )
+        MockWebServer().use { server ->
+            val c = server.client()
+            for ((body, said) in cases) assertEquals(body, refused(400, said), server.failure(c, 400, body).message)
+        }
+    }
+
+    @Test fun whatCannotBeReadInTheProvidersAnswerIsNotShown() = runBlocking {
+        val audio = "UklGRiQAAABXQVZFZm10IBAAAAABAAEA"
+        val unreadable = listOf(
+            "null", "[]", "5", "true", "{}", "\"\"", "\"  \"", """["$audio"]""", """{"error":"$audio"}""", """{"message":{"audio":"$audio"}}""", """{"audio":"$audio","detail":"$audio"}""",
+        ) + listOf(
+            "<html><body>502 $audio</body></html>", "<!DOCTYPE html>\n<p>x", "upstream said <HTML>$audio", "{\"error\":{\"message\":\"Bad $audio", "[{\"message\":\"$audio\"}]", "{$audio",
+            "RIFF\u0000\u0001WAVEfmt data", "RIFF\uFFFD\uFFFD data", audio, audio.repeat(1500), "[".repeat(30_000), "{\"a\":".repeat(9_000), "a/".repeat(30_000),
+        ).map { JsonPrimitive(it).toString() }
+        MockWebServer().use { server ->
+            val c = server.client()
+            val start = System.nanoTime()
+            for (r in unreadable) {
+                assertEquals(r.take(80), refused(400, "Provider returned error"), server.failure(c, 400, passedOn("""{"raw":$r}""")).message)
+                // The code is still there to tell.
+                assertEquals(r.take(80), refused(400, "Provider returned error / InvalidAudio"), server.failure(c, 400, passedOn("""{"raw":$r,"provider_code":"InvalidAudio"}""")).message)
+            }
+            for (m in listOf("null", "[]", "\"x\"", "{}", """{"provider_code":null}""", """{"provider_code":{"a":1}}""")) assertEquals(m, refused(400, "Provider returned error"), server.failure(c, 400, passedOn(m)).message)
+            // The whole answer is broken, or longer than what is read of it.
+            for (body in listOf(passedOn(raw("Too short")).dropLast(3), passedOn(raw("why ".repeat(20_000))))) assertEquals(refused(400, null), server.failure(c, 400, body).message)
+            assertTrue("a long answer holds nothing up", System.nanoTime() - start < 20_000_000_000)
+        }
+    }
+
+    @Test fun nothingSecretComesBackFromTheProvidersAnswer() {
+        val key = "sk-" + "or-v1-0123456789abcdef0123456789abcdef"
+        val digest = """Digest username="Garam", realm="stt", nonce="n0nce1", response="f00dcafe12", opaque="0pAque""""
+        val aws = "AWS4-HMAC-SHA256 Credential=AKIA0/20261224/east/stt, SignedHeaders=host;x-date, Signature=beefbeef01"
+        val audio = "UklGRiQAAABXQVZFZm10IBAAAAABAAEA".repeat(20)
+        val secrets = listOf("sk-or", "0123456", "89abcdef", "Garam", "f00dcafe", "n0nce", "0pAque", "AKIA0", "20261224", "beefbeef", "blob.core", "sig=", "abc%2B", "UklGR")
+        val said = listOf(
+            "Incorrect key $key given", "Incorrect key ${key.take(14)}***${key.takeLast(4)} given", "Bad header Authorization: $digest", "Bad header Authorization: $aws", "Bad value $digest", "Bad value $aws",
+            "Cannot read https://acc.blob.core.windows.net/a.wav?sv=2024&sig=abc%2Bdef= now", "Cannot read acc.blob.core.windows.net/a?x=1&sig=abc%2Bdef", "Bad file $audio",
+        ) + (MaiErrors.MAX / 2 - 40..MaiErrors.MAX / 2 + 5).map { "가".repeat(it) + " $key" } + (MaiErrors.MAX - 40..MaiErrors.MAX).map { "가".repeat(it) + " Authorization: $digest" } +
+            // Where the reading of a long answer ends.
+            (3950..4000 step 3).map { "Authorization: x ".padEnd(it, '가') + " $key tail" } + (3950..4000 step 3).map { "가 ".repeat(2000).take(it) + key }
+        // Without a server: the text is the one the client throws, and there are thousands of bodies.
+        fun shown(body: String) = MaiErrors.message(400, body, key, null)
+        fun check(body: String, what: String) {
+            val shown = shown(body)
+            for (x in secrets) assertFalse("$x in $shown ($what)", x.lowercase() in shown.lowercase())
+            assertTrue(shown, shown.substringAfter(MaiErrors.SERVER).length <= MaiErrors.MAX)
+        }
+        for (m in said) {
+            val v = JsonPrimitive(m).toString()
+            val answer = """{"error":{"code":"x","message":$v}}"""
+            for (outer in listOf("Provider returned error", "Invalid request", "why ".repeat(100), m)) {
+                check(passedOn(raw(m), outer), "text"); check(passedOn(raw(answer), outer), "JSON in text"); check(passedOn("""{"raw":$answer}""", outer), "object")
+                check(passedOn("""{"provider_code":$v}""", outer), "code"); check(passedOn(raw(answer.dropLast(2)), outer), "broken")
+            }
+            // Fields that are not a reason are not looked at.
+            assertEquals(refused(400, "Too short"), shown(passedOn("""{"raw":{"message":"Too short","request":{"headers":{"Authorization":$v}},"details":$v}}""")))
+        }
+        // What is hidden in one of the two takes nothing from the other.
+        assertEquals(refused(400, "Bad header (가림) / Invalid request"), shown(passedOn(raw("Bad header Authorization: $digest"), "Invalid request")))
+        assertEquals(refused(400, "Too short / Bad header (가림)"), shown(passedOn(raw("Too short"), "Bad header Authorization: $digest")))
+    }
+
+    /** The ways a short value may stand next to the name of its field, with either separator. */
+    private fun named(value: String): List<String> = buildList {
+        for (name in listOf("sig", "token", "SIG", "Token", "signature", "access_token", "accessToken", "id_token", "session-token", "auth-token", "subscription-key", "x_sig", "apiKey", "api_key", "key", "secret", "client_secret", "password", "nonce", "mac", "response"))
+            for (sep in listOf("=", ":")) {
+                for (gap in listOf(sep, " $sep", "$sep ", " $sep  ", "$sep\n")) add("Bad request $name$gap$value now")
+                add("Bad request $name$sep\"$value\" now"); add("Bad request $name$sep '$value' now"); add("Bad request '$name' $sep \"x $value\" now")
+                add("Bad request {\"$name\"$sep\"$value\"} now"); add("Bad request {\"a\":1, \"$name\" $sep \"$value\"} now"); add("Bad request {\\\"$name\\\"$sep \\\"$value\\\"} now")
+                add("Bad request {\"$name\"$sep[\"$value\"]} now"); add("Bad request $name$sep Basic $value now"); add("Bad request ($name)$sep $value now")
+            }
+    }
+
+    @Test fun aNamedValueIsHiddenHoweverShort() {
+        for (value in listOf("q", "q7", "q7Z", "q7Zv", "q7Zvx", "9", "q7Zvx-9q7Zvx-9q7Zvx-9q7Zvx-9q7Zvx")) for (m in named(value)) {
+            val shown = MaiErrors.clean(m, "tok-123")
+            assertTrue("$m -> $shown", shown.startsWith("Bad request ") && "(가림)" in shown && (shown.endsWith(" now") || "api" in m)) // "api-key: …" is a header: all after it goes
+            assertFalse("$m -> $shown", Regex("(?<![A-Za-z])" + Regex.escape(value) + "(?![A-Za-z])").containsMatchIn(shown))
+        }
+        for (plain in listOf("Too many channels", "locale 'xx' is not supported", "Unsupported response_format: verbose_json", "Invalid value for timestamp_granularities: segment", "max_tokens: 5 is too small",
+            "Unknown field keyterms[]: must be a list", "Invalid token", "The key is missing", "Audio too long: 2778 s, limit: 1200 s", "monkey: not a language"))
+            assertEquals(plain, MaiErrors.clean(plain, "tok-123"))
+    }
+
+    /** Not the text alone: what the worker stores of it, what is read back for the screen, and every object of a backup. */
+    @Test fun noShortValueIsStoredShownOrBackedUp() = runBlocking {
+        // Letters that nothing else here has, so that finding one means it came through.
+        val marks = listOf("Ж", "ЖЩ", "ЖЩЮ", "ЖЩЮЭ", "ЖЩЮЭЫ")
+        val bodies = marks.flatMap(::named).flatMap { m ->
+            val v = JsonPrimitive(m)
+            listOf(passedOn(raw(m)), passedOn("""{"raw":{"error":{"message":$v}}}"""), passedOn(raw("""{"error":{"code":"x","message":$v}}""")), passedOn("""{"raw":{"code":$v}}"""),
+                passedOn("""{"provider_code":$v}"""), passedOn("{}", m), passedOn(raw("Too short"), m))
+        }
+        MockWebServer().use { server ->
+            val c = server.client()
+            // The server's way for a few, the function that it ends in for all.
+            for (body in bodies.filterIndexed { i, _ -> i % 199 == 0 }) assertEquals(MaiErrors.message(400, body, "tok-123", null), server.failure(c, 400, body).messageKo)
+        }
+        val reasons = bodies.map { MaiErrors.message(400, it, "tok-123", null) }.distinct()
+        val dir = kotlin.io.path.createTempDirectory("kirok-reason").toFile()
+        try {
+            val file = File(dir, "app.db")
+            val db = BackupTestDb(file)
+            reasons.forEachIndexed { i, reason -> BackupSamples.recording(db, i + 1L, state = "NEEDS_ACTION", reason = reason) }
+            val stored = db.query("SELECT stateReason FROM recordings ORDER BY id").map { it["stateReason"] as String }
+            assertEquals(reasons, stored)
+            val stage = io.github.stopthinkingman.kirok.data.backup.ObjectStaging(File(dir, "stage").apply { mkdirs() })
+            val exporter = io.github.stopthinkingman.kirok.data.backup.BackupExporter(db, stage, { null }, emptyList(), includePhotos = false, includeVoice = true)
+            val (units, globals) = io.github.stopthinkingman.kirok.data.backup.BackupSnapshots.exportAll(exporter, emptyMap())
+            val objects = (units.map { it.ref.objectSha } + globals.all()).map { io.github.stopthinkingman.kirok.data.backup.BackupFormat.gunzip(stage.file(it).inputStream()) }
+            assertEquals(reasons.size, units.size)
+            assertTrue("the reason is in the backup", objects.any { "Bad request" in it })
+            db.close()
+            // The notification has the stored text itself; the screen has it in two parts.
+            val shown = stored.flatMap { s -> io.github.stopthinkingman.kirok.ui.common.ReasonText.of(s).let { listOfNotNull(it.guide, it.server) } }
+            val bytes = String(file.readBytes(), Charsets.UTF_8)
+            for (letter in "ЖЩЮЭЫ") {
+                for (t in reasons + shown + objects) assertFalse("$letter in ${t.take(400)}", letter in t)
+                assertFalse("$letter in the database file", letter in bytes)
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun aLongReasonOfTheProviderLeavesRoomForTheOther() {
+        fun reason(raw: String, message: String) = MaiErrors.reason(passedOn(raw(raw), message), "tok-123")!!
+        val long = "가나다 ".repeat(300)
+        val other = "why ".repeat(300)
+        assertEquals(MaiErrors.MAX, reason(long, "Provider returned error").length)
+        reason(long, "Invalid request").let { assertEquals(MaiErrors.MAX, it.length); assertTrue(it, it.startsWith("가나다") && it.endsWith("… / Invalid request")) }
+        reason("Too short", other).let { assertEquals(MaiErrors.MAX, it.length); assertTrue(it, it.startsWith("Too short / why") && it.endsWith("…")) }
+        reason(long, other).let { assertTrue(it, it.length in MaiErrors.MAX - 1..MaiErrors.MAX && it.startsWith("가나다") && "… / why" in it && it.endsWith("…")) }
+    }
+
+    /** Only the HTTP status counts, whatever the provider's own code says. */
+    @Test fun theProvidersCodeChangesNothingAboutMoneyAndRetries() = runBlocking {
+        MockWebServer().use { server ->
+            val c = server.client()
+            for (code in listOf(400, 403, 408, 422, 429, 500, 502, 504, 524, 529)) for (inner in listOf(400, 408, 429, 500)) {
+                val e = server.failure(c, code, passedOn("""{"provider_code":"$inner","raw":{"error":{"code":$inner,"message":"why"}}}"""))
+                assertEquals("$code $inner", MaiErrors.billing(code) to (code == 429), e.billing to e.retryable)
+                assertTrue(e.message, e.message!!.endsWith("\n서버 응답: why"))
+            }
+        }
+    }
+
+    @Test fun theReasonIsShortenedAndTheHintIsNot() = runBlocking {
+        val hint = MaiSpeakers.hint(MaiSpeakers.PHONE_READY_MAX_MS + 1, MaiSpeakers.Phone(on = true, model = false, fits = true))!!
+        val long = """{"error":{"message":"${"가나다 ".repeat(200)}"}}"""
+        val o = TranscriptionOptions(MaiSpeakers.PHONE_READY_MAX_MS + 1, diarizeMaxMs = limit, speakerHint = hint)
+        assertEquals(MaiErrors.MAX, MaiErrors.reason(long, "tok-123")!!.length)
+        for (azure in listOf(false, true)) MockWebServer().use { server ->
+            val c = server.client(azure)
+            for (code in listOf(400, 404, 408, 422, 429, 500, 502, 503, 504)) {
+                val said = server.failure(c, code, long, o).message!!
+                // What to do is whole and comes first; the server's words are what is shortened.
+                assertEquals("$code", code in listOf(408, 500, 503), said.substringBefore(MaiErrors.SERVER).endsWith(". $hint"))
+                assertEquals("$code", MaiErrors.MAX, said.substringAfter(MaiErrors.SERVER).length)
+                assertFalse("$code", ".." in said)
+                // Speakers were not asked for: nothing to say about them.
+                assertFalse("$code", hint in server.failure(c, code, long, o.copy(diarizeMaxMs = 1)).message!!)
+                assertFalse("$code", "화자" in server.failure(c, code, long, o.copy(speakerHint = null)).message!!)
+            }
+        }
+    }
+
+    @Test fun theHintIsForThoseWhoCanChangeTheNextRequest() {
+        val long = MaiSpeakers.PHONE_READY_MAX_MS + 1
+        fun hint(on: Boolean, model: Boolean, fits: Boolean = true, ms: Long = long) = MaiSpeakers.hint(ms, MaiSpeakers.Phone(on, model, fits))
+        assertEquals("기기 내 화자 분리 모델을 받은 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = true, model = false))
+        assertEquals("설정의 \"화자가 없는 녹음은 이 기기에서 화자 분리\"를 켠 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = false, model = true))
+        assertEquals("기기 내 화자 분리 모델을 받고 설정의 \"화자가 없는 녹음은 이 기기에서 화자 분리\"를 켠 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = false, model = false))
+        assertNull(hint(on = true, model = true))
+        for (on in listOf(true, false)) for (model in listOf(true, false)) {
+            assertNull(hint(on, model, fits = false))
+            assertNull(hint(on, model, ms = MaiSpeakers.PHONE_READY_MAX_MS))
+        }
+    }
+
+    @Test fun anUnreadableAnswerIsNotALostOneAndIsNeverSentAgain() = runBlocking {
+        for (azure in listOf(false, true)) for (body in listOf("", "{}", "<html>", """{"text":"","words":[]}""", """{"combinedPhrases":[{"text":""}],"phrases":[]}""",
+            """{"text":"x","words":[{"word":"x","start":"soon"}]}""".takeIf { !azure } ?: """{"phrases":[{"text":"x","offsetMilliseconds":"soon"}]}""")) MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(body))
+            val store = BudgetLedgerTest.FakeStore()
+            val ledger = io.github.stopthinkingman.kirok.data.budget.BudgetLedger(store)
+            ledger.reserve(1, 60000, 10000, 1, 1667)
+            val listener = object : TranscribeListener {
+                override suspend fun onInteractionCreated(interactionId: String) { ledger.confirm(1, interactionId, 60000, 1667, 1) }
+            }
+            val e = runCatching { server.client(azure).transcribe(sampleAudio, TranscriptionOptions(60000), listener) }.exceptionOrNull() as EngineException
+            assertEquals("MAI가 보낸 전사 결과가 비었거나 읽을 수 없습니다. 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.", e.message)
+            assertEquals(Billing.UNKNOWN to false, e.billing to e.retryable)
+            assertEquals(1, server.requestCount)
+            assertEquals(1667L, store.rows.single().costMicros)
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"text":"${"가".repeat(5000)}"}""").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val e = runCatching { server.client().transcribe(sampleAudio, TranscriptionOptions(5000), Submission()) }.exceptionOrNull() as EngineException
+            assertEquals(TranscribeQueue.LOST_RESPONSE to Billing.UNKNOWN, e.message to e.billing)
+        }
+    }
+
+    @Test fun aServerErrorIsSentOnceEvenWhenItAsksForMore() = runBlocking {
+        for (azure in listOf(false, true)) for (code in listOf(408, 500, 502, 503, 504)) MockWebServer().use { server ->
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(code).setHeader("Retry-After", "0")) }
+            val e = runCatching { server.client(azure).transcribe(sampleAudio, TranscriptionOptions(5000), Submission()) }.exceptionOrNull() as EngineException
+            assertFalse("$code", e.retryable)
+            assertEquals("$code", 1, server.requestCount)
+        }
+    }
+
+    @Test fun timesMayBeDecimal() {
+        fun azure(at: String, long: String) = parseStt(Json.parseToJsonElement(
+            """{"combinedPhrases":[{"text":"하나"}],"phrases":[{"speaker":1,"words":[{"text":"하나","offsetMilliseconds":$at,"durationMilliseconds":$long}]}]}""").jsonObject, SttEngineId.MAI_2_5, true).words.single()
+        assertEquals(1235L to 1335L, azure("1234.5", "100.25").let { it.startMs to it.endMs })
+        assertEquals(1234L to 1334L, azure("1234", "\"100\"").let { it.startMs to it.endMs })
+        assertEquals(2_000L, azure("2.0E3", "0").startMs)
+        val word = parseStt(Json.parseToJsonElement("""{"text":"x","words":[{"word":"x","start_ms":10.6,"end_ms":20.4}]}""").jsonObject, SttEngineId.MAI_2_5).words.single()
+        assertEquals(11L to 20L, word.startMs to word.endMs)
+    }
+
+    @Test fun onlyMicrosoftsHostsGetTheKey() {
+        val at = "@"
+        for (good in listOf("https://a.cognitiveservices.azure.com", "https://my-res1.services.ai.azure.com", "https://my-res1.services.ai.azure.com/")) assertTrue(good, validAzureEndpoint(good))
+        for (bad in listOf("http://a.services.ai.azure.com", "https://evil-services.ai.azure.com.example.com", "https://evil-services.ai.azure.com", "https://a.services.ai.azure.com.example.com",
+            "https://user${at}a.services.ai.azure.com", "https://a.services.ai.azure.com${at}example.com", "https://user:pw${at}a.cognitiveservices.azure.com", "https://services.ai.azure.com", "https://a.b.services.ai.azure.com",
+            "https://example.com/a.services.ai.azure.com", "https://example.com#.services.ai.azure.com", "https://a.services.ai.azure.com:8443", "https://a.services.ai.azure.com/api/projects/p",
+            "https://a.servicesxai.azure.com", "https://a.services.ai.azure.com\nx", " https://a.services.ai.azure.com", "a.services.ai.azure.com", "")) assertFalse(bad, validAzureEndpoint(bad))
+    }
+
 }
 
 internal fun assertPrivateUpload(request: RecordedRequest, body: String) {
-    assertFalse("010-1234-5678" in request.headers.toString() + body)
+    assertFalse("010-0000-0000" in request.headers.toString() + body)
     assertFalse(sampleAudio.displayName in request.headers.toString() + body)
     assertTrue("filename=\"audio.wav\"" in body)
 }

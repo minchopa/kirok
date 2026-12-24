@@ -1,10 +1,13 @@
 package io.github.stopthinkingman.kirok.worker
 
 import io.github.stopthinkingman.kirok.network.stt.*
+import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizeStep
 import io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceJobSteps
+import io.github.stopthinkingman.kirok.worker.TranscribePass.Outcome
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
@@ -31,12 +34,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
 /**
  * The single serial transcription queue ([TranscribeQueue.UNIQUE_NAME]). Each run drains every runnable
- * recording one at a time: sweep orphaned remote uploads → for each recording: budget reservation →
+ * recording one at a time ([TranscribePass], with speaker separation beside it): sweep orphaned remote uploads → for each recording: budget reservation →
  * cellular size check → upload + transcribe (or resume polling) → chain [SummarizeWorker].
  *
  * Serial processing (plus a process-wide [Mutex] as a second guard against overlapping runs) removes the
@@ -46,58 +48,99 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
     private val g = context.graph
 
+    private val notice = RunNotice { n ->
+        try {
+            setForeground(foregroundInfo(n))
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // ForegroundServiceStartNotAllowedException etc.: continue as a normal background job.
+            false
+        }
+    }
+
     private class FolderDisabled : Exception()
-    private enum class Outcome { DONE, RETRY, DEFERRED, DEFERRED_NETWORK, DEFERRED_CHARGE }
 
     override suspend fun doWork(): Result = RUN_LOCK.withLock {
         val s = g.settings.current()
         // §6.4 ①: a restore is writing the DB; it re-arms the queue when it ends.
         if (s.restoreInProgress) return@withLock Result.success()
         sweepOrphanedRemoteFiles(s)
+        TranscribePass(DiarizeStep.HEAVY, TranscribePass.REQUESTS, Queue()).run()
+        Result.success()
+    }
 
-        val attempted = mutableSetOf<Long>()
-        var waitingForWifi = false
-        var waitingForNetwork = false
-        var waitingForCharge = false
-        while (true) {
-            val candidates = g.recordings.inStates(*TranscribeQueue.RUNNABLE.toTypedArray())
-            val rec = TranscribeQueue.next(candidates, attempted, System.currentTimeMillis()) ?: break
-            attempted += rec.id
+    private inner class Queue : TranscribePass.Env {
+        override suspend fun next(attempted: Set<Long>): Long? =
+            TranscribeQueue.next(g.recordings.inStates(*TranscribeQueue.RUNNABLE.toTypedArray()), attempted, System.currentTimeMillis())?.id
+
+        override suspend fun process(id: Long, busy: () -> Boolean): Outcome {
+            val rec = g.recordings.get(id) ?: return Outcome.DONE
             val settings = g.settings.current()
-            val outcome = try {
-                processOne(rec, settings)
+            return try {
+                processOne(rec, settings, busy)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Never let one bad recording fail the whole queue (it would be re-picked first forever).
                 handleUnexpected(rec, settings, e)
+            } catch (e: OutOfMemoryError) {
+                // A separation may hold a whole recording in memory meanwhile, and must not be stopped by this.
+                handleUnexpected(rec, settings, IllegalStateException(e))
+            } finally {
+                notice.transcribed()
             }
-            if (outcome == Outcome.DEFERRED) waitingForWifi = true
-            if (outcome == Outcome.DEFERRED_NETWORK) waitingForNetwork = true
-            if (outcome == Outcome.DEFERRED_CHARGE) waitingForCharge = true
         }
-        // Computed after the pass: due RETRYING rows held for Wi-Fi are QUEUED now and arm no timer (W4).
-        val retryDelay = TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis())
-        for (wake in NetworkHold.afterTranscribePass(waitingForWifi, retryDelay)) when (wake) {
-            NetworkHold.Wake.TRANSCRIBE_RETRY -> WorkScheduler.scheduleTranscribeRetry(applicationContext, maxOf(retryDelay ?: 0L, 1_000L))
-            NetworkHold.Wake.TRANSCRIBE_WIFI -> WorkScheduler.scheduleTranscribeOnWifi(applicationContext, g.settings.current().wifiOnly)
-            else -> Unit
+
+        /** The service of this run is still up: transcripts without speakers go on right here. */
+        override suspend fun separate() = try {
+            g.separation.drain(this@TranscribeWorker, notice::separating)
+        } finally {
+            notice.separated()
         }
-        if (waitingForNetwork) WorkScheduler.scheduleTranscribeOnConnected(applicationContext)
-        if (waitingForCharge) WorkScheduler.scheduleTranscribeOnCharging(applicationContext)
-        Result.success()
+
+        override suspend fun putOff(outcomes: Set<Outcome>) {
+            // Computed after the pass: due RETRYING rows held for Wi-Fi are QUEUED now and arm no timer (W4).
+            val retryDelay = TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis())
+            for (wake in NetworkHold.afterTranscribePass(Outcome.DEFERRED in outcomes, retryDelay)) when (wake) {
+                NetworkHold.Wake.TRANSCRIBE_RETRY -> WorkScheduler.scheduleTranscribeRetry(applicationContext, maxOf(retryDelay ?: 0L, 1_000L))
+                NetworkHold.Wake.TRANSCRIBE_WIFI -> WorkScheduler.scheduleTranscribeOnWifi(applicationContext, g.settings.current().wifiOnly)
+                else -> Unit
+            }
+            if (Outcome.DEFERRED_NETWORK in outcomes) WorkScheduler.scheduleTranscribeOnConnected(applicationContext)
+            if (Outcome.DEFERRED_CHARGE in outcomes) WorkScheduler.scheduleTranscribeOnCharging(applicationContext)
+        }
+
+        override suspend fun waiting(ids: Set<Long>) {
+            ids.forEach { sayWaiting(it) }
+            // Without the service the system would end this wait after ten minutes.
+            notice.waiting(ids.size)
+        }
     }
 
-    private suspend fun processOne(rec: RecordingEntity, s: AppSettings): Outcome {
-        val id = rec.id
-        if (TranscribeQueue.submissionUnknown(rec)) return needsAction(rec, s, TranscribeQueue.LOST_RESPONSE)
+    /** Only the words: the state and, for a retry, its time stay. */
+    private suspend fun sayWaiting(id: Long) {
+        val row = g.recordings.get(id) ?: return
+        if (row.deletedAtMs == null && TranscribeQueue.isRunnable(row) && row.stateReason != TranscribePass.WAITS) {
+            g.recordings.explain(id, row.state, TranscribePass.WAITS)
+        }
+    }
+
+    private suspend fun processOne(row: RecordingEntity, s: AppSettings, busy: () -> Boolean): Outcome {
+        val id = row.id
+        if (TranscribeQueue.submissionUnknown(row)) return needsAction(row, s, TranscribeQueue.LOST_RESPONSE)
+        // First of all: the engine, its limits, the budget and speaker separation all go by the length.
+        val rec = TranscribeQueue.withDuration(row, ::measureDuration) { ms ->
+            g.recordings.update(id) { if (it.durationMs > 0) it else it.copy(durationMs = ms) }
+        }
         val engine = rec.interactionId?.let(EngineRef::engineOf) ?: s.resolveEngine(rec.durationMs)
             ?: return needsAction(rec, s, requireNotNull(s.transcribeNotReadyReason))
         if (engine != SttEngineId.ON_DEVICE && !s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
         // Remote engines need a network before any upload/budget reservation; on-device is network-independent.
         if (engine != SttEngineId.ON_DEVICE && !NetworkGate.isConnected(applicationContext)) return Outcome.DEFERRED_NETWORK
         if (engine == SttEngineId.ON_DEVICE && s.onDeviceChargeOnly && !io.github.stopthinkingman.kirok.util.BatteryState.isCharging(applicationContext)) {
-            g.recordings.transition(rec.id, rec.state, "충전 중 대기 중")
+            g.recordings.transition(rec.id, rec.state, "충전기를 연결하면 전사합니다")
             return Outcome.DEFERRED_CHARGE
         }
         val client = g.engine(engine, s)
@@ -109,6 +152,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (rec.durationMs > (client.caps.maxAudioMs ?: Long.MAX_VALUE)) return needsAction(rec, s, MAI_TOO_LONG)
         // A stale negative capability is refreshed by the live health check before every local POST.
         client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED }?.let { return needsAction(rec, s, it) }
+        // Before anything is claimed: the row stays as it is, and recordings for other engines go first.
+        if (engine == SttEngineId.ON_DEVICE && busy()) {
+            if (DiarizeStep.HEAVY.isLocked) sayWaiting(id)
+            return Outcome.WAITS_FOR_SEPARATION
+        }
         val rate = s.effectiveMicrosPerMinute(engine)
         val estimate = BudgetGuard(rate).estimateMicros(rec.durationMs)
         // Size limits and length headers use the real length: rec.sizeBytes can be 0 or stale. It is not written back
@@ -142,11 +190,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             g.recordings.confirmCharge(id, rec.interactionId!!, rec.durationMs, estimate)
         }
 
-        try {
-            setForeground(foregroundInfo(rec.displayName, engine == SttEngineId.ON_DEVICE))
-        } catch (_: Exception) {
-            // ForegroundServiceStartNotAllowedException etc.: continue as a normal background job.
-        }
+        notice.transcribing(rec.displayName, engine == SttEngineId.ON_DEVICE)
 
         val onDeviceEta = (client as? io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine)?.estimateNote(rec.durationMs)
         val listener = object : TranscribeListener {
@@ -173,6 +217,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 if (engine == SttEngineId.GEMINI) checkNotNull(g.recordings.transition(id, RecordingState.TRANSCRIBING))
             }
 
+            /** Or the next run would take the row for one whose answer was lost. */
+            override suspend fun onNotSubmitted() { g.recordings.holdForWifi(id)?.let { g.recordings.explain(id, it.state, null) } }
+
             override suspend fun onInteractionCreated(interactionId: String) {
                 // Persist id + charge in one transaction: after a crash/reboot we only poll, never re-upload
                 // or re-bill, and the budget always sees the cost.
@@ -194,6 +241,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             open = { openAudio(rec) },
             uri = rec.mediaUri,
         )
+        val phone = if (engine == SttEngineId.MAI_2_5) g.separation.phone(rec.durationMs) else null
         val options = TranscriptionOptions(
             durationMs = rec.durationMs,
             customVocabulary = VocabularyMerger.merge(
@@ -201,7 +249,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 if (client.caps.maxVocabulary == 0 || resuming) emptyList() else if (s.glossaryMigrated) io.github.stopthinkingman.kirok.data.glossary.GlossaryRules.vocabulary(g.glossary.all()) else s.vocabulary,
                 max = client.caps.maxVocabulary,
             ),
-            diarizeMaxMs = client.caps.diarizeMaxMs,
+            diarizeMaxMs = if (phone != null) MaiSpeakers.maxMs(client.caps.diarizeMaxMs, phone) else client.caps.diarizeMaxMs,
+            speakerHint = phone?.let { MaiSpeakers.hint(rec.durationMs, it) },
         )
         return try {
             val transcript: Transcript = if (resuming) {
@@ -229,7 +278,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 else client.transcribe(audio, options, listener)
             }
             transcript.usageMicros?.let { g.recordings.adjustCharge(id, it) }
-            onTranscribed(id, rec.displayName, transcript.copy(engine = client.modelWire), s.bridgeConfigured, client)
+            val note = DiarizeNotes.forRemote(engine, rec.durationMs, options.diarizeMaxMs, options.diarize, transcript.diarized)
+            onTranscribed(id, transcript.copy(engine = client.modelWire, diarizeNote = transcript.diarizeNote ?: note), client)
             if (engine == SttEngineId.LOCAL_COHERE) g.recordings.get(id)?.remoteFileName?.let { deleteRemote(id, it, s) }
             Outcome.DONE
         } catch (e: CancellationException) {
@@ -240,7 +290,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } catch (_: FolderDisabled) {
             if (resuming) needsAction(rec, s, DetectionFilter.HOLD_REASON) else holdForFolder(rec, s)
         } catch (_: io.github.stopthinkingman.kirok.network.stt.WaitForChargeException) {
-            g.recordings.transition(id, RecordingState.TRANSCRIBING, "충전 중 화자 분리 대기 (인식은 끝났습니다)")
+            g.recordings.transition(id, RecordingState.TRANSCRIBING, "충전기를 연결하면 화자를 나눕니다. 글자 인식은 끝났습니다")
             Outcome.DEFERRED_CHARGE
         } catch (e: EngineException) {
             if (engine == SttEngineId.MAI_2_5) g.recordings.clearSubmission(id, e.billing == Billing.NOT_BILLED)
@@ -260,6 +310,12 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private fun openAudio(rec: RecordingEntity): java.io.InputStream =
         applicationContext.contentResolver.openInputStream(Uri.parse(rec.mediaUri)) ?: throw java.io.FileNotFoundException(rec.mediaUri)
 
+    /** 0 when neither the container nor the platform can tell. */
+    private suspend fun measureDuration(rec: RecordingEntity): Long = withContext(Dispatchers.IO) {
+        io.github.stopthinkingman.kirok.network.stt.ondevice.AudioStreamDecoder(applicationContext).durationMs(rec.mediaUri)
+            ?: g.detector.readDurationMs(Uri.parse(rec.mediaUri))
+    }
+
     private suspend fun audioLength(rec: RecordingEntity): Long = withContext(Dispatchers.IO) {
         AudioSource.lengthOf(
             declared = rec.sizeBytes,
@@ -268,42 +324,39 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         )
     }
 
-    private suspend fun onTranscribed(id: Long, name: String, t: Transcript, bridgeConfigured: Boolean, client: TranscribeEngine) {
+    private suspend fun onTranscribed(id: Long, t: Transcript, client: TranscribeEngine) {
+        // v0.11.0: a transcript without speakers gets them on this phone afterwards; its summary may wait for that.
+        val separate = g.separation.automatic()
+        val hold = separate && g.separation.shouldHold(id, t)
+        var held = false
         // On-device: the checkpoint is the only copy of the transcript until this row is written.
-        OnDeviceJobSteps.saveThenDrop(
+        val saved = OnDeviceJobSteps.saveThenDrop(
             ref = g.recordings.get(id)?.interactionId,
             save = {
-                g.recordings.transition(id, RecordingState.TRANSCRIBED, null) {
-                    it.copy(
-                        transcriptText = t.text,
-                        transcriptJson = Json.encodeToString(Transcript.serializer(), t),
-                        diarized = t.diarized,
-                        interactionId = null,
-                        attempts = 0,
-                    )
-                } != null
+                g.db.withTransaction {
+                    val row = g.recordings.transition(id, RecordingState.TRANSCRIBED, null) {
+                        it.copy(
+                            transcriptText = t.text,
+                            transcriptJson = Json.encodeToString(Transcript.serializer(), t),
+                            diarized = t.diarized,
+                            interactionId = null,
+                            attempts = 0,
+                        )
+                    }
+                    // Together with the transcript, so no summary pass sees one without the other.
+                    if (row != null) held = g.separation.planInTx(id, t, separate, row.durationMs, hold)
+                    row != null
+                }
             },
             drop = { client.deleteRemote(it) },
         )
+        if (!saved) return
         // v0.4.1 local voice fingerprint: after transcript save, before summary dispatch. No-op on failure/timeout.
-        try {
-            withTimeoutOrNull(30_000L) { g.voiceIdentifier.run(id) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-        // §6.9: automatic extra summaries are decided here only (never on retry / re-summary paths), so a rule never
-        // reaches recordings transcribed before it was saved.
-        // Without a bridge the recording may end up with no primary; an extra must never be promoted, so skip.
-        if (bridgeConfigured) runCatching { createAutoExtras(id) }
-        if (bridgeConfigured) {
-            g.recordings.transition(id, RecordingState.SUMMARY_PENDING, "요약 대기 중")
-            WorkScheduler.enqueueSummarize(applicationContext, id)
-        } else {
-            val reason = "전사 완료 · PC 브리지를 연결하면 요약됩니다"
-            g.recordings.transition(id, RecordingState.SUMMARY_PENDING, reason)
-            Notifications.transcribedWaitingSummary(applicationContext, id, name, reason)
-        }
+        g.separation.nameVoices(id)
+        if (held) {
+            g.separation.armRelease(id)
+            g.separation.summaries.hold(id)
+        } else g.separation.summaries.begin(id)
         // M2 추측 보정: glossary guesses for review only (never applied). A failure never blocks the transcript.
         try {
             g.guesses.refreshGlossary(id)
@@ -311,19 +364,6 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             throw e
         } catch (_: Exception) {
         }
-    }
-
-    private suspend fun createAutoExtras(id: Long) {
-        val rec = g.recordings.get(id) ?: return
-        // Re-transcription of a recording that already has summaries is not a "new" recording: no back-fill.
-        if (g.db.summaries().listFor(id).isNotEmpty()) return
-        val s = g.settings.current()
-        val source = rec.sourceId?.let { g.db.watchSources().get(it) }
-        val templates = g.db.summaryTemplates().active().associateBy { it.id }
-        val rule = io.github.stopthinkingman.kirok.data.summaries.AutoRules.ruleFor(source, io.github.stopthinkingman.kirok.data.summaries.AutoRules.decode(s.globalAutoRule))
-        val primary = io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner.resolve(rec, source, s) { templates[it] }
-        io.github.stopthinkingman.kirok.data.summaries.AutoRules.extras(rule, primary.key, System.currentTimeMillis(), s.bridgeCapabilities) { templates[it] }
-            .forEach { g.summaries.requestExtra(id, it) }
     }
 
     private suspend fun retry(rec: RecordingEntity, original: AppSettings, reason: String) {
@@ -440,11 +480,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             .forEach { r -> r.remoteFileName?.let { deleteRemote(r.id, it, s) } }
     }
 
-    private fun foregroundInfo(name: String, onDevice: Boolean = false) = ForegroundInfo(
-        Notifications.PROGRESS_ID,
-        Notifications.progress(applicationContext, "녹음 전사 중", name),
-        if (onDevice && android.os.Build.VERSION.SDK_INT >= 35) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        else android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+    private fun foregroundInfo(n: RunNotice.Notice) = ForegroundInfo(
+        Notifications.PROGRESS_ID, Notifications.progress(applicationContext, n.title, n.text), Notifications.serviceType(n.media, n.data),
     )
 
     companion object {

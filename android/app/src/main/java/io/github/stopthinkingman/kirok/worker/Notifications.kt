@@ -20,6 +20,7 @@ object Notifications {
     const val CH_ACTION = "action"
     const val EXTRA_RECORDING_ID = "recording_id"
     const val PROGRESS_ID = 1001
+    const val SEPARATE_ID = 1002
 
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -50,6 +51,12 @@ object Notifications {
             context, recordingId.toInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
+
+    /** What a foreground service does: works on audio here ([media], from Android 15) or moves data. */
+    fun serviceType(media: Boolean, data: Boolean): Int =
+        if (!media || android.os.Build.VERSION.SDK_INT < 35) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        else android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING or
+            (if (data) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
 
     fun progress(context: Context, title: String, text: String): android.app.Notification =
         NotificationCompat.Builder(context, CH_PROGRESS)
@@ -88,6 +95,18 @@ object Notifications {
             .setContentIntent(detailIntent(context, recordingId))
             .build(),
     )
+
+    fun speakersFound(context: Context, recordingId: Long, name: String, speakers: Int) = post(
+        context, recordingId.toInt() + 40_000,
+        NotificationCompat.Builder(context, CH_DONE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(speakersFoundText(name, speakers))
+            .setAutoCancel(true)
+            .setContentIntent(detailIntent(context, recordingId))
+            .build(),
+    )
+
+    fun speakersFoundText(name: String, speakers: Int) = "$name 화자 ${speakers}명을 구분했습니다"
 
     fun needsAction(context: Context, recordingId: Long, title: String, reason: String) = post(
         context, recordingId.toInt() + 20_000,
@@ -185,6 +204,7 @@ object Notifications {
         val nm = NotificationManagerCompat.from(context)
         nm.cancel(recordingId.toInt() + 10_000)
         nm.cancel(recordingId.toInt() + 20_000)
+        nm.cancel(recordingId.toInt() + 40_000)
     }
 
     private fun post(context: Context, id: Int, n: android.app.Notification) {

@@ -56,7 +56,7 @@ object EffectiveTranscript {
      * `[u12 03:12] 김팀장: …` so results can point back at utterances.
      */
     fun format(list: List<EffectiveUtterance>, aliases: Map<String, String>, numbered: Boolean = false, timed: Boolean = true): String {
-        val names = SpeakerLabels.names(list.mapNotNull { it.originalSpeaker } + speakers(list), aliases)
+        val names = names(list, aliases)
         if (list.size == 1 && list[0].wordStart == WHOLE) return list[0].text
         return list.joinToString("\n") { u ->
             val who = if (u.speaker != null) SpeakerLabels.display(u.speaker, names) + ": " else ""
@@ -87,6 +87,15 @@ object EffectiveTranscript {
         }
         return t.copy(text = plainText(list), words = words)
     }
+
+    /** Every speaker of the recording: the ones of the transcript, also when none of their utterances is left, then the ones added by hand. */
+    fun ids(list: List<EffectiveUtterance>): List<String> {
+        val own = list.mapNotNull { it.originalSpeaker }.distinct()
+        return own + (speakers(list) - own.toSet()).sortedWith(compareBy({ SpeakerLabels.number(it) ?: Int.MAX_VALUE }, { it }))
+    }
+
+    /** The one place that says what the speakers are called: screen, export, copy, summary, question and PC use it. */
+    fun names(list: List<EffectiveUtterance>, aliases: Map<String, String>): Map<String, String> = SpeakerLabels.names(ids(list), aliases)
 
     /** Speakers in order of first appearance, including labels introduced by edits. */
     fun speakers(list: List<EffectiveUtterance>): List<String> = list.mapNotNull { it.speaker }.distinct()

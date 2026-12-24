@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.ui.components
 
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.RadioButton
 import androidx.annotation.DrawableRes
@@ -128,6 +131,12 @@ fun GtSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, m
     BoxWithConstraints(modifier.fillMaxWidth().height(40.dp).clip(GtShapes.full).background(c.bgMuted).padding(3.dp)) {
         val segW = maxWidth / options.size.coerceAtLeast(1)
         val x by animateDpAsState(segW * selected, GtMotion.medium(), label = "segment")
+        // One size for all pieces: smaller only when a label would be cut off at this width and font scale.
+        val style = Gt.type.label.copy(fontSize = Gt.type.supporting.fontSize)
+        val measurer = rememberTextMeasurer()
+        val widest = remember(options, style, LocalDensity.current) { options.maxOfOrNull { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width } ?: 0 }
+        val room = with(LocalDensity.current) { (segW - 6.dp).toPx() }
+        val fitted = if (widest <= room || room <= 0) style else style.copy(fontSize = style.fontSize * (room / widest))
         Box(
             Modifier.offset(x = x).width(segW).fillMaxHeight()
                 .shadow(2.dp, GtShapes.full).clip(GtShapes.full).background(c.bgSurface),
@@ -141,7 +150,7 @@ fun GtSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, m
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        label, style = Gt.type.label.copy(fontSize = Gt.type.supporting.fontSize),
+                        label, style = fitted,
                         color = if (i == selected) c.textPrimary else c.textSecondary, maxLines = 1, textAlign = TextAlign.Center,
                     )
                 }

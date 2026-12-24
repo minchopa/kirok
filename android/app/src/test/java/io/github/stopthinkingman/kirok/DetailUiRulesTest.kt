@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.ui.detail.DetailUiRules
+import io.github.stopthinkingman.kirok.network.stt.MaiErrors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,5 +60,38 @@ class DetailUiRulesTest {
         for (open in listOf(false, true)) assertEquals("open $open", opened, press(2, open = open, shown = false))
         // Coming from another tab, a view left open there is closed as well.
         for (tab in 0..1) assertTrue("tab $tab", press(tab, open = false, shown = false).original)
+    }
+
+    @Test fun theHintKeepsItsDistanceFromTheTabs() {
+        // Text height to the room below: one line as before, two lines at the default size, three at the largest font.
+        for ((text, room) in listOf(20f to 4f, 40f to 8f, 48f to 12f, 120f to 12f)) assertEquals("$text", room, DetailUiRules.hintGap(text), 0f)
+    }
+
+    @Test fun aLargeFontMovesTheQuestionOutOfTheText() {
+        org.junit.Assert.assertEquals(listOf(false, false, true, true), listOf(1f, 1.3f, 1.5f, 2f).map(io.github.stopthinkingman.kirok.ui.detail.DetailUiRules::askInHeader))
+    }
+
+    @Test fun aLongReasonNeverPushesTheButtonAway() {
+        val billed = MaiErrors.message(504, """{"error":{"message":"The operation was aborted due to timeout"}}""", "tok-123", null)
+        val longest = MaiErrors.message(503, """{"error":{"message":"${"why ".repeat(200)}"}}""", "tok-123", null)
+        assertTrue(DetailUiRules.longReason(longest, 1f))
+        assertFalse("fits as it is", DetailUiRules.longReason(billed, 1f))
+        assertTrue(DetailUiRules.longReason(billed, 2f))
+        assertFalse(DetailUiRules.longReason(MaiErrors.message(401, null, "tok-123", null), 2f))
+        assertFalse(DetailUiRules.longReason(null, 2f))
+    }
+
+    @Test fun aReasonIsSaidOnce() {
+        val open = "아직 요약이 없습니다. 전사문 탭에서 내용을 확인할 수 있습니다."
+        assertEquals("failed: the status line says it", null, DetailUiRules.noSummary(true, "MAI 서버 오류", hasTranscript = false))
+        assertEquals("waiting, the transcript can be read", open, DetailUiRules.noSummary(true, "화자 분리 후 요약합니다", hasTranscript = true))
+        assertEquals("no status line", "이유", DetailUiRules.noSummary(false, "이유", hasTranscript = true))
+        assertEquals(open, DetailUiRules.noSummary(false, null, hasTranscript = true))
+        assertEquals("아직 요약이 없습니다.", DetailUiRules.noSummary(false, null, hasTranscript = false))
+    }
+
+    @Test fun aListThatWasNotReadYetIsNotEmpty() {
+        assertFalse(io.github.stopthinkingman.kirok.ui.home.HomeLists().isEmpty)
+        assertTrue(io.github.stopthinkingman.kirok.ui.home.HomeLists(loaded = true).isEmpty)
     }
 }

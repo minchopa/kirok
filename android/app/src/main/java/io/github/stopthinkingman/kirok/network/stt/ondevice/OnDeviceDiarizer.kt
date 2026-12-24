@@ -6,9 +6,11 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
+import io.github.stopthinkingman.kirok.data.diarize.DiarizeJobs
+import io.github.stopthinkingman.kirok.voice.VoiceEmbedder
 import java.io.File
 
-/** sherpa-onnx speaker diarization (pyannote segmentation + CAM++ embeddings + fast clustering). */
+/** sherpa-onnx speaker diarization (pyannote segmentation + CAM++ embeddings + fast clustering), then [SpeakerRegroup]. */
 class OnDeviceDiarizer(val segmentation: File, val embedding: File) {
     /**
      * Speaker segments of 16 kHz mono [audio]; null when the runtime expects another sample rate.
@@ -24,16 +26,16 @@ class OnDeviceDiarizer(val segmentation: File, val embedding: File) {
             }
             embedding = SpeakerEmbeddingExtractorConfig(this@OnDeviceDiarizer.embedding.absolutePath, threads, false, "cpu")
             clustering = FastClusteringConfig().apply {
-                numClusters = if (speakerCount in 2..6) speakerCount else -1
+                numClusters = -1 // finely first; a number set by the user counts when the pieces are joined
                 threshold = 0.5f
             }
             minDurationOn = 0.3f
             minDurationOff = 0.5f
         }
         val d = OfflineSpeakerDiarization(assetManager = null, config = config)
-        try {
+        val found = try {
             if (d.sampleRate() != 16_000) return null
-            return d.process(audio).map {
+            d.process(audio).map {
                 DiarizationRules.Segment(
                     startMs = (it.start * 1000f).toLong().coerceAtLeast(0L),
                     endMs = (it.end * 1000f).toLong().coerceAtLeast(0L),
@@ -43,9 +45,24 @@ class OnDeviceDiarizer(val segmentation: File, val embedding: File) {
         } finally {
             d.release()
         }
+        if (found.isEmpty()) return found
+        return VoiceEmbedder.open(embedding.toPath(), threads).use { voices ->
+            SpeakerRegroup.regroup(found, if (speakerCount in DiarizeJobs.PEOPLE) speakerCount else 0) { s ->
+                val from = (s.startMs * 16).toInt().coerceIn(0, audio.size)
+                val to = (minOf(s.endMs, s.startMs + MAX_EMBED_MS) * 16).toInt().coerceIn(from, audio.size)
+                try {
+                    voices.embedSamples(audio.copyOfRange(from, to))
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+        }
     }
 
     companion object {
+        /** Of one stretch of speech; more adds nothing to its voice and only costs memory. */
+        private const val MAX_EMBED_MS = 30_000L
+
         /** The installed diarization models, or null when either is missing. */
         fun from(models: SttModelManager): OnDeviceDiarizer? {
             val pyan = models.catalog.support("pyannote-segmentation-3.0") ?: return null

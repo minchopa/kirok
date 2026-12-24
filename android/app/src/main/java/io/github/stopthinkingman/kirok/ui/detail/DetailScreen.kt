@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -30,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.stopthinkingman.kirok.voice.VoiceHint
+import io.github.stopthinkingman.kirok.voice.VoiceHints
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.playback.PlaybackItem
 import io.github.stopthinkingman.kirok.playback.PlaybackRules
@@ -70,12 +73,12 @@ fun DetailScreen(
 ) {
     val vm: DetailViewModel = viewModel(key = "detail-$id", factory = DetailViewModel.factory(LocalContext.current.applicationContext as android.app.Application, id))
     val data by vm.data.collectAsState()
+    val missing by vm.missing.collectAsState()
     val rawAliases by vm.aliases.collectAsState()
     val aiSpeakers by vm.aiSpeakers.collectAsState()
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
-    var renameFor by remember { mutableStateOf<String?>(null) }
     var photoView by remember { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableStateOf("") }
@@ -105,7 +108,8 @@ fun DetailScreen(
     }
     val d = data ?: run {
         GtScaffold("", navigationIcon = { GtBackButton(onBack) }) { padding ->
-            Text("녹음을 불러오는 중이거나 삭제된 녹음입니다.", Modifier.padding(padding).padding(16.dp))
+            // Nothing while it is read: that takes a moment, and only a recording that is gone needs words.
+            if (missing) Text("삭제된 녹음입니다.", Modifier.padding(padding).padding(16.dp))
         }
         return
     }
@@ -116,15 +120,14 @@ fun DetailScreen(
     val r = d.rec
     val title = r.title ?: r.displayName
     val chips by vm.chips.collectAsState()
+    val voiceHint by vm.voiceHint.collectAsState()
     val selectedChip by vm.selectedChip.collectAsState()
     val templates by vm.templates.collectAsState()
     val moments by vm.moments.collectAsState()
-    val edits by vm.edits.collectAsState()
-    val defaults = remember(d.transcript, edits) {
-        SpeakerLabels.names(d.transcript?.speakers.orEmpty() + edits.mapNotNull { it.speaker }, emptyMap())
-    }
-    val aliases = defaults + rawAliases.filterValues { it.isNotBlank() }
     val effective = d.effective
+    val speakerIds = remember(effective) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.ids(effective) }
+    val defaults = remember(speakerIds, rawAliases) { SpeakerLabels.defaults(speakerIds, rawAliases) }
+    val aliases = remember(speakerIds, rawAliases) { SpeakerLabels.names(speakerIds, rawAliases) }
     val hasTimedTranscript = !d.transcript?.words.isNullOrEmpty()
     val timedTranscriptState = rememberUpdatedState(hasTimedTranscript)
     val summary = remember(d, selectedChip) { (selectedChip?.result ?: d.summary)?.copy(title = title) }
@@ -149,6 +152,8 @@ fun DetailScreen(
         else { seed = text; sheet = "ask" }
     }
     fun close() { sheet = "" }
+    val canAsk = DetailUiRules.showAskFab(d.transcript != null, settings.bridgeConfigured, tab, guessViewOpen)
+    val askInHeader = DetailUiRules.askInHeader(androidx.compose.ui.platform.LocalDensity.current.fontScale)
 
     // ---- player: one app-wide media session (notification, lock screen, mini player).
     // Opening a recording never interrupts another one; it loads only on play or a jump.
@@ -279,16 +284,21 @@ fun DetailScreen(
             onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" },
             momentCount = moments.size, onMoments = { sheet = "moments" })
     }, floatingActionButton = {
-        if (DetailUiRules.showAskFab(d.transcript != null, settings.bridgeConfigured, tab, guessViewOpen))
+        if (canAsk && !askInHeader)
             ExtendedFloatingActionButton({ ask("") }, containerColor = Gt.colors.accent, contentColor = Gt.colors.onAccent) { Text("✦ AI에게 질문") }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+        val cramped = maxHeight < DetailUiRules.CRAMPED_DP.dp
+        val headerMax = maxHeight * 0.4f
+        val stripMax = maxHeight * 0.3f
+        Column(Modifier.fillMaxSize().then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
+            Column(Modifier.then(if (cramped) Modifier.heightIn(max = headerMax).verticalScroll(rememberScrollState()) else Modifier).padding(horizontal = 16.dp)) {
                 if (edited == null) Text(title, Modifier.clickable { edited = title }, style = Gt.type.h2, maxLines = 1)
                 else OutlinedTextField(edited.orEmpty(), { edited = it }, singleLine = true, trailingIcon = {
                     GtIconButton(GtIcons.check, "제목 저장", { vm.setTitle(edited.orEmpty()); edited = null })
                 })
                 if (tab != 1) {
+                    if (canAsk && askInHeader) AssistChip({ ask("") }, { Text("✦ AI에게 질문") })
                     Text(listOfNotNull(export.typeLabel, Format.date(Format.recordedMs(r)), Format.duration(r.durationMs)).joinToString(" · "), style = Gt.type.caption)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         val collections by vm.collections.collectAsState()
@@ -296,25 +306,48 @@ fun DetailScreen(
                         r.tagList.forEach { tag -> AssistChip({ sheet = "tags" }, { Text("#$tag") }) }
                         TextButton({ sheet = "tags" }) { Text("+ 태그") }
                     }
-                    // Two-person call: one tap names the other speaker and remembers the voice.
-                    val voiceChip by vm.voiceChip.collectAsState()
-                    voiceChip?.let { chip ->
-                        AssistChip(
-                            { vm.acceptVoiceChip(chip) },
-                            { Text("${chip.name} 목소리로 기억하기") },
-                            leadingIcon = { GtIcon(GtIcons.recordVoiceOver, null, tint = Gt.colors.textAccent, size = 18.dp) },
-                        )
+                    voiceHint?.let { hint ->
+                        var textDp by remember { mutableFloatStateOf(0f) }
+                        val density = LocalDensity.current
+                        Row(Modifier.padding(bottom = DetailUiRules.hintGap(textDp).dp), verticalAlignment = Alignment.CenterVertically) {
+                            AssistChip(
+                                { when (hint) {
+                                    is VoiceHint.OneTap -> vm.acceptVoiceChip(hint.chip)
+                                    is VoiceHint.WhoIsMe -> sheet = "me"
+                                    is VoiceHint.NameThem -> sheet = "speakers"
+                                } },
+                                { Text(when (hint) {
+                                    is VoiceHint.OneTap -> "${hint.chip.name} 목소리로 기억하기"
+                                    is VoiceHint.WhoIsMe -> "어느 쪽이 나인가요?"
+                                    is VoiceHint.NameThem -> hint.text
+                                }, onTextLayout = { textDp = it.size.height / density.density }) },
+                                Modifier.weight(1f, fill = false),
+                                leadingIcon = { GtIcon(GtIcons.recordVoiceOver, null, tint = Gt.colors.textAccent, size = 18.dp) },
+                            )
+                            if (hint.closable) GtIconButton(GtIcons.close, "이 안내 닫기", { vm.closeVoiceHint() }, tint = Gt.colors.textSecondary, iconSize = 18.dp)
+                        }
                     }
                 }
-                GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it })
             }
+            GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it }, Modifier.padding(horizontal = 16.dp))
             val wifiWaiting by vm.wifiWaiting.collectAsState()
-            StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, wifiWaiting = wifiWaiting)
+            val separationJob by vm.separationJob.collectAsState()
+            // A long reason (what a server said) would push the button and the tab itself off a small screen.
+            val why = if (r.state == RecordingState.DONE) null else SeparationRules.held(r.state, separationJob, r.durationMs)
+                ?: io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
+            val flowing = cramped || DetailUiRules.longReason(why, LocalDensity.current.fontScale)
+            val strip: @Composable () -> Unit = {
+                StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, why = why, actionFirst = flowing)
+            }
+            // Flowing: it scrolls with the summary, or by itself above the other tabs, with its button on top.
+            if (!flowing) strip()
+            else if (tab != 0) Column(Modifier.heightIn(max = stripMax).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) { strip() }
             if (d.transcript != null && !settings.bridgeConfigured)
                 TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
             when (tab) {
-                0 -> SummaryTab(r.id, summary, r.stateReason, r.userNote, vm, chips, selectedChip, moments, effective,
+                0 -> SummaryTab(r.id, summary, DetailUiRules.noSummary(why != null, r.stateReason, d.transcript != null), r.userNote, vm, chips, selectedChip, moments, effective,
                     hasTimedTranscript = hasTimedTranscript,
+                    lead = strip.takeIf { flowing },
                     onAdd = { sheet = "template" }, onPhoto = { rel -> photoView = rel },
                     onOpenMoments = { sheet = "moments" }, onEditMoment = { editingMoment = it },
                     onCopy = { item -> copy(item, "할 일") }, onCalendar = { calendarFor = it }) { sheet = "note" }
@@ -326,7 +359,7 @@ fun DetailScreen(
                     MindmapView(remember(summary) { MindmapBuilder.forSummary(summary) }, { sheet = "map" }, ::ask, ::copy, vm::jumpTo)
                 }
                 2 -> TranscriptTab(
-                    d.transcript, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump,
+                    d.transcript, d.rec.durationMs, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump,
                     findOpen = findOpen, findQuery = findQuery,
                     onFindQueryChange = { findQuery = it },
                     onFindClose = { findOpen = false; findQuery = ""; findFocus = false },
@@ -336,6 +369,7 @@ fun DetailScreen(
                     polishMode = polishMode, onPolishMode = { polishMode = it },
                 ) { jump = null }
             }
+        }
         }
     }
     when (sheet) {
@@ -363,7 +397,14 @@ fun DetailScreen(
             }) { Text("다시 만들기") }
         }
         "replace" -> FindReplaceSheet(effective, vm, ::close)
-        "speakers" -> SpeakerSheet(effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close)
+        "speakers" -> SpeakerSheet(remember(d.transcript) { d.transcript?.let(io.github.stopthinkingman.kirok.data.diarize.TranscriptKey::of).orEmpty() }, effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close)
+        // What was asked when it opened: the hint is gone as soon as the names are saved.
+        "me" -> {
+            val asked = remember { voiceHint as? VoiceHint.WhoIsMe }
+            // Separated again meanwhile: both sides are other speakers now, and the question is asked anew.
+            if (asked != null && VoiceHints.stands(asked, effective.mapNotNull { it.speaker })) WhoIsMeSheet(asked, r.mediaUri, vm::registerPair, ::close)
+            else LaunchedEffect(Unit) { close() }
+        }
         "moment" -> MomentSheet(momentAt, vm, ::close)
         "moments" -> MomentsSheet(
             moments, effective, hasTimedTranscript, positionMs,
@@ -378,22 +419,6 @@ fun DetailScreen(
     photoView?.let { rel -> PhotoViewer(vm.photoFile(rel)) { photoView = null } }
     editingMoment?.let { m -> MomentEditSheet(m, vm) { editingMoment = null } }
     calendarFor?.let { item -> CalendarDraftSheet(item) { calendarFor = null } }
-    renameFor?.let { speaker ->
-        val speakers = d.transcript?.speakers.orEmpty()
-        RenameDialog(
-            speaker = speaker,
-            current = SpeakerLabels.display(speaker, aliases),
-            suggestions = listOfNotNull(d.rec.counterpart, "나"),
-            canSwap = speakers.size == 2,
-            onSwap = {
-                val (a, b) = speakers
-                vm.swap(a, b, SpeakerLabels.display(a, aliases), SpeakerLabels.display(b, aliases))
-                renameFor = null
-            },
-            onSave = { vm.rename(speaker, it); renameFor = null },
-            onDismiss = { renameFor = null },
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -413,16 +438,12 @@ private fun TagSheet(vm: DetailViewModel, tags: List<String>, close: () -> Unit)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, wifiWaiting: Boolean = false) {
+private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, why: String?, actionFirst: Boolean = false) {
     val r = d.rec
     if (r.state == RecordingState.DONE) return
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StateBadge(r.state)
-            io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
-                ?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)) }
-        }
+    val action: @Composable () -> Unit = {
         when (r.state) {
             RecordingState.NEEDS_ACTION, RecordingState.RETRYING, RecordingState.SUMMARY_PENDING ->
                 TextButton(onClick = onRetry) { Text(if (r.state == RecordingState.SUMMARY_PENDING) "지금 요약" else "다시 시도") }
@@ -432,26 +453,61 @@ private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Uni
             else -> Unit
         }
     }
+    val text: @Composable (Modifier) -> Unit = { m -> why?.let { ReasonLines(it, m) } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = if (actionFirst) 0.dp else 16.dp, vertical = 4.dp)) {
+        if (actionFirst) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.align(Alignment.CenterVertically)) { StateBadge(r.state) }
+                action()
+            }
+            text(Modifier)
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StateBadge(r.state)
+            text(Modifier.weight(1f))
+        }
+        action()
+    }
+}
+
+/** What a reason means and what to do; the server's own words, mostly English, only when asked for. */
+@Composable
+private fun ReasonLines(reason: String, modifier: Modifier) {
+    val parts = remember(reason) { io.github.stopthinkingman.kirok.ui.common.ReasonText.of(reason) }
+    // By its text: a saved "open" would be restored for the reason of another recording too.
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    val open = opened == reason
+    Column(modifier) {
+        Text(parts.guide, style = MaterialTheme.typography.bodySmall)
+        parts.server?.let { said ->
+            TextButton({ opened = if (open) null else reason }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "서버 응답 접기" else "서버 응답 보기") }
+            if (open) Text(said, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryTab(
     recordingId: Long,
-    s: SummaryResult?, reason: String?, note: String?, vm: DetailViewModel,
+    s: SummaryResult?, missing: String?, note: String?, vm: DetailViewModel,
     chips: List<SummaryChip>, selected: SummaryChip?, moments: List<io.github.stopthinkingman.kirok.data.db.MomentEntity>,
     utterances: List<io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance>,
     hasTimedTranscript: Boolean,
+    lead: (@Composable () -> Unit)?,
     onAdd: () -> Unit, onPhoto: (String) -> Unit, onOpenMoments: () -> Unit, onEditMoment: (io.github.stopthinkingman.kirok.data.db.MomentEntity) -> Unit,
     onCopy: (String) -> Unit, onCalendar: (String) -> Unit,
     edit: () -> Unit,
 ) {
     var todoMenu by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        lead?.invoke()
         if (chips.isNotEmpty()) {
             val wifiWaiting by vm.wifiWaiting.collectAsState()
             SummaryChipsRow(chips, selected, { vm.selectedSummary.value = it.row.id }, onAdd, vm::setPrimary, vm::regenerate, vm::deleteSummary, wifiWaiting)
-            SummaryStaleNotice(selected, moments.size, vm::regenerate)
+            val separationJob by vm.separationJob.collectAsState()
+            SummaryStaleNotice(selected, moments.size, separationJob, vm::regenerate)
         }
         val directCounts = remember(moments, note) {
             io.github.stopthinkingman.kirok.data.moments.MomentRules.directCounts(
@@ -501,7 +557,7 @@ private fun SummaryTab(
         }
         val checks by vm.checkedTodos.collectAsState()
         if (s == null) {
-            Text(reason ?: "아직 요약이 없습니다. 전사문 탭에서 내용을 확인할 수 있습니다.")
+            missing?.let { Text(it) }
             return@Column
         }
         val aiName = selected?.row?.templateName?.takeIf { it.isNotBlank() } ?: s.type.labelKo
@@ -558,6 +614,7 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun TranscriptTab(
     t: Transcript?,
+    durationMs: Long,
     eff: List<io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance>,
     moments: List<io.github.stopthinkingman.kirok.data.db.MomentEntity>,
     aliases: Map<String, String>,
@@ -706,7 +763,7 @@ private fun TranscriptTab(
     }
     speakerFor?.let { u ->
         var all by remember(u) { mutableStateOf(false) }
-        val labels = remember(eff) { (eff.mapNotNull { it.originalSpeaker } + eff.mapNotNull { it.speaker }).distinct() }
+        val labels = remember(eff) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.ids(eff) }
         GtBottomSheet({ speakerFor = null }, "화자 변경") {
             GtListRow("이후 발화도 모두", subtitle = "다음 화자 변경 지점까지") { GtSwitch(all, { all = it }) }
             fun apply(sp: String?) {
@@ -717,13 +774,16 @@ private fun TranscriptTab(
             labels.forEach { sp ->
                 GtListRow(SpeakerLabels.display(sp, aliases), onClick = { apply(sp) }, trailing = { if (sp == u.speaker) Text("✓") })
             }
-            val next = "speaker_${labels.size + 1}"
-            GtListRow("새 화자 (${SpeakerLabels.display(next)})", onClick = { apply(next) })
+            var next by remember(u, labels) { mutableStateOf<String?>(null) }
+            LaunchedEffect(u, labels) { next = vm.newSpeaker(labels) }
+            GtListRow("새 화자" + next?.let { " (${SpeakerLabels.names(labels + it, aliases).getValue(it)})" }.orEmpty(), onClick = { next?.let(::apply) })
             if (u.speakerEdited) GtListRow("원래 화자로", onClick = { apply(null) })
         }
     }
     if (polishMode) { PolishedView(eff, aliases, vm, onSeek, guessCount = guesses.size, onGuess = { onPolishMode(false); onGuessMode(true) }) { onPolishMode(false) }; return }
     val speakers = remember(eff) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(eff) }
+    val palette = remember(t, speakers) { t.colorsOf(speakers) }
+    val separationLine by vm.separationLine.collectAsState()
     val listState = rememberLazyListState()
     val current = utterances.indexOfLast { it.startMs <= positionMs }
     val effIndexByWordStart = remember(eff) { eff.mapIndexed { i, u -> u.wordStart to i }.toMap() }
@@ -772,17 +832,24 @@ private fun TranscriptTab(
                     FilterChip(only, { only = !only }, { ChipLabel("하이라이트만 보기") })
                 }
                 if (speakers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    speakers.forEachIndexed { i, sp ->
-                        AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(i)) })
+                    speakers.forEach { sp ->
+                        AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(palette.getValue(sp))) })
                     }
                     AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
-                } else Text(
-                    (t.diarizeNote ?: "화자 분리 없음 (15분 초과 녹음)") + " · 발화 메뉴에서 화자를 지정할 수 있습니다",
-                    style = MaterialTheme.typography.labelSmall,
-                )
+                } else {
+                    val line = separationLine ?: SeparationRules.Line(io.github.stopthinkingman.kirok.network.stt.DiarizeNotes.of(t, durationMs))
+                    val job by vm.separationJob.collectAsState()
+                    Text(SeparationRules.withoutSpeakersYet(line.text, job) + " · 발화 메뉴에서 화자를 지정할 수 있습니다", style = MaterialTheme.typography.labelSmall)
+                }
+                // Also when the user has assigned speakers by hand: the button keeps those.
+                separationLine?.let { line ->
+                    if (speakers.isNotEmpty()) Text(line.text, style = MaterialTheme.typography.labelSmall)
+                    line.action?.let { action -> TextButton({ vm.separate(action) }) { Text(action.label) } }
+                }
+                SeparateAgainRow(vm, speakers.size, durationMs)
             }
             itemsIndexed(utterances) { _, u ->
-                val color = u.speaker?.let { colors.speaker(speakers.indexOf(it).coerceAtLeast(0)) }
+                val color = u.speaker?.let { colors.speaker(palette[it] ?: 0) }
                     ?: MaterialTheme.colorScheme.onSurface
                 val highlight = MaterialTheme.colorScheme.primaryContainer
                 val marked = marks.any { it.startMs == u.startMs }
@@ -846,34 +913,3 @@ private fun TranscriptTab(
         }
     }
 }
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RenameDialog(
-    speaker: String,
-    current: String,
-    suggestions: List<String>,
-    canSwap: Boolean,
-    onSwap: () -> Unit,
-    onSave: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var name by remember { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${SpeakerLabels.display(speaker)} 이름 바꾸기") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("이름") })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    suggestions.forEach { s -> AssistChip(onClick = { name = s }, label = { Text(s) }) }
-                }
-                if (canSwap) OutlinedButton(onClick = onSwap) { Text("나/상대가 바뀌었어요 (뒤집기)") }
-                Text("비워 두고 저장하면 기본 이름으로 돌아갑니다.", style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = { TextButton(onClick = { onSave(name) }) { Text("저장") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
-}
-

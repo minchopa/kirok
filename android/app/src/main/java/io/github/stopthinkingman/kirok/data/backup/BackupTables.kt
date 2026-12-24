@@ -12,7 +12,7 @@ object BackupTables {
      * recording but never exported (match results are derived from the audio). `correction_guesses` (M2) likewise:
      * pending guesses are derived again from the glossary; accepted ones already live in `transcript_edits`.
      */
-    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED - "speaker_voice" - "correction_guesses"
+    val UNIT_CHILDREN: List<String> = TombstoneTables.PURGED - "speaker_voice" - "correction_guesses" - "diarize_jobs"
 
     /** Global objects (one object per kind, ask threads one per thread; voice profiles/samples as one `voice` object). */
     val GLOBAL = listOf(
@@ -30,6 +30,7 @@ object BackupTables {
         "recorder_sessions" to "in-progress recording tied to filesDir/recorder/",
         "speaker_voice" to "derived per-recording match cache; excluded from backups",
         "correction_guesses" to "pending guesses are derived; accepted ones live in transcript_edits",
+        "diarize_jobs" to "state of work on this device; the speakers it found are in transcriptJson",
     )
 
     /** Run-time state that means nothing on another device (§2.3). */
@@ -51,7 +52,7 @@ object BackupTables {
     fun excluded(table: String, column: String) = column in EXCLUDED_COLUMNS[table].orEmpty()
 
     // ---- Change marks (§2.5). Aux tables + triggers are (re)created on every open like DbGuards.UNIQUE_AUDIO_TRIGGER,
-    // so Room's schema (schemas/…/6.json) is unchanged.
+    // so Room's schema (schemas/…/7.json) is unchanged.
 
     const val DIRTY = "backup_dirty"
     const val META = "backup_meta"

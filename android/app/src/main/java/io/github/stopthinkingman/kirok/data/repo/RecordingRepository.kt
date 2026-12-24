@@ -45,6 +45,12 @@ class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit
         rows.flatMap { Tags.parse(it) }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
     }
 
+    /** Why a queued recording has not started. Nothing else changes, so a retry keeps its time. */
+    suspend fun explain(id: Long, state: RecordingState, reason: String?) = db.withTransaction {
+        dao.get(id)?.takeIf { it.state == state && it.deletedAtMs == null }?.let { dao.update(it.copy(stateReason = reason)) }
+        Unit
+    }
+
     /** Updates fields without changing state. */
     suspend fun update(id: Long, mutate: (RecordingEntity) -> RecordingEntity): RecordingEntity? = db.withTransaction {
         val cur = dao.get(id) ?: return@withTransaction null

@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok.data.summaries
 
 import androidx.room.withTransaction
 import io.github.stopthinkingman.kirok.data.db.SpeakerAliasEntity
+import io.github.stopthinkingman.kirok.data.diarize.EvidenceShift
 import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
@@ -85,13 +86,14 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
             .also { dao.update(it) }
     }
 
-    suspend fun setJob(id: Long, jobId: String) {
+    suspend fun setJob(id: Long, jobId: String) = db.withTransaction {
         dao.get(id)?.let { dao.update(it.copy(bridgeJobId = jobId)) }
+        Unit
     }
 
     /** Failure: the previous result is kept; [pending] = retry later (offline / busy) instead of FAILED. */
-    suspend fun fail(id: Long, reason: String, pending: Boolean) {
-        val row = dao.get(id) ?: return
+    suspend fun fail(id: Long, reason: String, pending: Boolean) = db.withTransaction {
+        val row = dao.get(id) ?: return@withTransaction
         dao.update(SummaryPlanner.failed(row, reason, pending, clock()))
     }
 
@@ -99,14 +101,14 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
      * v3.1 W5 (review P1): a Wi-Fi-only hold caught at the last moment puts the row back exactly as it was before
      * `markRunning` (state, reason, attempts, updatedAtMs — the rate-limit marker and its time survive).
      */
-    suspend fun restore(before: SummaryEntity) {
-        val cur = dao.get(before.id) ?: return
-        if (cur.bridgeJobId != before.bridgeJobId) return // something was submitted after all: keep the live state
+    suspend fun restore(before: SummaryEntity) = db.withTransaction {
+        val cur = dao.get(before.id) ?: return@withTransaction
+        if (cur.bridgeJobId != before.bridgeJobId) return@withTransaction // something was submitted after all: keep the live state
         dao.update(before)
     }
 
     /** Process kill / worker stop left RUNNING rows behind. */
-    suspend fun resetStale(olderThanMs: Long) {
+    suspend fun resetStale(olderThanMs: Long) = db.withTransaction {
         val now = clock()
         dao.inStates(listOf(SummaryEntity.STATE_RUNNING)).filter { now - it.updatedAtMs > olderThanMs }
             .forEach { dao.update(it.copy(state = SummaryEntity.STATE_PENDING, stateReason = "요약 대기 중")) }
@@ -117,15 +119,17 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
      * exists with the same job (delete races, §6.1); otherwise the result is dropped (returns null, no notification).
      * An `auto` row is renamed to the resolved type (merging into an existing chip of that type). With [primaryFlow]
      * (the recording's own first/explicit summary) the row becomes primary and the recording moves to DONE.
+     * [sentStarts]: first word of each utterance that was sent, by number (speakers may have come since).
      */
     suspend fun saveResult(
-        id: Long, r: SummaryResult, provider: String?, inputRev: Int, notesHash: String?, primaryFlow: Boolean,
-        requested: Map<String, String> = emptyMap(),
+        id: Long, made: SummaryResult, provider: String?, inputRev: Int, notesHash: String?, primaryFlow: Boolean,
+        requested: Map<String, String> = emptyMap(), sentStarts: List<Int>? = null,
     ): RecordingEntity? = db.withTransaction {
         val now = clock()
         val row = dao.get(id) ?: return@withTransaction null
         val rec = db.recordings().get(row.recordingId) ?: return@withTransaction null
         if (rec.deletedAtMs != null) return@withTransaction null
+        val r = made.copy(evidence = EvidenceShift.move(made.evidence, sentStarts, rec.transcriptJson))
         var target = row.copy(
             state = SummaryEntity.STATE_DONE, stateReason = null, provider = provider, bridgeJobId = null,
             type = r.type.wire, resultJson = json.encodeToString(SummaryResult.serializer(), r), plainText = r.toPlainText(),
@@ -137,7 +141,9 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
             val other = dao.find(row.recordingId, resolvedKey)
             if (other != null) {
                 dao.delete(row.id)
-                target = target.copy(id = other.id, templateKey = resolvedKey, templateName = r.type.labelKo, isPrimary = row.isPrimary || other.isPrimary, createdAtMs = other.createdAtMs)
+                target = target.copy(id = other.id, templateKey = resolvedKey, templateName = r.type.labelKo, isPrimary = row.isPrimary || other.isPrimary, createdAtMs = other.createdAtMs,
+                    // What was ticked off in the chip that stays, while it lists the same things.
+                    todoStateJson = if (result(other)?.sections() == r.sections()) other.todoStateJson else target.todoStateJson)
             } else {
                 target = target.copy(templateKey = resolvedKey, templateName = r.type.labelKo)
             }
@@ -167,7 +173,7 @@ class SummaryStore(private val db: AppDatabase, private val clock: () -> Long = 
                 val candidate = sv?.matchedProfileId?.let { profiles[it] }
                     ?.let { VoiceLabelPolicy.Candidate(it.id, it.name) }
                 val decision = VoiceLabelPolicy.decide(name, candidate)
-                aliases.upsert(SpeakerAliasEntity(rec.id, id, decision.name, decision.origin, decision.profileId))
+                aliases.upsert(SpeakerAliasEntity(rec.id, id, decision.name, decision.origin, decision.profileId, byApp = true))
                 if (decision.promote && sv != null) {
                     db.speakerVoices().setDecision(rec.id, id, io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_AUTO)
                 }

@@ -27,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.theme.Gt
@@ -42,22 +44,22 @@ import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.voice.VoiceLearnRules
 import io.github.stopthinkingman.kirok.voice.VoiceLearner
-import io.github.stopthinkingman.kirok.voice.VoiceModelException
 import io.github.stopthinkingman.kirok.voice.VoiceStore
+import io.github.stopthinkingman.kirok.voice.installing
 import androidx.compose.material3.OutlinedTextField
 import io.github.stopthinkingman.kirok.voice.VoiceModelSpec
+import io.github.stopthinkingman.kirok.voice.VoiceMessages
 import io.github.stopthinkingman.kirok.voice.VoiceModels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 설정 > 화자 · 음성 지문 (v0.4.1). Model download obeys the Wi-Fi-only setting via VoiceModelManager. */
+/** 설정 > 화자 · 음성 지문 (v0.4.1). The model is installed by a background job (VoiceModelManager). */
 @Composable
 fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open: (String) -> Unit) {
     val context = LocalContext.current
@@ -67,42 +69,16 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
     fun say(text: String) { scope.launch { messages.showSnackbar(text) } }
 
     val spec = VoiceModels.byId(settings.voiceModelId) ?: VoiceModels.default
-    val progress = remember { MutableStateFlow<Pair<Long, Long>?>(null) }
-    val prog by progress.collectAsState()
-    var downloading by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf(g.voiceModels.isReady(spec)) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var notice by remember { mutableStateOf(false) }
+    val model by remember(spec.id) { g.voiceModels.observe(spec) }.collectAsState(initial = null)
+    val ready = model == ModelState.Ready
+    var notice by rememberSaveable { mutableStateOf(false) }
+    var autoNotice by rememberSaveable { mutableStateOf(false) }
     var offConfirm by remember { mutableStateOf(false) }
     var modelSheet by remember { mutableStateOf(false) }
-    var enroll by remember { mutableStateOf(false) }
+    var enroll by rememberSaveable { mutableStateOf(false) }
     val profiles by g.voiceStore.observeProfiles().collectAsState(initial = emptyList())
 
-    LaunchedEffect(spec.id, settings.voiceIdEnabled) { ready = g.voiceModels.isReady(spec) }
-
-    fun startDownload(target: VoiceModelSpec) {
-        if (downloading) return
-        downloading = true
-        error = null
-        progress.value = 0L to target.sizeBytes
-        job = scope.launch {
-            try {
-                g.voiceModels.download(target) { done, total -> progress.value = done to total }
-                ready = true
-                say("음성 모델을 준비했습니다")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = (e as? VoiceModelException)?.message ?: "음성 모델을 내려받지 못했습니다"
-                say(error ?: "음성 모델을 내려받지 못했습니다")
-            } finally {
-                downloading = false
-                progress.value = null
-                job = null
-            }
-        }
-    }
+    LaunchedEffect(spec.id) { g.voiceModels.prepare(spec) }
 
     // The privacy policy promises that turning this off erases the voice fingerprints. Leaving the screen does not stop it.
     if (offConfirm) GtConfirmDialog(
@@ -111,63 +87,61 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
             "녹음, 전사문, 화자 이름은 그대로 남습니다. 이미 만든 백업에 든 음성 지문은 지워지지 않습니다.",
         "끄고 지우기", {
             offConfirm = false
-            val download = job
-            g.voiceLearner.turnOffInBackground { download?.cancelAndJoin() }
+            if (model.installing()) g.voiceModels.cancel(spec)
+            g.voiceLearner.turnOffInBackground()
         }, { offConfirm = false }, destructive = true,
     )
 
-    if (notice) GtConfirmDialog(
-        "음성 지문을 켤까요?",
-        "화자 음성 지문(생체 정보 성격의 임베딩)은 이 기기에만 저장하며, 전사문·요약 서버로 전송하지 않습니다. " +
-            "모델은 필요할 때만 내려받고(약 ${spec.sizeBytes / 1_048_576} MB), 설정에서 끄거나 등록된 목소리를 삭제하면 즉시 지워집니다.",
-        "켜기", {
-            notice = false
-            scope.launch { g.voiceLearner.turnOn() }
-            if (!g.voiceModels.isReady(spec)) startDownload(spec)
-        }, { notice = false }, destructive = false,
-    )
+    if (autoNotice) io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet(io.github.stopthinkingman.kirok.ui.voice.VoiceConsent.AUTO_TITLE) { yes ->
+        autoNotice = false
+        if (yes) scope.launch { repo.setVoiceAutoLearn(true) }
+    }
+    if (notice) io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { notice = false }
 
     val mb = spec.sizeBytes / 1_048_576
     SettingsSummaryCard(
         io.github.stopthinkingman.kirok.ui.theme.GtIcons.recordVoiceOver,
         if (settings.voiceIdEnabled) "음성 지문 인식 켜짐" else "음성 지문 인식 꺼짐",
         listOf(SummaryLine(io.github.stopthinkingman.kirok.ui.theme.GtIcons.groups, "등록된 목소리 ${profiles.size}명", profiles.isNotEmpty())),
+        titleLines = 3,
     )
-    SettingsGroup(header = "음성 지문", footer = "등록한 목소리와 일치하면 화자 대신 이름을 표시합니다. 음성 지문은 이 기기에만 저장됩니다.") {
-        SettingsRow("이름 자동 표시") {
+    SettingsGroup(header = "음성 지문", footer = VoiceMessages.settingsFooter(settings.voiceIdEnabled, settings.voiceAutoLearn)) {
+        SettingsRow("이름 자동 표시", subtitle = "끄면 등록된 목소리가 지워집니다") {
             GtSwitch(settings.voiceIdEnabled, { on ->
                 if (on) notice = true
                 else offConfirm = true
             })
         }
         if (settings.voiceIdEnabled) {
+            val m = model
             when {
-                downloading -> {
-                    val p = prog
-                    val fraction = if (p != null && p.second > 0) (p.first.toFloat() / p.second).coerceIn(0f, 1f) else 0f
-                    Column {
-                        SettingsRow("음성 지문 준비 중", value = p?.let { "${it.first / 1_048_576} / ${it.second / 1_048_576} MB" },
-                            trailing = { TextButton({ job?.cancel() }) { Text("취소") } })
-                        LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
-                    }
+                ready || m == null -> Unit
+                m.installing() -> Column {
+                    SettingsRow(m.voiceLabel(), value = (m as? ModelState.Downloading)?.let { "${it.downloaded / 1_048_576} / ${it.total / 1_048_576} MB" },
+                        trailing = { TextButton({ g.voiceModels.cancel(spec) }) { Text("취소") } })
+                    if (m is ModelState.Downloading && m.total > 0) LinearProgressIndicator(
+                        { (m.downloaded.toFloat() / m.total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    )
                 }
-                !ready -> SettingsRow("음성 지문 준비", value = if (error != null) "다시 시도" else "$mb MB",
-                    titleColor = if (error != null) Gt.colors.error else null, chevron = true, onClick = { startDownload(spec) })
-                else -> Unit
+                else -> SettingsRow(m.voiceLabel(), value = if (m is ModelState.Failed) "다시 시도" else "$mb MB",
+                    titleColor = if (m is ModelState.Failed) Gt.colors.error else null, chevron = true, onClick = { g.voiceModels.install(spec) })
+            }
+            SettingsRow("자동으로 목소리 보강", titleLines = 3, subtitle = VoiceMessages.autoOffer(settings)) {
+                GtSwitch(settings.voiceAutoLearn, { on -> if (on && !settings.voiceAutoAgreed) autoNotice = true else scope.launch { repo.setVoiceAutoLearn(on) } })
             }
         }
         SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open("voices") })
-        SettingsRow("다른 사람 목소리 등록", chevron = true, onClick = { open("voices/add") })
-        SettingsRow("내 목소리 등록", chevron = true, onClick = {
-            if (!settings.voiceIdEnabled) say(io.github.stopthinkingman.kirok.voice.VoiceLearner.OFF)
-            else if (!g.voiceModels.isReady(spec)) {
-                say("음성 모델을 먼저 내려받아 주세요")
-                startDownload(spec)
-            } else enroll = true
-        })
+        SettingsRow("다른 사람 목소리 등록", titleLines = 3, chevron = true, onClick = { open("voices/add") })
+        SettingsRow("내 목소리 등록", chevron = true, onClick = { enroll = true })
+    }
+    if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "전사에 화자가 없으면 이 기기에서 나눕니다. 녹음은 밖으로 보내지 않습니다.") {
+        SettingsRow(io.github.stopthinkingman.kirok.network.stt.MaiSpeakers.PHONE_SWITCH, titleLines = 4) {
+            GtSwitch(settings.postDiarize, { on -> scope.launch { repo.setPostDiarize(on); g.separation.settingChanged() } })
+        }
+        io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow()
     }
     SettingsGroup(header = "백업") {
-        SettingsRow("PC 백업에 음성 지문 포함") {
+        SettingsRow("PC 백업에 음성 지문 포함", titleLines = 4) {
             GtSwitch(settings.voiceBackupPc, { on -> scope.launch { repo.setVoiceBackupPc(on) } })
         }
     }
@@ -175,9 +149,9 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
     SettingsGroup(header = "고급") {
         SettingsRow("모델 설정", value = if (advanced) "접기" else "펼치기", onClick = { advanced = !advanced })
         if (advanced) {
-            SettingsRow("음성 모델", value = spec.displayName, chevron = true, onClick = { if (!downloading) modelSheet = true })
+            SettingsRow("음성 모델", value = spec.displayName, chevron = true, onClick = { modelSheet = true })
             SettingsRow("모델 상태", value = when {
-                downloading -> "내려받는 중"
+                model.installing() -> "내려받는 중"
                 ready -> "준비됨"
                 else -> "내려받지 않음"
             })
@@ -193,9 +167,9 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
                 onClick = {
                     modelSheet = false
                     scope.launch {
-                        job?.cancelAndJoin()
+                        if (candidate.id != spec.id && model.installing()) g.voiceModels.cancel(spec)
                         repo.setVoiceModelId(candidate.id)
-                        if (settings.voiceIdEnabled) startDownload(candidate)
+                        if (settings.voiceIdEnabled && !g.voiceModels.prepare(candidate)) g.voiceModels.install(candidate)
                     }
                 },
             )
@@ -203,11 +177,14 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         Text("모델은 앱에 포함되지 않으며 처음 켤 때 한 번만 내려받습니다. Wi‑Fi 전용 설정을 따릅니다.", style = MaterialTheme.typography.bodySmall)
     }
 
-    if (enroll) VoiceEnrollSheet(
-        spec = spec,
-        onDismiss = { enroll = false },
-        onDone = { msg -> say(msg) },
-    )
+    if (enroll) io.github.stopthinkingman.kirok.ui.voice.SelfVoiceFlow(settings) { enroll = false; say(it) }
+}
+
+internal fun ModelState?.voiceLabel(): String = when (this) {
+    ModelState.WaitingWifi -> "Wi‑Fi를 기다리는 중"
+    is ModelState.Failed -> message
+    null, ModelState.Absent, ModelState.Ready -> "음성 모델 받기"
+    else -> "음성 모델 받는 중"
 }
 
 /**
@@ -231,7 +208,7 @@ fun VoiceEnrollSheet(
     var recording by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }

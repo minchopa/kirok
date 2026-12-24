@@ -51,7 +51,7 @@ class ApiKeyGuidesTest {
         }
         assertEquals("openrouter", ApiKeyGuides.forMaiProvider(MaiProvider.OPENROUTER).id)
         assertEquals("azure", ApiKeyGuides.forMaiProvider(MaiProvider.AZURE).id)
-        assertTrue(ApiKeyGuides.NO_KEY_NOTE.contains("이 폰에서 전사"))
+        assertTrue(ApiKeyGuides.NO_KEY_NOTE.contains("이 기기에서 전사"))
         assertTrue(ApiKeyGuides.NO_KEY_NOTE.contains("Cohere Transcribe 2.0 Nano (PC 로컬)"))
         assertTrue(ApiKeyGuides.NO_KEY_NOTE.contains("PC 브리지"))
     }

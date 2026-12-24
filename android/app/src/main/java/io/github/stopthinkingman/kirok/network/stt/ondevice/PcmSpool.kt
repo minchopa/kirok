@@ -13,7 +13,7 @@ import java.nio.ByteOrder
  * `<jobId>.pcm.part` and renamed when the pass ends: only a renamed file is complete.
  */
 class PcmSpool(private val dir: File) {
-    private val jobIdRegex = Regex("^[a-f0-9-]{8,64}$", RegexOption.IGNORE_CASE)
+    private val jobIdRegex = Regex("^([a-f0-9-]{8,64}|$POST[0-9]{1,19})$", RegexOption.IGNORE_CASE)
 
     fun file(jobId: String): File {
         require(jobIdRegex.matches(jobId)) { "invalid job id" }
@@ -46,9 +46,18 @@ class PcmSpool(private val dir: File) {
     fun sweepExcept(jobId: String, hasJob: (String) -> Boolean = { false }) {
         dir.listFiles()?.forEach { f ->
             val id = f.name.substringBefore('.')
-            if (id == jobId) return@forEach
+            // Written by the separation of a stored transcript, which clears its own ([sweepPost]).
+            if (id == jobId || id.startsWith(POST)) return@forEach
             if (f.name.endsWith(".pcm") && jobIdRegex.matches(id) && hasJob(id)) return@forEach
             f.delete()
+        }
+    }
+
+    /** Removes what separations of a killed process left; [running]: the recording is being worked on right now. */
+    fun sweepPost(running: (Long) -> Boolean) {
+        dir.listFiles { f -> f.name.startsWith(POST) }?.forEach { f ->
+            val id = f.name.removePrefix(POST).substringBefore('.').toLongOrNull()
+            if (id == null || !running(id)) f.delete()
         }
     }
 
@@ -114,5 +123,11 @@ class PcmSpool(private val dir: File) {
             closed = true
             out.close()
         }
+    }
+
+    companion object {
+        private const val POST = "post-"
+        /** Spool of the separation of recording [id]'s stored transcript. */
+        fun postKey(id: Long) = "$POST$id"
     }
 }

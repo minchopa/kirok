@@ -196,6 +196,9 @@ class BackupDbTest {
             st.execute(AppDatabase.ADD_ORIGIN)
             io.github.stopthinkingman.kirok.data.db.DbMigrationsV5.STATEMENTS.forEach(st::execute)
             io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.STATEMENTS.forEach(st::execute)
+            // An installed v0.10.1 has its triggers when the update adds columns to voice_samples.
+            BackupTables.STATEMENTS.forEach(st::execute)
+            io.github.stopthinkingman.kirok.data.db.DbMigrationsV7.STATEMENTS.forEach(st::execute)
             repeat(2) { DbGuards.ON_OPEN.forEach(st::execute) }
         }
         raw.close()
@@ -229,7 +232,7 @@ class BackupDbTest {
         val d = BackupTestDb()
         recording(d, 1)
         recording(d, 2, sha = sha(2))
-        assertEquals("trigger targets = purge list minus speaker_voice and correction_guesses", TombstoneTables.PURGED, BackupTables.UNIT_CHILDREN + "speaker_voice" + "correction_guesses")
+        assertEquals("trigger targets = purge list minus what is never exported", TombstoneTables.PURGED, BackupTables.UNIT_CHILDREN + "speaker_voice" + "correction_guesses" + "diarize_jobs")
         val ins = mapOf(
             "speaker_aliases" to "(recordingId, speaker, alias, origin) VALUES (1, 's', 'a', 'user')",
             "ask_messages" to "(id, recordingId, role, text, createdAtMs) VALUES (50, 1, 'user', 'q', 1)",

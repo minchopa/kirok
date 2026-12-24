@@ -29,9 +29,9 @@ class RecorderFilenameParserTest {
 
     @Test
     fun englishCallRecordingWithPhoneNumberAndSpaces() {
-        val p = RecorderFilenameParser.parse("Call recording 010-1234-5678_250101_090000.m4a")
+        val p = RecorderFilenameParser.parse("Call recording 010-0000-0000_250101_090000.m4a")
         assertEquals(RecordingSource.CALL, p.source)
-        assertEquals("010-1234-5678", p.counterpart)
+        assertEquals("010-0000-0000", p.counterpart)
         assertEquals(LocalDateTime.of(2025, 1, 1, 9, 0, 0), p.recordedAt)
 
         val q = RecorderFilenameParser.parse("통화 녹음 김 팀장_님_251231_235959.m4a")

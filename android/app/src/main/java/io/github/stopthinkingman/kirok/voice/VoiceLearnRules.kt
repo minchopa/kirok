@@ -39,15 +39,20 @@ object VoiceLearnRules {
         SKIP_BLANK_NAME,
         SKIP_DEFAULT_LABEL,
         SKIP_DISABLED,
+        SKIP_RESTORING,
         SKIP_MODEL_MISSING,
+        /** Extracted for this name, but the clips do not sound like one person. */
         SKIP_UNRELIABLE,
         SKIP_NO_AUDIO,
         SKIP_TOO_SHORT,
+        /** The recording has no such speaker any more (separated again while the name was typed): nothing is saved. */
+        SKIP_GONE,
     }
 
     /**
      * What to do when the user names [speaker]-style label [name]. A stored vector is enough even when the audio
-     * file is gone; extraction needs the original audio and [MIN_SPEECH_MS] of usable speech.
+     * file is gone; extraction needs the original audio and [MIN_SPEECH_MS] of usable speech. A stored vector that was
+     * unreliable is extracted again from the more lenient [spansFor]: now the user has said who it is.
      */
     fun plan(
         name: String,
@@ -64,15 +69,32 @@ object VoiceLearnRules {
             n == defaultLabel.trim() || DEFAULT_LABEL.matches(n) -> Plan.SKIP_DEFAULT_LABEL
             !enabled -> Plan.SKIP_DISABLED
             !modelReady -> Plan.SKIP_MODEL_MISSING
-            storedDecision == VoiceMatcher.DECISION_UNRELIABLE -> Plan.SKIP_UNRELIABLE
-            storedDecision != null -> Plan.USE_STORED
+            storedDecision != null && storedDecision != VoiceMatcher.DECISION_UNRELIABLE -> Plan.USE_STORED
             !audioAvailable -> Plan.SKIP_NO_AUDIO
             usableSpeechMs < MIN_SPEECH_MS -> Plan.SKIP_TOO_SHORT
             else -> Plan.EXTRACT
         }
     }
 
+    /** What the user heard as [row] is still this speaker's. An id alone may stand for someone else after a new transcription. */
+    fun same(row: Unregistered, utterances: List<Utterance>): Boolean =
+        utterances.any { it.speaker == row.speaker && it.startMs <= row.previewStartMs && it.endMs >= row.previewEndMs }
+
+    data class Learned(val plan: Plan, val learned: Boolean)
+
+    /** Carries out [plan]. [extract] runs at most once and returns the decision for the new vector, null on a failure. */
+    suspend fun carryOut(plan: Plan, extract: suspend () -> String?, register: suspend () -> Boolean): Learned = when (plan) {
+        Plan.USE_STORED -> Learned(plan, register())
+        Plan.EXTRACT -> when (extract()) {
+            null -> Learned(plan, false)
+            VoiceMatcher.DECISION_UNRELIABLE -> Learned(Plan.SKIP_UNRELIABLE, false)
+            else -> Learned(plan, register())
+        }
+        else -> Learned(plan, false)
+    }
+
     private val DEFAULT_LABEL = Regex("^화자(?:\\s*[0-9A-Za-z]+)?$")
+    fun isDefaultLabel(name: String): Boolean = DEFAULT_LABEL.matches(name.trim())
 
     data class Utterance(val speaker: String?, val startMs: Long, val endMs: Long)
     data class Span(val startMs: Long, val endMs: Long) { val durationMs get() = endMs - startMs }
@@ -126,6 +148,13 @@ object VoiceLearnRules {
     fun learnable(storedDecision: String?, audioAvailable: Boolean, usableSpeechMs: Long): Boolean =
         plan("이름", "", enabled = true, modelReady = true, storedDecision, audioAvailable, usableSpeechMs)
             .let { it == Plan.USE_STORED || it == Plan.EXTRACT }
+
+    /**
+     * Speaker sheet, 저장: what the user typed, picked or merged. A guess that was left as it is stays a guess — it is
+     * learned only through its own "맞아요" ([handled]), never because another name was corrected.
+     */
+    fun namesToSave(initial: Map<String, String>, names: Map<String, String>, merged: Set<String>, handled: Set<String>): Map<String, String> =
+        names.filter { (id, value) -> id !in handled && (id in merged || initial[id].orEmpty() != value.trim()) }
 
     // ---- one-tap chip for two-person calls
 

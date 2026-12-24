@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +49,30 @@ val PLAYBACK_SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 
 /** 1.0x · 1.25x · 1.5x · 2.0x · 0.75x */
 fun speedLabel(s: Float): String = "${Math.round(s * 100) / 100.0}x"
+
+/** Where the parts of the player go, by width (dp) and font: the speed is never cut. */
+object PlayerBarRules {
+    /** [oneRow]: time, buttons and speed side by side. Otherwise the time is above, with the speed when [speedAbove]. */
+    data class Layout(val oneRow: Boolean, val side: Int, val speedAbove: Boolean)
+
+    private const val PADDING = 32
+    /** Back, play, forward. */
+    private const val BUTTONS = 48 + 68 + 48
+    private const val MARK = 48
+
+    fun layout(widthDp: Float, fontScale: Float, time: String, speed: String, mark: Boolean, moments: Boolean): Layout {
+        // Digits of 12 sp are 7 dp wide, of 14 sp 8.5 dp; the chip has 14 dp on both sides.
+        val chip = 28 + speed.length * 8.5f * fontScale
+        // The same room on both sides keeps the play button in the middle.
+        val side = maxOf(96f, time.length * 7f * fontScale, chip)
+        val buttons = BUTTONS + (if (mark) MARK else 0)
+        val count = if (moments) maxOf(48f, 8 + 40 * fontScale) else 0f
+        return Layout(
+            oneRow = widthDp >= PADDING + buttons + 2 * side + count, side = kotlin.math.ceil(side).toInt(),
+            speedAbove = widthDp - PADDING - buttons < chip,
+        )
+    }
+}
 
 /**
  * Bottom-pinned player: draggable seek bar + current/total time + 10 s back · play/pause · 10 s forward · speed.
@@ -78,7 +103,10 @@ fun GtPlayerBar(
     val fraction = dragging ?: (positionMs.toFloat() / total).coerceIn(0f, 1f)
     val momentsAction = onMoments?.takeIf { momentCount > 0 }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxWidth < 368.dp
+        val shown = dragging?.let { (it * total).toLong() } ?: positionMs
+        val time = "${TranscriptFormatter.timestamp(shown)} / ${TranscriptFormatter.timestamp(durationMs)}"
+        val layout = PlayerBarRules.layout(maxWidth.value, LocalDensity.current.fontScale, time, speedLabel(speed), onMark != null, momentsAction != null)
+        val compact = !layout.oneRow
         Column(
             Modifier.fillMaxWidth().shadow(8.dp).background(c.bgSurface).navigationBarsPadding()
                 .padding(horizontal = GtSpace.lg).padding(top = 2.dp, bottom = GtSpace.sm),
@@ -102,17 +130,16 @@ fun GtPlayerBar(
                     )
                 },
             )
-            val shown = dragging?.let { (it * total).toLong() } ?: positionMs
-            val time = "${TranscriptFormatter.timestamp(shown)} / ${TranscriptFormatter.timestamp(durationMs)}"
             Column {
                 if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(time, Modifier.weight(1f), style = Gt.type.caption.tnum(), color = c.textSecondary)
                     momentsAction?.let { MomentCountButton(momentCount, it) }
+                    if (layout.speedAbove) GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
                     if (!compact) Text(
                         time,
-                        style = Gt.type.caption.tnum(), color = c.textSecondary, modifier = Modifier.width(96.dp),
+                        style = Gt.type.caption.tnum(), color = c.textSecondary, modifier = Modifier.width(layout.side.dp), maxLines = 1,
                     )
                     if (!compact) Spacer(Modifier.weight(1f))
                     SkipButton(back = true) { onSkip(-10_000) }
@@ -131,7 +158,7 @@ fun GtPlayerBar(
                     ) { Text("⚑", color = c.textPrimary) }
                     if (!compact) momentsAction?.let { MomentCountButton(momentCount, it) }
                     if (!compact) Spacer(Modifier.weight(1f))
-                    Box(if (compact) Modifier.weight(1f) else Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
+                    if (!compact || !layout.speedAbove) Box(if (compact) Modifier.weight(1f) else Modifier.width(layout.side.dp), contentAlignment = Alignment.CenterEnd) {
                         GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
                     }
                 }

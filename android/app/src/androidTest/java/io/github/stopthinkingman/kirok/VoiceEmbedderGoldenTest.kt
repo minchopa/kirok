@@ -17,8 +17,8 @@ import kotlin.math.sqrt
 /**
  * The sherpa-onnx voice embedder against the Python reference vectors of `src/test/resources/voice` (synthetic
  * signal, no voice data; README there). These replaced the JVM ONNX Runtime tests when the embedder moved to sherpa.
- * Each candidate model is checked when it is on the device: `files/models/<id>.onnx` (voice fingerprint download),
- * or for CAM++ the identical file installed for on-device diarization. Run on the device without uninstalling:
+ * Each candidate model is checked when it is on the device: `files/stt-models/<storeId>/<fileName>`,
+ * or `files/models/<id>.onnx` where versions before v0.11.0 put it. Run on the device without uninstalling:
  *   adb shell am instrument -w -e class io.github.stopthinkingman.kirok.VoiceEmbedderGoldenTest \
  *     io.github.stopthinkingman.kirok.debug.test/androidx.test.runner.AndroidJUnitRunner
  */
@@ -35,7 +35,7 @@ class VoiceEmbedderGoldenTest {
             val golden = golden(spec.id) ?: continue
             val model = listOf(
                 File(File(context.filesDir, "models"), "${spec.id}.onnx"),
-                File(context.filesDir, "stt-models/campplus-zh-cn-16k-common/${spec.fileName}"),
+                File(context.filesDir, "stt-models/${spec.storeId}/${spec.fileName}"),
             ).firstOrNull { it.isFile } ?: continue
             VoiceEmbedder.open(model.toPath()).use { embedder ->
                 assertEquals(golden.size, embedder.dim)

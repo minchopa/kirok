@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.data.prefs
 
+import io.github.stopthinkingman.kirok.voice.PendingVoice
+import io.github.stopthinkingman.kirok.voice.VoicePending
 import io.github.stopthinkingman.kirok.network.stt.*
 
 import android.content.Context
@@ -64,6 +66,8 @@ class SettingsRepository internal constructor(
         val DIARIZE_ENABLED = booleanPreferencesKey("v50_diarize")
         val DIARIZE_SPEAKERS = intPreferencesKey("v50_diarize_speakers")
         val DIARIZE_CHARGE_ONLY_LONG = booleanPreferencesKey("v50_diarize_charge_only_long")
+        val POST_DIARIZE = booleanPreferencesKey("v110_post_diarize")
+        val PC_SAVED_IDS = stringPreferencesKey("v110_pc_saved_ids")
         val NO_SINK_IDS = stringSetPreferencesKey("v50_no_sink_ids")
         val PREFER_COST = booleanPreferencesKey("stt_prefer_cost")
         val PROVIDER = stringPreferencesKey("stt_mai_provider")
@@ -118,6 +122,12 @@ class SettingsRepository internal constructor(
         // ---- v0.4.1 voice fingerprint
         val VOICE_ID = booleanPreferencesKey("voice_id_enabled")
         val VOICE_MODEL = stringPreferencesKey("voice_model_id")
+        val VOICE_PENDING = stringPreferencesKey("v110_voice_pending")
+        val VOICE_OFF_TOLD = booleanPreferencesKey("v110_voice_off_told")
+        val VOICE_RESTORED_CLOSED = booleanPreferencesKey("v110_voice_restored_closed")
+        val VOICE_CHIP_CLOSED = stringPreferencesKey("v110_voice_chip_closed")
+        val VOICE_AUTO_LEARN = booleanPreferencesKey("voice_auto_learn")
+        val VOICE_AUTO_AGREED = booleanPreferencesKey("v110_voice_auto_agreed")
         val VOICE_BACKUP_PC = booleanPreferencesKey("voice_backup_pc")
         // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.1)
         val GDRIVE_ENABLED = booleanPreferencesKey("gdrive_enabled")
@@ -178,6 +188,7 @@ class SettingsRepository internal constructor(
             diarizeEnabled = this[K.DIARIZE_ENABLED] ?: d.diarizeEnabled,
             diarizeSpeakers = (this[K.DIARIZE_SPEAKERS] ?: 0).let { if (it in 2..6) it else 0 },
             diarizeChargeOnlyLong = this[K.DIARIZE_CHARGE_ONLY_LONG] ?: false,
+            postDiarize = this[K.POST_DIARIZE] ?: true,
             noSinkIds = this[K.NO_SINK_IDS] ?: emptySet(),
             maiProvider = if (this[K.PROVIDER] == "azure") MaiProvider.AZURE else MaiProvider.OPENROUTER,
             geminiModelOverride = this[K.GEMINI_MODEL].orEmpty(),
@@ -229,7 +240,13 @@ class SettingsRepository internal constructor(
             backupKey = secret(K.BACKUP_KEY),
             backupKeyStored = !this[K.BACKUP_KEY].isNullOrEmpty(),
             voiceIdEnabled = this[K.VOICE_ID] ?: false,
+            voiceEverSet = this[K.VOICE_ID] != null,
+            voiceOffTold = this[K.VOICE_OFF_TOLD] ?: false,
+            voiceRestoredClosed = this[K.VOICE_RESTORED_CLOSED] ?: false,
+            voiceChipClosed = ids(this[K.VOICE_CHIP_CLOSED]).toSet(),
             voiceModelId = this[K.VOICE_MODEL] ?: d.voiceModelId,
+            voiceAutoLearn = this[K.VOICE_AUTO_AGREED] == true && this[K.VOICE_AUTO_LEARN] != false,
+            voiceAutoAgreed = this[K.VOICE_AUTO_AGREED] == true,
             voiceBackupPc = this[K.VOICE_BACKUP_PC] ?: false,
             gdriveEnabled = this[K.GDRIVE_ENABLED] ?: false,
             gdriveAudio = this[K.GDRIVE_AUDIO] ?: false,
@@ -356,6 +373,21 @@ class SettingsRepository internal constructor(
         p[K.NO_SINK_IDS] = ids
     }
 
+    // ---- v0.11.0 speakers added on the phone
+    suspend fun setPostDiarize(v: Boolean) = store.edit { it[K.POST_DIARIZE] = v }
+
+    /** Recordings whose summary the PC was asked to save (the newest ones); only those are ever sent again on our own. */
+    suspend fun pcSavedIds(): List<Long> = pcSaved(store.data.first())
+
+    suspend fun setPcSaved(id: Long, saved: Boolean) = store.edit { p ->
+        val rest = pcSaved(p) - id
+        p[K.PC_SAVED_IDS] = (if (saved) rest + id else rest).takeLast(PC_SAVED_MAX).joinToString(",")
+    }
+
+    private fun pcSaved(p: Preferences): List<Long> = ids(p[K.PC_SAVED_IDS])
+
+    private fun ids(raw: String?): List<Long> = raw.orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+
     suspend fun setSttOnDeviceModel(id: String) = editRestorable {
         val clean = id.trim()
         if (clean.isNotEmpty() && clean.matches(Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"))) it[K.STT_ONDEVICE_MODEL] = clean
@@ -443,7 +475,29 @@ class SettingsRepository internal constructor(
     suspend fun setBackupKey(base64: String?) = store.edit { putSecret(it, K.BACKUP_KEY, base64.orEmpty()) }
 
     // ---- v0.4.1 voice fingerprint
-    suspend fun setVoiceIdEnabled(v: Boolean) = store.edit { it[K.VOICE_ID] = v }
+    /** The only place that turns it on. Called by VoiceLearner alone, which is called by the consent screen alone (VoiceConsentPathTest). */
+    suspend fun turnVoiceOn(agreed: Boolean) = store.edit { it[K.VOICE_ID] = true; if (agreed) it[K.VOICE_AUTO_AGREED] = true }
+    /** Off, and in the same step nothing is left to learn later. */
+    suspend fun turnVoiceOff() = store.edit { it[K.VOICE_ID] = false; it.remove(K.VOICE_PENDING) }
+
+    /** Names whose voice is learned once the model is there. */
+    suspend fun voicePending(): List<PendingVoice> = VoicePending.parse(store.data.first()[K.VOICE_PENDING])
+    /** Only while on: what was named while off is never learned later. False: off. */
+    suspend fun addVoicePending(p: PendingVoice): Boolean {
+        var on = false
+        store.edit { on = it[K.VOICE_ID] == true; if (on) it[K.VOICE_PENDING] = VoicePending.encode(VoicePending.add(VoicePending.parse(it[K.VOICE_PENDING]), p)) }
+        return on
+    }
+    /** [change] of the entry that [p] still is; null removes it. An entry written again meanwhile is left alone. */
+    suspend fun changeVoicePending(p: PendingVoice, change: PendingVoice?) = store.edit {
+        val all = VoicePending.parse(it[K.VOICE_PENDING])
+        if (p in all) it[K.VOICE_PENDING] = VoicePending.encode(all.mapNotNull { e -> if (e == p) change else e })
+    }
+
+    suspend fun setVoiceOffTold() = store.edit { it[K.VOICE_OFF_TOLD] = true }
+    suspend fun closeVoiceRestored() = store.edit { it[K.VOICE_RESTORED_CLOSED] = true }
+    /** The hint about speakers in the header of one recording was closed. */
+    suspend fun closeVoiceChip(id: Long) = store.edit { it[K.VOICE_CHIP_CLOSED] = (ids(it[K.VOICE_CHIP_CLOSED]) - id + id).takeLast(PC_SAVED_MAX).joinToString(",") }
     /**
      * The user turned voice fingerprints off and no restore is running. A switch that was never set is not "off" here: it
      * looks the same as lost settings, or as a new phone whose restored voices wait for the switch. A settings file that
@@ -454,6 +508,7 @@ class SettingsRepository internal constructor(
         return p[K.VOICE_ID] == false && p[K.RESTORE_IN_PROGRESS] != true
     }
     suspend fun setVoiceModelId(id: String) = store.edit { it[K.VOICE_MODEL] = id }
+    suspend fun setVoiceAutoLearn(v: Boolean) = store.edit { it[K.VOICE_AUTO_LEARN] = v }
     suspend fun setVoiceBackupPc(v: Boolean) = store.edit { it[K.VOICE_BACKUP_PC] = v }
 
     // ---- v0.6.0 Google Drive backup
@@ -528,6 +583,7 @@ class SettingsRepository internal constructor(
     }
 
     companion object {
+        private const val PC_SAVED_MAX = 500
         private val DEVICE_ID = Regex("^[0-9a-f]{32}$")
 
         /** Keys [applyRestored] handles; must equal BackupSettingsPolicy.RESTORABLE (checked by BackupCoverageTest). */

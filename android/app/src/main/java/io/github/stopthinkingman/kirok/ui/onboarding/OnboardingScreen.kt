@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 
 const val CONSENT_TEXT =
     "Kirok은 휴대폰의 녹음 파일을 자동으로 전사·정리합니다.\n\n" +
-        "• '이 폰에서 전사(무료)' 선택 시 녹음 오디오는 이 기기 안에서만 전사되며 밖으로 전송되지 않습니다. 전사 모델 파일만 처음 한 번 내려받습니다.\n" +
+        "• '이 기기에서 전사(무료)' 선택 시 녹음 오디오는 이 기기 안에서만 전사되며 밖으로 전송되지 않습니다. 전사 모델 파일만 처음 한 번 내려받습니다.\n" +
         "• Gemini 선택 시 녹음 오디오는 전사를 위해 사용자 본인의 Google Gemini API 키로 Google에 전송됩니다. 전사가 끝나면 업로드한 원격 파일은 즉시 삭제를 요청합니다.\n" +
         "• MAI 선택 시 오디오와 용어는 OpenRouter와 Microsoft Azure 또는 Azure로 직접 전송되며 보관은 제공자 정책을 따릅니다.\n" +
         "• Cohere Transcribe 2.0 Nano (PC 로컬) 선택 시 오디오는 본인 PC 브리지로 전송됩니다.\n" +
@@ -73,9 +73,9 @@ const val CONSENT_TEXT =
         "동의는 설정에서 언제든 철회할 수 있으며, 철회하면 자동 처리가 중단됩니다."
 
 /** Pages of the onboarding flow (RELEASE_PLAN §2.2). The key tutorial is three pages under one progress step. */
-private enum class Page(val step: Int) { CONSENT(0), PERMISSIONS(1), ENGINE(2), KEY_WHY(2), KEY_GET(2), KEY_PASTE(2), BRIDGE(3), RESTORE(3) }
+private enum class Page(val step: Int) { CONSENT(0), PERMISSIONS(1), ENGINE(2), KEY_WHY(2), KEY_GET(2), KEY_PASTE(2), VOICE(3), BRIDGE(4), RESTORE(4) }
 
-private const val STEP_COUNT = 4
+private const val STEP_COUNT = 5
 
 /** Opens a URL in the browser; false when no app can handle it. */
 fun openUrl(context: Context, url: String): Boolean = runCatching {
@@ -89,7 +89,7 @@ fun OnboardingScreen(settings: AppSettings) {
     var page by rememberSaveable { mutableStateOf(if (settings.consentGiven) Page.PERMISSIONS else Page.CONSENT) }
     val stepTitles = listOf(
         stringResource(R.string.ob_step_consent), stringResource(R.string.ob_step_permissions),
-        stringResource(R.string.ob_step_key), stringResource(R.string.ob_step_bridge),
+        stringResource(R.string.ob_step_key), stringResource(R.string.ob_step_voice), stringResource(R.string.ob_step_bridge),
     )
 
     Surface(Modifier.fillMaxSize()) {
@@ -107,15 +107,16 @@ fun OnboardingScreen(settings: AppSettings) {
                 Page.ENGINE -> {
                     EnginePanel(settings, onboarding = true)
                     GtButton("다음", {
-                        page = if (settings.sttEngine == SttEngineId.GEMINI) Page.KEY_WHY else Page.BRIDGE
+                        page = if (settings.sttEngine == SttEngineId.GEMINI) Page.KEY_WHY else Page.VOICE
                     }, Modifier.fillMaxWidth(), enabled = settings.engineConsented(settings.sttEngine) &&
                         (settings.sttEngine !in setOf(SttEngineId.MAI_2_5, SttEngineId.AUTO) || settings.transcribeNotReadyReason == null))
                 }
                 Page.KEY_WHY -> KeyWhyStep(onHowTo = { page = Page.KEY_GET }, onHaveKey = { page = Page.KEY_PASTE })
                 Page.KEY_GET -> KeyGetStep(onNext = { page = Page.KEY_PASTE })
                 Page.KEY_PASTE -> KeyPasteStep(settings.geminiApiKey, onSaved = { key ->
-                    scope.launch { context.graph.settings.setGeminiApiKey(key); page = Page.BRIDGE }
+                    scope.launch { context.graph.settings.setGeminiApiKey(key); page = Page.VOICE }
                 })
+                Page.VOICE -> VoiceStep(settings.voiceIdEnabled, onNext = { page = Page.BRIDGE })
                 Page.BRIDGE -> BridgeStep(settings, onFinish = { page = Page.RESTORE })
                 Page.RESTORE -> io.github.stopthinkingman.kirok.ui.backup.OnboardingRestoreStep(settings, onFinish = {
                     scope.launch {
@@ -125,7 +126,7 @@ fun OnboardingScreen(settings: AppSettings) {
                     }
                 })
             }
-            if (page != Page.CONSENT) TextButton(onClick = { page = if (page == Page.BRIDGE && settings.sttEngine != SttEngineId.GEMINI) Page.ENGINE else Page.entries[page.ordinal - 1] }) { Text(stringResource(R.string.ob_back)) }
+            if (page != Page.CONSENT) TextButton(onClick = { page = if (page == Page.VOICE && settings.sttEngine != SttEngineId.GEMINI) Page.ENGINE else Page.entries[page.ordinal - 1] }) { Text(stringResource(R.string.ob_back)) }
         }
     }
 }
@@ -233,7 +234,24 @@ private fun KeyPasteStep(initial: String, onSaved: (String) -> Unit) {
     }
     TextButton(onClick = { costOpen = !costOpen }) { Text((if (costOpen) "▾ " else "▸ ") + stringResource(R.string.ob_key_cost_title)) }
     if (costOpen) Text(stringResource(R.string.ob_key_cost_body), style = MaterialTheme.typography.bodySmall)
+    io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow()
     GtButton(stringResource(R.string.ob_key_save), { onSaved(key.trim()) }, Modifier.fillMaxWidth(), enabled = key.isNotBlank())
+}
+
+/** Optional. "나중에" writes nothing: the switch stays as it never was set, and the start checklist offers it again. */
+@Composable
+private fun VoiceStep(enabled: Boolean, onNext: () -> Unit) {
+    Text(stringResource(R.string.ob_voice_title), style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.ob_voice_body))
+    if (enabled) {
+        GtBanner(stringResource(R.string.ob_voice_on), tone = Tone.SUCCESS, icon = GtIcons.checkCircle)
+        GtButton(stringResource(R.string.ob_next), onNext, Modifier.fillMaxWidth())
+        return
+    }
+    GtCard { io.github.stopthinkingman.kirok.ui.voice.VoiceConsentText() }
+    io.github.stopthinkingman.kirok.ui.voice.VoiceConsentButton(onNext)
+    GtButton(stringResource(R.string.ob_voice_later), onNext, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+    Text(stringResource(R.string.ob_voice_later_note), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

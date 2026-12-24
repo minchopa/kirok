@@ -24,12 +24,15 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.data.db.VoiceProfileEntity
+import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
@@ -38,7 +41,9 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
+import io.github.stopthinkingman.kirok.voice.VoiceHints
 import io.github.stopthinkingman.kirok.voice.VoiceNameTaken
+import io.github.stopthinkingman.kirok.voice.VoiceThresholds
 import kotlinx.coroutines.launch
 
 /** 설정 > 화자 및 음성 지문 > 등록된 목소리: 목록, 이름 변경(별칭 전파), 삭제(별칭 글자 유지·연결 해제), 병합, 전체 삭제. */
@@ -50,7 +55,7 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
     val profiles by g.voiceStore.observeProfiles().collectAsState(initial = emptyList())
     val snackbar = remember { SnackbarHostState() }
     fun say(text: String) { scope.launch { snackbar.showSnackbar(text) } }
-    var rename by remember { mutableStateOf<VoiceProfileEntity?>(null) }
+    var renameId by rememberSaveable { mutableStateOf<Long?>(null) }
     var delete by remember { mutableStateOf<VoiceProfileEntity?>(null) }
     var merge by remember { mutableStateOf<VoiceProfileEntity?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
@@ -61,27 +66,42 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "내 목소리와 통화·회의에서 식별된 상대방 목소리가 함께 저장됩니다.",
+                "내 목소리와 통화·회의에서 이름을 붙인 상대방 목소리를 저장합니다. 통화 녹음은 자동 보강하지 않습니다.",
                 style = MaterialTheme.typography.bodySmall,
             )
             GtCard(Modifier.fillMaxWidth()) {
                 GtListRow("다른 사람 목소리 등록", chevron = true, onClick = onAddOther)
             }
             if (profiles.isEmpty()) {
-                Text("아직 등록된 목소리가 없습니다. 녹음에서 화자 이름을 저장하면 자동으로 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
+                Text("아직 등록된 목소리가 없습니다. 녹음에서 화자 이름을 저장하면 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
             }
             profiles.forEach { p ->
                 val samples by g.voiceStore.observeSamples(p.id).collectAsState(initial = emptyList())
+                val auto = samples.count { it.origin == VoiceSampleEntity.ORIGIN_AUTO }
+                val call = samples.count { it.channel == VoiceThresholds.CHANNEL_CALL }
+                val info = VoiceHints.samples(samples.size - auto, auto, samples.size - call, call)
                 GtCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                    val about: @Composable (Modifier) -> Unit = { m ->
+                        Column(m) {
                             Text(p.name + if (p.isSelf) " (내 목소리)" else "", style = MaterialTheme.typography.titleSmall)
-                            Text("샘플 ${samples.size}개", style = MaterialTheme.typography.labelMedium)
+                            Text(info.counts, style = MaterialTheme.typography.labelMedium)
+                            Text(info.channels, style = MaterialTheme.typography.labelMedium)
                         }
-                        TextButton({ rename = p }) { Text("이름") }
+                    }
+                    // Next to three buttons in a large font hardly a letter fits: the text gets its own lines then.
+                    val stacked = LocalDensity.current.fontScale >= 1.5f
+                    if (stacked) about(Modifier)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!stacked) about(Modifier.weight(1f))
+                        TextButton({ renameId = p.id }) { Text("이름") }
                         TextButton({ merge = p }, enabled = profiles.size > 1) { Text("병합") }
                         TextButton({ delete = p }) { Text("삭제") }
                     }
+                    info.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (auto > 0) TextButton({ scope.launch {
+                        g.voiceStore.book.clearAuto(p.id)
+                        say("자동으로 쌓인 샘플을 지웠습니다")
+                    } }) { Text("자동으로 쌓인 샘플 ${auto}개 지우기") }
                 }
             }
             if (profiles.isNotEmpty()) {
@@ -91,19 +111,19 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
         }
     }
 
-    rename?.let { p ->
-        var text by remember(p) { mutableStateOf(p.name) }
-        GtBottomSheet({ rename = null }, "프로필 이름") {
+    profiles.firstOrNull { it.id == renameId }?.let { p ->
+        var text by rememberSaveable(p.id) { mutableStateOf(p.name) }
+        GtBottomSheet({ renameId = null }, "프로필 이름") {
             OutlinedTextField(text, { text = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("이름") })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.material3.Button({ scope.launch {
                     try {
                         g.voiceStore.renameProfile(p.id, text)
-                        rename = null
+                        renameId = null
                         say("이름을 변경했습니다")
                     } catch (e: VoiceNameTaken) { say(e.message ?: "이미 같은 이름이 있습니다") }
                 } }, enabled = text.isNotBlank()) { Text("저장") }
-                TextButton({ rename = null }) { Text("취소") }
+                TextButton({ renameId = null }) { Text("취소") }
             }
         }
     }

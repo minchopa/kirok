@@ -10,6 +10,8 @@ data class VoiceModelSpec(
     val sizeBytes: Long,
     val license: String,
     val licenseUrl: String,
+    /** Directory in the on-device model store. */
+    val storeId: String = id,
 )
 
 /**
@@ -28,6 +30,7 @@ object VoiceModels {
         sizeBytes = 28_281_139L,
         license = "Apache-2.0",
         licenseUrl = "https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common",
+        storeId = "campplus-zh-cn-16k-common",
     )
 
     val wespeakerResnet34Lm = VoiceModelSpec(

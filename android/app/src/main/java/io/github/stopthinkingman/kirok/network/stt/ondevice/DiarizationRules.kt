@@ -5,10 +5,10 @@ import io.github.stopthinkingman.kirok.data.model.TranscriptWord
 /** Pure speaker-segment → word mapping for on-device diarization (JVM-tested). */
 object DiarizationRules {
     /**
-     * Measured on-device diarization cost with [DEFAULT_THREADS] (RTF 0.39 on the 60-minute sample, test tablet,
-     * docs/perf/RESULTS.md K4; added to the ASR estimate).
+     * On-device diarization cost with [DEFAULT_THREADS] on the test tablet, joining the stretches of one voice included:
+     * 6 minutes took about 3, 20 minutes 502 s, 60 minutes 26.5 minutes. Shown, and added to the ASR estimate.
      */
-    const val ESTIMATED_RTF = 0.40
+    const val ESTIMATED_RTF = 0.45
 
     fun estimatedMinutesPerHour(asrRtf: Double, diarize: Boolean): Int {
         val rtf = asrRtf + if (diarize) ESTIMATED_RTF else 0.0
@@ -51,6 +51,26 @@ object DiarizationRules {
         NO_SPEAKERS("화자를 구분하지 못했습니다"),
         FAILED("화자 분리 중 오류가 나서 건너뛰었습니다"),
     }
+
+    /** The words for a skip, with the longest recording this phone can do where that is the reason. */
+    fun note(skip: Skip, maxHeap: Long): String =
+        if (skip == Skip.TOO_LONG) "${skip.message} (이 기기는 약 ${maxMinutes(maxHeap)}분까지)" else skip.message
+
+    const val MIN_BATTERY = 20
+    const val MIN_BATTERY_LONG = 50
+
+    /**
+     * May a stored transcript be separated now? Always while charging. On battery a long recording needs more of it
+     * ([percent] is negative when unknown: no), or waits for the charger when the user set it so.
+     */
+    fun powerOk(durationMs: Long, charging: Boolean, percent: Int, chargeOnlyLong: Boolean): Boolean = when {
+        charging -> true
+        durationMs < CHARGE_ONLY_MIN_MS -> percent >= MIN_BATTERY
+        else -> !chargeOnlyLong && percent >= MIN_BATTERY_LONG
+    }
+
+    /** "약 N분" of separating a recording: rounded up, waiting longer than announced is worse than the other way round. */
+    fun separateMinutes(durationMs: Long): Int = kotlin.math.max(1, kotlin.math.ceil(durationMs / 60_000.0 * ESTIMATED_RTF).toInt())
 
     /** Diarization holds the whole recording as 16 kHz float samples in the Java heap. */
     fun floatBytes(samples: Long): Long = samples * 4

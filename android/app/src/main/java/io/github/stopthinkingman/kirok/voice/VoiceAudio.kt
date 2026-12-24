@@ -29,7 +29,11 @@ class VoiceAudio(private val context: Context) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
-            extractor.setDataSource(context, Uri.parse(uri), null)
+            try {
+                extractor.setDataSource(context, Uri.parse(uri), null)
+            } catch (e: Exception) {
+                throw VoiceAudioOpenException(e)
+            }
             var track = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {

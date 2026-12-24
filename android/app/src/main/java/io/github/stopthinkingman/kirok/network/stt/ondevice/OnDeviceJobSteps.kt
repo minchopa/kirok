@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 /** Result of the diarization step; [Skipped] carries the note shown with the transcript. */
 internal sealed interface DiarOutcome {
     class Assigned(val words: List<TranscriptWord>) : DiarOutcome
-    class Skipped(val note: String) : DiarOutcome
+    class Skipped(val skip: DiarizationRules.Skip, val note: String) : DiarOutcome
 }
 
 /** The end of an on-device job, apart from the Android/native parts so it can be tested on the JVM. */

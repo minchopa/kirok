@@ -16,6 +16,32 @@ object DetailUiRules {
     fun showAskFab(hasTranscript: Boolean, bridgeConfigured: Boolean, tab: Int, guessViewOpen: Boolean): Boolean =
         hasTranscript && bridgeConfigured && tab != 1 && !(tab == TRANSCRIPT_TAB && guessViewOpen)
 
+    /** From here on the FAB is wider than half of a small screen and covers the text: the question moves into the header. */
+    fun askInHeader(fontScale: Float): Boolean = fontScale >= 1.5f
+
+    /** Less than this between the app bar and the player: header and status may not take it all. */
+    const val CRAMPED_DP = 400
+
+    /** A status reason of this length at this font takes the button first and scrolls, as on a low screen. */
+    fun longReason(reason: String?, fontScale: Float): Boolean = (reason?.length ?: 0) * fontScale > 100
+
+    /**
+     * The line in place of a missing summary. The status line above says why already ([statusShown]); said twice it looks
+     * like two messages. Null: nothing to add.
+     */
+    fun noSummary(statusShown: Boolean, reason: String?, hasTranscript: Boolean): String? = when {
+        !statusShown && !reason.isNullOrBlank() -> reason
+        hasTranscript -> "아직 요약이 없습니다. 전사문 탭에서 내용을 확인할 수 있습니다."
+        statusShown -> null
+        else -> "아직 요약이 없습니다."
+    }
+
+    /**
+     * Room (dp) under the hint chip whose text is [textDp] high. A chip lower than its 48 dp touch area has part of that
+     * area as space around it, a chip of two or more lines has not: the gap to the tabs is 12 dp either way.
+     */
+    fun hintGap(textDp: Float): Float = 12f - (48f - textDp.coerceIn(32f, 48f)) / 2
+
     const val TRANSCRIPT_TAB = 2
     const val FIND_LABEL = "전사문에서 찾기"
 

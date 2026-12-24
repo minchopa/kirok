@@ -28,11 +28,16 @@ class KirokApp : Application() {
         graph.settings.onRestorableChanged = {
             runCatching { io.github.stopthinkingman.kirok.data.backup.BackupTables.markGlobal(io.github.stopthinkingman.kirok.data.backup.RoomBackupSql(graph.db)) }
         }
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { io.github.stopthinkingman.kirok.network.stt.UploadTemp(cacheDir).sweep() } }
         appScope.launch {
             // §6.4 중단 복구: before anything else touches the DB or the attachments directory.
             restoreInterrupted = runCatching { graph.backup.recoverOnStart() }.getOrDefault(false)
             // Fingerprints left although the switch is off. After the recovery: a cut-off restore still blocks it.
             graph.voiceLearner.eraseLeftoversInBackground()
+            // v0.11.0: the voice model moves to the model store it now shares with speaker separation; no second download.
+            runCatching { io.github.stopthinkingman.kirok.voice.VoiceModels.candidates.forEach { graph.voiceModels.prepare(it) } }
+            // Names saved before the voice model was there, when the process ended before they were learned.
+            graph.voiceLearner.learnPendingInBackground()
             val firstInstall = runCatching { packageManager.getPackageInfo(packageName, 0).firstInstallTime }
                 .getOrDefault(System.currentTimeMillis())
             graph.settings.ensureInstallTimestamp(firstInstall)
@@ -82,6 +87,8 @@ class KirokApp : Application() {
             if (runnableRows.isNotEmpty() && (hasOnDeviceJob || s.sttEngine == io.github.stopthinkingman.kirok.network.stt.SttEngineId.ON_DEVICE || (s.consentGiven && s.onboardingDone))) {
                 WorkScheduler.enqueueTranscribe(this@KirokApp, androidx.work.ExistingWorkPolicy.KEEP)
             }
+            // v0.11.0: speaker separations, their files and waiting summaries that a killed process left behind.
+            runCatching { graph.separation.repair() }
             // Delete on-device checkpoints no recording refers to any more (finished or deleted).
             runCatching {
                 io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(filesDir, "stt-jobs"))

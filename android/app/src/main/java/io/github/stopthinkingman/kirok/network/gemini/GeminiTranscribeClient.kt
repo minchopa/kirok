@@ -7,10 +7,14 @@ import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -47,6 +51,8 @@ class GeminiTranscribeClient(
     private val fileActivePollMs: Long = 2_000,
     private val clock: () -> Long = System::currentTimeMillis,
     private val gate: SendGate = SendGate.OPEN,
+    /** Shared by all clients of the process: a client lives for one recording. */
+    private val formats: RequestFormats = RequestFormats(),
 ) {
     private val http: OkHttpClient = gate.install(http)
     private val base: HttpUrl = baseUrl.toHttpUrl()
@@ -83,7 +89,7 @@ class GeminiTranscribeClient(
             val active = awaitFileActive(remote)
             listener.onSubmitting()
             submitting = true
-            interactionId = createInteraction(active, audio.mimeType, options)
+            interactionId = createInteraction(active, audio.mimeType, options, listener::onNotSubmitted)
             listener.onInteractionCreated(interactionId)
             return pollInteraction(interactionId).also { finished = true }
         } catch (e: WifiOnlyHoldException) {
@@ -245,7 +251,7 @@ class GeminiTranscribeClient(
 
     // ---------------------------------------------------------------- Interactions API
 
-    fun buildInteractionRequest(file: RemoteFile, mimeType: String, options: TranscriptionOptions): JsonObject =
+    fun buildInteractionRequest(file: RemoteFile, mimeType: String, options: TranscriptionOptions, format: RequestFormat): JsonObject =
         buildJsonObject {
             put("model", model)
             putJsonArray("input") {
@@ -258,23 +264,56 @@ class GeminiTranscribeClient(
             put("background", true)
             putJsonObject("generation_config") {
                 putJsonObject("transcription_config") {
-                    put("mode", "verbatim")
-                    put("timestamp_granularities", buildJsonArray { add(JsonPrimitive("word")) })
-                    if (options.diarize) put("diarization_mode", "speaker")
+                    if (format == RequestFormat.REQ_FLAT) {
+                        put("mode", "verbatim")
+                        putWordOptions(options)
+                    } else putJsonObject("mode") {
+                        put("type", "verbatim")
+                        putWordOptions(options)
+                    }
                     if (options.languageCodes.isNotEmpty()) {
                         put("language_codes", buildJsonArray { options.languageCodes.forEach { add(JsonPrimitive(it)) } })
                     }
                     val vocab = options.customVocabulary.take(MAX_CUSTOM_VOCABULARY)
-                    if (vocab.isNotEmpty()) {
+                    if (vocab.isNotEmpty() && format != RequestFormat.REQ_NESTED) {
                         put("custom_vocabulary", buildJsonArray { vocab.forEach { add(JsonPrimitive(it)) } })
                     }
                 }
             }
         }
 
-    suspend fun createInteraction(file: RemoteFile, mimeType: String, options: TranscriptionOptions): String {
+    private fun JsonObjectBuilder.putWordOptions(options: TranscriptionOptions) {
+        put("timestamp_granularities", buildJsonArray { add(JsonPrimitive("word")) })
+        if (options.diarize) put("diarization_mode", "speaker")
+    }
+
+    /**
+     * Tries the [formats] in order with the same uploaded file. Only a 400 leads to the next one: Gemini refused the
+     * request, so there is no interaction and nothing was billed. Any other answer, and a lost connection above all
+     * (the request may have arrived), ends it. When every format is refused the last 400 is thrown, which is the
+     * answer to the request v0.10.1 sent. [notSent]: stopped between two formats, with every request so far refused.
+     */
+    suspend fun createInteraction(file: RemoteFile, mimeType: String, options: TranscriptionOptions, notSent: suspend () -> Unit = {}): String {
+        val refused = mutableListOf<RequestFormat>()
+        val order = formats.order(model, options.customVocabulary)
+        for (format in order) {
+            if (refused.isNotEmpty() && !currentCoroutineContext().isActive) withContext(NonCancellable) { notSent() }
+            currentCoroutineContext().ensureActive()
+            val id = try {
+                postInteraction(buildInteractionRequest(file, mimeType, options, format))
+            } catch (e: GeminiException.Http) {
+                if (e.code != 400 || format == order.last()) throw e
+                refused += format
+                continue
+            }
+            formats.accepted(model, format, refused, options.customVocabulary)
+            return id
+        }
+        error("no request format") // the last format returns or throws
+    }
+
+    private suspend fun postInteraction(body: JsonObject): String {
         val url = base.newBuilder().addPathSegments("v1beta/interactions").build()
-        val body = buildInteractionRequest(file, mimeType, options)
         // OkHttp must never replay a paid request after a lost response.
         val payload = body.toString().toRequestBody(JSON).oneShot()
         val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).post(payload).build()

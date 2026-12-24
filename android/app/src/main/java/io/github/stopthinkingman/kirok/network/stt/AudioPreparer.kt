@@ -7,10 +7,14 @@ import kotlinx.coroutines.*
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.ShortBuffer
+import kotlin.math.roundToInt
 
-class AudioPreparer(private val cache: File) {
+class AudioPreparer(cache: File) {
+    private val temp = UploadTemp(cache)
+
     suspend fun <T> withAudio(source: AudioSource, send: suspend (AudioSource) -> T): T = withContext(Dispatchers.IO) {
         if (source.sizeBytes in 1..LIMIT) {
             val supported = when (source.mimeType) {
@@ -25,47 +29,54 @@ class AudioPreparer(private val cache: File) {
             if (supported) return@withContext send(source.anonymous())
         }
         if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE)
-        val output = File.createTempFile("stt", ".ogg", cache)
+        val output = temp.create(".ogg")
         try {
             try {
-                val input = File.createTempFile("stt", ".audio", cache)
+                val input = temp.create(".audio")
                 try {
                     source.open().use { from ->
-                        input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { cache.usableSpace }) }
+                        input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { temp.usableSpace }) }
                     }
                     convert(input, output)
                 } finally { input.delete() }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
-            catch (_: Exception) { throw EngineException("오디오 변환에 실패했습니다. 저장 공간을 확인하거나 Gemini를 선택해 주세요.") }
+            // The recording itself is gone or closed to us: the worker has its own words for both.
+            catch (e: java.io.FileNotFoundException) { throw e }
+            catch (e: SecurityException) { throw e }
+            catch (e: Exception) { throw EngineException("$FAILED (${e.javaClass.simpleName})").apply { initCause(e) } }
             if (output.length() !in 1..LIMIT) throw EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
             send(AudioSource("audio.ogg", "audio/ogg", output.length(), open = { output.inputStream() }))
         } finally { output.delete() }
     }
 
-    private suspend fun convert(input: File, output: File) {
+    /** Re-encodes the first audio track of [input] as 16 kHz mono Opus. Returns the number of samples written. */
+    internal suspend fun convert(input: File, output: File): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         try {
             extractor.setDataSource(input.path)
-            val track = (0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString("mime")!!.startsWith("audio/") }
+            val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString("mime").orEmpty().startsWith("audio/") }
+                ?: throw EngineException(EMPTY)
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
             decoder = MediaCodec.createDecoderByType(format.getString("mime")!!)
             decoder.configure(format, null, null, 0)
             decoder.start()
             encoder = MediaCodec.createEncoderByType("audio/opus")
-            val opus = MediaFormat.createAudioFormat("audio/opus", 16000, 1)
+            val opus = MediaFormat.createAudioFormat("audio/opus", OpusFrames.RATE, 1)
             opus.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
             encoder.configure(opus, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
             muxer = MediaMuxer(output.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
             val sink = OpusSink(encoder, muxer, currentCoroutineContext().job)
+            val frames = OpusFrames(sink::queue)
             val info = MediaCodec.BufferInfo()
             var ended = false
             var resampler: MonoResampler? = null
+            var encoding = AudioFormat.ENCODING_PCM_16BIT
             while (true) {
                 currentCoroutineContext().ensureActive()
                 if (!ended) {
@@ -78,54 +89,59 @@ class AudioPreparer(private val cache: File) {
                     }
                 }
                 val slot = decoder.dequeueOutputBuffer(info, 5000)
+                if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) resampler = null
                 if (slot < 0) continue
-                if (info.size > 0) {
-                    val actual = decoder.outputFormat
-                    if (resampler == null) resampler = MonoResampler(actual.getInteger("sample-rate"), actual.getInteger("channel-count"))
-                    val pcm = decoder.getOutputBuffer(slot)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
-                    resampler.accept(pcm, sink::append)
+                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                    if (resampler == null) {
+                        val actual = decoder.outputFormat
+                        resampler = MonoResampler(actual.getInteger("sample-rate"), actual.getInteger("channel-count").coerceAtLeast(1))
+                        encoding = if (actual.containsKey(MediaFormat.KEY_PCM_ENCODING)) actual.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            else AudioFormat.ENCODING_PCM_16BIT
+                    }
+                    resampler.accept(DecodedPcm.shorts(decoder.getOutputBuffer(slot)!!, info.offset, info.size, encoding), frames::append)
                 }
                 decoder.releaseOutputBuffer(slot, false)
                 if (info.flags and EOS != 0) break
             }
+            // Nothing was encoded, so the muxer never started: stopping it would throw.
+            if (!frames.finish()) throw EngineException(EMPTY)
             sink.finish()
             muxer.stop()
+            return frames.samples
         } finally {
-            decoder?.release()
-            encoder?.release()
-            muxer?.release()
-            extractor.release()
+            // Releasing a started muxer stops it, which may throw and would hide the first error or a cancellation.
+            runCatching { decoder?.release() }
+            runCatching { encoder?.release() }
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
         }
     }
 
     private class OpusSink(val codec: MediaCodec, val muxer: MediaMuxer, val job: Job) {
-        val frame = ShortArray(320)
-        var count = 0
-        var samples = 0L
         var track = -1
+        var end = 0L
         val info = MediaCodec.BufferInfo()
 
-        fun append(sample: Short) {
-            frame[count++] = sample
-            if (count == frame.size) queue(false)
-        }
-
         fun finish() {
-            if (count > 0) queue(false)
-            queue(true)
+            put(null, end)
             while (!drain(10000)) job.ensureActive()
+            check(track >= 0) { "no output" }
         }
 
-        fun queue(end: Boolean) {
+        fun queue(frame: ShortArray, start: Long) {
+            put(frame, start)
+            end = start + frame.size
+        }
+
+        /** Null: the end. */
+        private fun put(frame: ShortArray?, start: Long) {
             while (true) {
                 job.ensureActive()
                 drain(0)
                 val slot = codec.dequeueInputBuffer(10000)
                 if (slot < 0) continue
-                codec.getInputBuffer(slot)!!.order(ByteOrder.nativeOrder()).asShortBuffer().put(frame, 0, count)
-                codec.queueInputBuffer(slot, 0, count * 2, samples * 1000000 / 16000, if (end) EOS else 0)
-                samples += count
-                count = 0
+                if (frame != null) codec.getInputBuffer(slot)!!.order(ByteOrder.nativeOrder()).asShortBuffer().put(frame)
+                codec.queueInputBuffer(slot, 0, (frame?.size ?: 0) * 2, start * 1000000 / OpusFrames.RATE, if (frame == null) EOS else 0)
                 return
             }
         }
@@ -148,6 +164,64 @@ class AudioPreparer(private val cache: File) {
     companion object {
         private const val EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM
         private const val LIMIT = 25_000_000L
+        internal const val FAILED = "오디오 변환에 실패했습니다. 저장 공간을 확인하거나 Gemini를 선택해 주세요."
+        internal const val EMPTY = "녹음에 소리 데이터가 없어 전사할 수 없습니다. 파일을 확인해 주세요."
+        internal const val UNSUPPORTED = "이 오디오 형식은 변환할 수 없습니다. Gemini를 선택해 주세요."
+    }
+}
+
+/** The samples of one decoder output buffer as 16-bit PCM. */
+internal object DecodedPcm {
+    /** Only [size] bytes from [offset] on belong to this output; the rest of the buffer is left over from others. */
+    fun shorts(buffer: ByteBuffer, offset: Int, size: Int, encoding: Int): ShortBuffer {
+        val part = buffer.duplicate()
+        part.clear()
+        part.position(offset).limit(offset + size)
+        part.order(ByteOrder.nativeOrder())
+        return when (encoding) {
+            AudioFormat.ENCODING_PCM_16BIT -> part.asShortBuffer()
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floats = part.asFloatBuffer()
+                ShortBuffer.wrap(ShortArray(floats.remaining()) {
+                    val f = floats.get()
+                    if (f.isNaN()) 0 else (f * 32768f).coerceIn(-32768f, 32767f).roundToInt().toShort()
+                })
+            }
+            else -> throw EngineException(AudioPreparer.UNSUPPORTED)
+        }
+    }
+}
+
+/** Cuts samples into the 20 ms frames the Opus encoder takes; the last one is filled up with silence. */
+internal class OpusFrames(private val send: (frame: ShortArray, start: Long) -> Unit) {
+    private val frame = ShortArray(SIZE)
+    private var count = 0
+    var samples = 0L
+        private set
+
+    fun append(sample: Short) {
+        frame[count++] = sample
+        if (count == SIZE) flush()
+    }
+
+    /** False: there was no sound at all. */
+    fun finish(): Boolean {
+        if (count > 0) {
+            frame.fill(0, count, SIZE)
+            flush()
+        }
+        return samples > 0
+    }
+
+    private fun flush() {
+        send(frame, samples)
+        samples += SIZE
+        count = 0
+    }
+
+    companion object {
+        const val RATE = 16_000
+        const val SIZE = 320
     }
 }
 

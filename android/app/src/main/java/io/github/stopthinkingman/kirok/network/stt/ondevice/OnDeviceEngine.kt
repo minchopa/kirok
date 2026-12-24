@@ -30,6 +30,7 @@ import io.github.stopthinkingman.kirok.util.PerfLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 
@@ -59,7 +60,7 @@ class OnDeviceEngine(
     private val spool: PcmSpool by lazy { PcmSpool(File(context.cacheDir, "stt-pcm")) }
 
     override fun notReadyReason(s: AppSettings): String? = when {
-        !models.isReady(baseModelId) -> "이 폰에 전사 모델을 내려받아 주세요"
+        !models.isReady(baseModelId) -> "이 기기에 전사 모델을 내려받아 주세요"
         else -> null
     }
 
@@ -69,8 +70,8 @@ class OnDeviceEngine(
         listener: TranscribeListener,
     ): Transcript {
         val spec = models.catalog.model(baseModelId)
-            ?: throw EngineException("이 폰의 전사 모델을 찾을 수 없습니다. 설정에서 모델을 다시 골라 주세요.")
-        if (!models.isReady(baseModelId)) throw EngineException("이 폰에 전사 모델을 내려받아 주세요")
+            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다. 설정에서 모델을 다시 골라 주세요.")
+        if (!models.isReady(baseModelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
         val jobId = UUID.randomUUID().toString()
         actualModelId = spec.id
         val initial = SttCheckpoint(
@@ -92,7 +93,7 @@ class OnDeviceEngine(
         val cp = store.load(jobId)
         val modelId = cp?.modelId?.takeIf { models.catalog.model(it) != null } ?: baseModelId
         actualModelId = modelId
-        if (!models.isReady(modelId)) throw EngineException("이 폰에 전사 모델을 내려받아 주세요")
+        if (!models.isReady(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
         val initial = cp ?: SttCheckpoint(
             jobId = jobId, modelId = modelId,
             diarizeEnabled = diarizeEnabled, diarizeSpeakers = diarizeSpeakers.coerceIn(0, 6),
@@ -105,7 +106,7 @@ class OnDeviceEngine(
         val rtf = models.catalog.model(baseModelId)?.estimatedRtf ?: return null
         if (durationMs <= 0) return null
         val min = DiarizationRules.estimateMinutes(durationMs, rtf, diarizeEnabled, Runtime.getRuntime().maxMemory())
-        return "이 폰에서 처리 중 · 약 ${min}분 예상" + if (diarizeEnabled) " (화자 분리 포함)" else ""
+        return "이 기기에서 처리 중 · 약 ${min}분 예상" + if (diarizeEnabled) " (화자 분리 포함)" else ""
     }
 
     override suspend fun deleteRemote(remoteRef: String) {
@@ -113,11 +114,15 @@ class OnDeviceEngine(
         spool.delete(remoteRef.removePrefix("dev:"))
     }
 
-    private suspend fun runJob(jobId: String, modelId: String, uri: String?, checkpoint: SttCheckpoint): Transcript {
+    /** Waits while a stored transcript is being separated into speakers; the worker stays in the foreground meanwhile. */
+    private suspend fun runJob(jobId: String, modelId: String, uri: String?, checkpoint: SttCheckpoint): Transcript =
+        DiarizeStep.HEAVY.withLock { runAlone(jobId, modelId, uri, checkpoint) }
+
+    private suspend fun runAlone(jobId: String, modelId: String, uri: String?, checkpoint: SttCheckpoint): Transcript {
         val spec = models.catalog.model(modelId)
-            ?: throw EngineException("이 폰의 전사 모델을 찾을 수 없습니다.")
+            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다.")
         if (uri.isNullOrBlank()) throw EngineException("오디오 파일을 열 수 없습니다.")
-        if (!models.beginUse(modelId)) throw EngineException("이 폰에 전사 모델을 내려받아 주세요")
+        if (!models.beginUse(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
         var cp = checkpoint
         PerfLog.mark("job_start", "job=$jobId|resumeFromMs=${checkpoint.processedUntilMs}|passComplete=${checkpoint.passComplete}")
         val spool = this.spool
@@ -134,7 +139,7 @@ class OnDeviceEngine(
                     }
                 }
                 if (skip != null) {
-                    cp.diarizeNote = noteFor(skip)
+                    cp.diarizeNote = DiarizationRules.note(skip, Runtime.getRuntime().maxMemory())
                     store.saveState(cp)
                     PerfLog.mark("diar_skip", "reason=$skip|at=precheck")
                 }
@@ -164,27 +169,16 @@ class OnDeviceEngine(
             }
             if (cp.passComplete && wantSpool && cp.words.isNotEmpty() && !spool.isComplete(jobId)) {
                 // Resumed after the pass (stopped during diarization): rebuild only the spool, no recognition.
-                suspend fun rebuild(mediaCodecOnly: Boolean): Long {
-                    val writer = spool.open(jobId)
-                    writer.use { w ->
-                        AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES, mediaCodecOnly) { w.write(it) }
-                        w.finish()
-                    }
-                    return writer.samples
-                }
-                val samples = try {
-                    rebuild(false)
-                } catch (e: RustDecodeException) {
-                    Log.w(TAG, "job $jobId: ${e.message}; rebuilding the PCM spool with MediaCodec")
-                    PerfLog.mark("decoder_retry", "job=$jobId|phase=spool|reason=${e.message}")
-                    spool.delete(jobId)
-                    rebuild(true)
+                val samples = DiarizeStep.fill(spool, jobId) { mediaCodecOnly, w ->
+                    AudioStreamDecoder(context).decode(uri, CHUNK_SAMPLES, mediaCodecOnly) { w.write(it) }
                 }
                 PerfLog.mark("pcm", "rebuilt=$samples")
             }
             if (wantSpool && cp.words.isNotEmpty()) {
                 PerfLog.mark("diar_start")
-                OnDeviceJobSteps.diarize(cp, store) { runDiarization(jobId, cp.words, cp.diarizeSpeakers, diarModels!!) }
+                OnDeviceJobSteps.diarize(cp, store) {
+                    DiarizeStep.run(spool, jobId, cp.words) { diarModels!!.process(it, cp.diarizeSpeakers, diarizeThreads) }
+                }
                 PerfLog.mark("diar_end", "diarized=${cp.diarized}|note=${cp.diarizeNote}")
             }
             currentCoroutineContext().ensureActive()
@@ -212,7 +206,7 @@ class OnDeviceEngine(
             throw EngineException("오디오를 읽을 수 없습니다. 파일 형식을 확인해 주세요.", retryable = false)
         } catch (e: Exception) {
             PerfLog.mark("job_fail", "${e.javaClass.simpleName}: ${e.message}")
-            throw EngineException("이 폰에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true)
+            throw EngineException("이 기기에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true)
         } finally {
             // The spool never outlives a run: a resume rewrites it (during the pass, or alone after it).
             if (!keepSpool) spool.delete(jobId)
@@ -286,44 +280,6 @@ class OnDeviceEngine(
         store.saveState(cp)
         PerfLog.mark("transcribe_end", "words=${cp.words.size}|pcmSamples=${pcm?.samples}")
         return cp
-    }
-
-    private fun noteFor(skip: DiarizationRules.Skip): String = when (skip) {
-        DiarizationRules.Skip.TOO_LONG ->
-            "${skip.message} (이 폰은 약 ${DiarizationRules.maxMinutes(Runtime.getRuntime().maxMemory())}분까지)"
-        else -> skip.message
-    }
-
-    private fun skipped(skip: DiarizationRules.Skip) = DiarOutcome.Skipped(noteFor(skip))
-
-    /**
-     * Diarizes the job's PCM spool: the sample array is sized from the file and allocated once, after checking
-     * the heap that is free now. Running out of memory is a skip reason, never a failed transcript.
-     */
-    private fun runDiarization(jobId: String, words: List<TranscriptWord>, speakerCount: Int, m: OnDeviceDiarizer): DiarOutcome {
-        val samples = spool.samples(jobId)
-        if (samples <= 0) return skipped(DiarizationRules.Skip.NO_SPEAKERS)
-        val rt = Runtime.getRuntime()
-        rt.gc()
-        val need = DiarizationRules.floatBytes(samples) + DiarizationRules.HEAP_HEADROOM_BYTES
-        val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
-        PerfLog.mark("diar_info", "samples=$samples|needMB=${need shr 20}|freeHeapMB=${free shr 20}|maxHeapMB=${rt.maxMemory() shr 20}")
-        if (samples > Int.MAX_VALUE || need + DiarizationRules.APP_HEAP_BYTES > rt.maxMemory()) return skipped(DiarizationRules.Skip.TOO_LONG)
-        if (need > free) return skipped(DiarizationRules.Skip.NO_MEMORY)
-        return try {
-            val audio = FloatArray(samples.toInt())
-            spool.readInto(jobId, audio)
-            val raw = m.process(audio, speakerCount, diarizeThreads) ?: return skipped(DiarizationRules.Skip.FAILED)
-            val assigned = if (raw.isEmpty()) words else DiarizationRules.assignSpeakers(words, raw)
-            if (assigned.any { it.speaker != null }) DiarOutcome.Assigned(assigned)
-            else skipped(DiarizationRules.Skip.NO_SPEAKERS)
-        } catch (e: OutOfMemoryError) {
-            PerfLog.mark("diar_error", "OutOfMemoryError: ${e.message}")
-            skipped(DiarizationRules.Skip.NO_MEMORY)
-        } catch (e: Exception) {
-            PerfLog.mark("diar_error", "${e.javaClass.simpleName}: ${e.message}")
-            skipped(DiarizationRules.Skip.FAILED)
-        }
     }
 
     private data class LocalResult(

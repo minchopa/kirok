@@ -19,7 +19,7 @@ import java.util.zip.GZIPOutputStream
 object BackupFormat {
     const val KIND = "kirok-backup"
     const val FORMAT = 1
-    const val ROOM_SCHEMA = 6
+    const val ROOM_SCHEMA = 7
 
     /** Decompressed caps (zip bomb): a unit / global object, a photo (§3.8). */
     const val MAX_UNIT_BYTES = 64L * 1024 * 1024
@@ -239,4 +239,9 @@ data class VoiceObject(
     val profiles: List<JsonObject> = emptyList(),
     /** Voice sample rows; `vector` is a base64 string of the little-endian float32 blob. */
     val samples: List<JsonObject> = emptyList(),
+    /**
+     * v0.11.0: samples added by a sure automatic match, with the speaker they came from. Apart from [samples] on
+     * purpose: v0.10.1 does not know this list and leaves it out, where it would take them for confirmed voices.
+     */
+    @SerialName("auto_samples") val autoSamples: List<JsonObject> = emptyList(),
 )

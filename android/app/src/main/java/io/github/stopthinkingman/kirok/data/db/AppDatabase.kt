@@ -20,8 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VoiceProfileEntity::class, VoiceSampleEntity::class, SpeakerVoiceEntity::class,
         // v6
         CorrectionGuessEntity::class, TermSuggestionEntity::class,
+        // v7
+        DiarizeJobEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -46,6 +48,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun speakerVoices(): SpeakerVoiceDao
     abstract fun correctionGuesses(): CorrectionGuessDao
     abstract fun termSuggestions(): TermSuggestionDao
+    abstract fun diarizeJobs(): DiarizeJobDao
 
     companion object {
         /**
@@ -54,7 +57,7 @@ abstract class AppDatabase : RoomDatabase() {
          */
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "kirok.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = DbGuards.ON_OPEN.forEach(db::execSQL)
                 })
@@ -86,6 +89,12 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_5_6: Migration = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 DbMigrationsV6.STATEMENTS.forEach(db::execSQL)
+            }
+        }
+
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                DbMigrationsV7.STATEMENTS.forEach(db::execSQL)
             }
         }
     }
@@ -153,8 +162,9 @@ object DbGuards {
     val STATEMENTS = listOf(UNIQUE_AUDIO_TRIGGER)
 
     /**
-     * Everything Room's onOpen (re)creates: [STATEMENTS] + the v0.4.0 backup change marks (BACKUP_PLAN §2.5) — aux
-     * tables and triggers outside the Room schema (schemas/…/6.json unchanged). Needs the full v5 schema.
+     * Everything Room's onOpen (re)creates: [STATEMENTS] + the v0.4.0 backup change marks (BACKUP_PLAN §2.5) and the
+     * v0.11.0 recall of automatic voice samples — aux tables and triggers outside the Room schema (schemas/…/7.json unchanged). Needs the full current schema.
      */
-    val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS
+    val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS +
+        io.github.stopthinkingman.kirok.voice.VoiceRecall.STATEMENTS
 }

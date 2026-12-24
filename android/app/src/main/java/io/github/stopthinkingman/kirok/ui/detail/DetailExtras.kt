@@ -15,19 +15,27 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
+import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.data.db.MomentEntity
 import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance
+import io.github.stopthinkingman.kirok.ui.common.rememberNameEdit
 import io.github.stopthinkingman.kirok.ui.components.*
+import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /** `내 표시 N` (§6.3): first three rows only; `모두 보기` opens the shared [MomentsSheet]. */
 @Composable
@@ -130,66 +138,118 @@ fun FindReplaceSheet(eff: List<EffectiveUtterance>, vm: DetailViewModel, close: 
     }
 }
 
-/** 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. v0.4.1 voice registration + candidates. */
+/**
+ * 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. v0.4.1 voice registration + candidates.
+ * What is typed, and where the cursor is, belongs to a speaker and outlives a new activity ([SpeakerDraft]).
+ */
 @Composable
-fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
+fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
     val speakers = remember(eff) { EffectiveTranscript.speakers(eff) }
     val stats = remember(eff) { eff.groupBy { it.speaker }.mapValues { (_, us) -> us.size to us.sumOf { it.endMs - it.startMs } } }
-    val initial = remember { aliases }
-    val merged = remember { mutableSetOf<String>() }
-    val handled = remember { mutableSetOf<String>() }
-    val names = remember { mutableStateMapOf<String, String>().apply { speakers.forEach { put(it, aliases[it].orEmpty()) } } }
+    var held by rememberSaveable(stateSaver = SpeakerDraft.Saver) { mutableStateOf(SpeakerDraft(transcriptKey)) }
+    val draft = held.kept(transcriptKey, speakers)
+    fun change(by: SpeakerDraft.() -> SpeakerDraft) { held = held.kept(transcriptKey, speakers).by() }
     val speakerVoices by vm.speakerVoices.collectAsState()
     val profiles by vm.voiceProfiles.collectAsState()
+    val autoLearned by vm.autoLearnedSpeakers.collectAsState()
+    val found by vm.foundByVoice.collectAsState()
+    val autos = speakers.mapNotNull { sp -> draft.auto(sp, aliases, ai, autoLearned, found)?.let { sp to it } }.toMap()
     val profilesById = remember(profiles) { profiles.associateBy { it.id } }
     val voiceFor = remember(speakerVoices) { speakerVoices.associateBy { it.speaker } }
+    val candidates = remember(voiceFor, profilesById) {
+        voiceFor.filterValues { it.decision == io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_CANDIDATE && it.matchedProfileId in profilesById }.keys
+    }
     var presets by remember { mutableStateOf(listOfNotNull("나", counterpart)) }
     LaunchedEffect(Unit) { presets = (presets + vm.aliasPresets()).distinct().take(12) }
-    var focus by remember { mutableStateOf(speakers.firstOrNull()) }
-    GtBottomSheet(close, "화자 관리") {
-        speakers.forEach { sp ->
+    val target = draft.target ?: speakers.firstOrNull()
+    val voiceOn = LocalContext.current.graph.settings.settings.collectAsState(null).value?.voiceIdEnabled
+    // Asked for while fingerprints are off: first the consent, then this speaker. A message would be hidden behind this sheet.
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
+    var consentFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var agreed by rememberSaveable { mutableStateOf<String?>(null) }
+    fun registerSelf(sp: String) { if (sp in speakers) { vm.registerSelfVoice(sp); change { handle(sp) } } }
+    LaunchedEffect(voiceOn, asked) {
+        val sp = asked ?: return@LaunchedEffect
+        when (SpeakerDraft.selfTap(voiceOn)) {
+            SpeakerDraft.SelfTap.WAIT -> return@LaunchedEffect
+            SpeakerDraft.SelfTap.CONSENT -> consentFor = sp
+            SpeakerDraft.SelfTap.REGISTER -> registerSelf(sp)
+        }
+        asked = null
+    }
+    LaunchedEffect(voiceOn, agreed) { if (voiceOn == true) agreed?.let { agreed = null; registerSelf(it) } }
+    consentFor?.let { sp -> io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { yes -> consentFor = null; if (yes) agreed = sp } }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    GtBottomSheet(close, "화자 관리", sheet) {
+        val fields = remember { mutableMapOf<String, FocusRequester>() }
+        var settled by remember { mutableStateOf(false) }
+        // The lines that come and go are in a box of their own. As neighbours of a field they moved it below its own
+        // button and took the cursor out of it.
+        Column {
+            if (draft.dropped) Text(SpeakerDraft.DROPPED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (autos.isNotEmpty()) Text(SpeakerDraft.AUTO_NOTE, style = MaterialTheme.typography.bodySmall)
+        }
+        speakers.forEach { sp -> key(sp) { Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+            val name = draft.value(sp, aliases)
             val (n, ms) = stats[sp] ?: (0 to 0L)
-            Text("${SpeakerLabels.display(sp, defaults)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
-            if (sp in ai && names[sp] == aliases[sp]) Text("AI 추정")
-            val sv = voiceFor[sp]
-            val candidate = if (sv?.decision == io.github.stopthinkingman.kirok.voice.VoiceMatcher.DECISION_CANDIDATE) {
-                sv.matchedProfileId?.let { profilesById[it] }
-            } else null
-            if (candidate != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    AssistChip({ vm.acceptVoiceCandidate(sp, candidate.id); names[sp] = candidate.name; handled += sp }, { Text("${candidate.name}일 수 있어요") })
-                    TextButton({ vm.rejectVoiceCandidate(sp) }) { Text("아니에요") }
+            Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+                Text("${SpeakerLabels.display(sp, defaults)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
+                val guess = autos[sp]
+                if (guess != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(guess.by, Modifier.align(androidx.compose.ui.Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (guess.asks || guess.undo) AssistChip(
+                        { if (guess.undo) change { undo(sp) } else { change { handle(sp) }; vm.saveAliases(mapOf(sp to name)) } },
+                        { Text(if (guess.undo) "되돌리기" else "맞아요") },
+                    )
+                }
+                val sv = voiceFor[sp]
+                val candidate = if (sp in candidates) sv?.matchedProfileId?.let { profilesById[it] } else null
+                if (candidate != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip({ vm.acceptVoiceCandidate(sp, candidate.id); change { handle(sp) } }, { Text(SpeakerDraft.maybe(candidate.name, candidate.isSelf)) })
+                        TextButton({ vm.rejectVoiceCandidate(sp) }) { Text("아니에요") }
+                    }
                 }
             }
+            val edit = rememberNameEdit(name)
             OutlinedTextField(
-                names[sp].orEmpty(), { names[sp] = it.take(30) }, Modifier.fillMaxWidth().let { m -> m },
+                edit.value(name), { t -> edit.typed(t, 30).let { if (it != name) change { type(sp, it, aliases) } } },
+                Modifier.fillMaxWidth().focusRequester(fields.getOrPut(sp) { FocusRequester() }).onFocusChanged { if (it.isFocused) change { focus(sp) } },
                 singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
-                trailingIcon = { TextButton({ focus = sp }) { Text(if (focus == sp) "✓" else "선택") } },
+                trailingIcon = { TextButton({ change { copy(target = sp) } }) { Text(if (target == sp) "선택됨" else "선택") } },
             )
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
-                TextButton({ vm.registerSelfVoice(sp); names[sp] = "나"; handled += sp }) { Text("내 목소리로 등록") }
+                TextButton({ asked = sp }) { Text("내 목소리로 등록") }
             }
             val others = speakers.filter { it != sp }
-            if (others.isNotEmpty() && (stats[sp]?.first ?: 0) <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (others.isNotEmpty() && n <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 others.forEach { o ->
-                    TextButton({ merged.addAll(listOf(sp, o)); names[sp] = names[o].orEmpty().ifBlank { SpeakerLabels.display(o, defaults) }; if (names[o].isNullOrBlank()) names[o] = SpeakerLabels.display(o, defaults) }) {
-                        val mergeLabel = (names[o]?.takeIf { it.isNotBlank() } ?: defaults[o]).orEmpty()
+                    TextButton({ change { merge(sp, o, SpeakerLabels.display(o, defaults), aliases) } }) {
+                        val mergeLabel = draft.value(o, aliases).ifBlank { defaults[o].orEmpty() }
                         Text("$mergeLabel${waGwa(mergeLabel)} 합치기")
                     }
                 }
             }
+        } } }
+        // The cursor goes back to the speaker it was with, once the fields are there, and when a line above a field came or went.
+        LaunchedEffect(speakers, autos.keys, candidates) {
+            val sp = draft.field ?: return@LaunchedEffect
+            if (!settled) {
+                // A keyboard that comes while the sheet still moves can leave it halfway below the screen.
+                snapshotFlow { sheet.isVisible && sheet.currentValue == sheet.targetValue }.first { it }
+                delay(400); settled = true
+            }
+            runCatching { fields[sp]?.requestFocus() }
         }
         Text("자주 쓰는 이름", style = MaterialTheme.typography.labelMedium)
+        target?.let { Text("누르면 ‘선택됨’인 ${SpeakerLabels.display(it, defaults)} 칸에 들어갑니다", style = MaterialTheme.typography.bodySmall) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            presets.forEach { p -> AssistChip({ focus?.let { names[it] = p } }, { Text(p) }) }
+            presets.forEach { p -> AssistChip({ target?.let { sp -> change { type(sp, p, aliases) } } }, { Text(p) }) }
         }
-        Text("이름을 저장하면 그 화자의 목소리를 이 기기에 기억합니다.", style = MaterialTheme.typography.bodySmall)
+        VoiceFooter()
         Button({
-            val changed = names.filter { (id, value) ->
-                id !in handled && (id in merged || initial[id].orEmpty() != value.trim())
-            }
-            vm.saveAliases(changed)
+            vm.saveAliases(held.kept(transcriptKey, speakers).toSave())
             close()
         }, Modifier.fillMaxWidth()) { Text("저장") }
     }
@@ -199,6 +259,29 @@ fun SpeakerSheet(eff: List<EffectiveUtterance>, aliases: Map<String, String>, de
  * 정리본 (§6.4): read-only polished text. With a v0.3 bridge the PC polishes in batches (stored, resumable); otherwise
  * the on-device "빠른 정리" removes fillers and repeats (display only). Search, Ask, summaries and SRT keep the original.
  */
+/** What saving a name does to the voice now, with the button that is missing for it. */
+@Composable
+private fun VoiceFooter() {
+    val g = LocalContext.current.graph
+    val settings = g.settings.settings.collectAsState(null).value ?: return
+    val spec = io.github.stopthinkingman.kirok.voice.VoiceModels.byId(settings.voiceModelId) ?: io.github.stopthinkingman.kirok.voice.VoiceModels.default
+    val model by remember(spec.id) { g.voiceModels.observe(spec) }.collectAsState(initial = null)
+    val line = io.github.stopthinkingman.kirok.voice.VoiceMessages.footer(settings.voiceIdEnabled, model)
+    var consent by rememberSaveable { mutableStateOf(false) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(line.text, Modifier.align(androidx.compose.ui.Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall)
+        line.action?.let { a ->
+            TextButton({
+                when (a) {
+                    io.github.stopthinkingman.kirok.voice.VoiceMessage.Action.TURN_ON -> consent = true
+                    io.github.stopthinkingman.kirok.voice.VoiceMessage.Action.DOWNLOAD -> g.voiceLearner.installModel()
+                }
+            }) { Text(a.label) }
+        }
+    }
+    if (consent) io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { consent = false }
+}
+
 @Composable
 fun PolishedView(
     eff: List<EffectiveUtterance>, aliases: Map<String, String>, vm: DetailViewModel, onSeek: (Long) -> Unit,

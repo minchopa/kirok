@@ -160,7 +160,7 @@ private fun engineLabel(key: String?): String? = when (SttEngineId.entries.first
     SttEngineId.GEMINI -> "Gemini (Google)"
     SttEngineId.MAI_2_5 -> "MAI-Transcribe 2.5"
     SttEngineId.LOCAL_COHERE -> "PC 로컬 전사"
-    SttEngineId.ON_DEVICE -> "이 폰에서 전사(무료)"
+    SttEngineId.ON_DEVICE -> "이 기기에서 전사(무료)"
     SttEngineId.AUTO -> "자동 선택"
     null -> null
 }
@@ -200,6 +200,7 @@ fun RestoreUi(c: RestoreController, onFinished: () -> Unit = {}) {
                 Text("가져온 녹음 ${r.inserted + r.filled}개 · 이미 있던 녹음 ${r.existing}개")
                 if (r.skippedInFlight > 0) Text("처리 중이던 녹음 ${r.skippedInFlight}개는 건너뛰었습니다")
                 if (r.failedThreads > 0) Text("읽지 못한 질문 기록 ${r.failedThreads}개는 건너뛰었습니다")
+                r.voiceNote?.let { Text(it) }
                 Text("복원된 녹음은 자동으로 전사하거나 요약하지 않습니다. 원본 오디오는 이 기기에서 먼저 찾고" +
                     when {
                         !s.downloadAudio -> " 없으면 상세 화면에서 연결할 수 있습니다."

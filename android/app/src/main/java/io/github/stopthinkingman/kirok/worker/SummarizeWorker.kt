@@ -17,6 +17,7 @@ import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.data.summaries.SummaryBackoff
 import io.github.stopthinkingman.kirok.data.summaries.SummaryPlanner
+import io.github.stopthinkingman.kirok.data.summaries.SummaryStart
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
@@ -78,7 +79,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             wifiOk = { bridgeAllowed(g.settings.current()) },
         ).run(
             manual = id > 0 && inputData.getBoolean(WorkScheduler.KEY_MANUAL, false),
-            primaries = targets.filter { it.transcriptText != null && it.state in PRIMARY_STATES },
+            primaries = g.separation.summaries.notHeld(targets.filter { it.transcriptText != null && it.state in SummaryStart.WAITING }) { it.id },
             sendPrimary = { summarizePrimary(it, g.settings.current()) },
             // Additional summaries of finished recordings (chips), oldest first.
             extras = { g.summaries.pending() },
@@ -114,13 +115,18 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         g.db.summaryTemplates().active().associateBy { it.id }
 
     /** The recording's own summary: v2 state machine + projection. */
-    private suspend fun summarizePrimary(rec: RecordingEntity, s: AppSettings): SendOutcome {
+    private suspend fun summarizePrimary(listed: RecordingEntity, s: AppSettings): SendOutcome {
+        var rec = listed
         if (rec.deletedAtMs != null) return SendOutcome.Skipped
         val client = g.bridge(s)
         var row: SummaryEntity? = null
         try {
             if (!client.isConfigured) throw BridgeException.NotConfigured()
-            g.recordings.transition(rec.id, RecordingState.SUMMARIZING, "요약 중") ?: return SendOutcome.Skipped
+            // A summary waiting for its speakers is left alone, whoever woke this pass. Nothing is written to the row.
+            // The row is taken as it is now: it may have got its speakers since the list was read.
+            rec = g.separation.summaries.startUnlessHeld(listed.id) {
+                g.recordings.transition(listed.id, RecordingState.SUMMARIZING, "요약 중")
+            } ?: return SendOutcome.Skipped
             val settings = if (rec.summaryTemplate.requiresNewBridge || s.defaultTemplate.requiresNewBridge) s else {
                 val caps = runCatching { client.health().capabilities }.getOrDefault(s.bridgeCapabilities)
                 if (caps != s.bridgeCapabilities) g.settings.setBridgeCapabilities(s, caps)
@@ -153,7 +159,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val fallback = if (rec.source == RecordingSource.CALL) RecordingType.CALL else RecordingType.MEMO
             val result = SummaryParser.parse(out, if (choice.custom != null) RecordingType.CUSTOM else fallback, rec.durationMs, built.maxU)
             // Deleted meanwhile (tombstone) → dropped in the transaction, and nobody gets notified about it.
-            val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true, requested = built.requested)
+            val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true, requested = built.requested, sentStarts = built.starts)
+            if (saved != null) notePcSave(rec, built, verified, primary = true)
             if (saved != null) Notifications.summaryDone(applicationContext, rec.id, result.copy(title = saved.title ?: result.title))
             return SendOutcome.Sent
         } catch (e: CancellationException) {
@@ -201,7 +208,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val out = client.summarize(built.request) { jobId -> g.summaries.setJob(row.id, jobId) }
             val fallback = if (choice.custom != null) RecordingType.CUSTOM else if (rec.source == RecordingSource.CALL) RecordingType.CALL else RecordingType.MEMO
             val result = SummaryParser.parse(out, fallback, rec.durationMs, built.maxU)
-            g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = false)
+            val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = false, sentStarts = built.starts)
+            if (saved != null) notePcSave(rec, built, verified, primary = row.isPrimary)
             return SendOutcome.Sent
         } catch (e: CancellationException) {
             withContext(NonCancellable) { g.summaries.fail(row.id, "요약 대기 중", pending = true) }
@@ -223,7 +231,15 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    private class Built(val request: SummaryRequest, val maxU: Int?, val notesHash: String?, val requested: Map<String, String>)
+    /** The bridge saves a finished summary by itself; [io.github.stopthinkingman.kirok.data.summaries.PcResend] needs to know which. */
+    private suspend fun notePcSave(rec: RecordingEntity, built: Built, s: AppSettings, primary: Boolean) {
+        if (built.request.noSink || s.bridgeCapabilities.sinks.isEmpty()) return
+        g.settings.setPcSaved(rec.id, true)
+        // The speakers came while this summary was being made. Another template brings nothing new to the PC's file.
+        if (primary && io.github.stopthinkingman.kirok.data.summaries.PcResend.due(g, rec.id)) WorkScheduler.resendToPc(applicationContext, rec.id)
+    }
+
+    private class Built(val request: SummaryRequest, val maxU: Int?, val starts: List<Int>?, val notesHash: String?, val requested: Map<String, String>)
 
     private suspend fun buildRequest(rec: RecordingEntity, row: SummaryEntity, choice: SummaryPlanner.Choice, s: AppSettings): Built {
         val users = io.github.stopthinkingman.kirok.data.summaries.VoiceLabelPolicy.locked(g.db.speakerAliases().list(rec.id))
@@ -231,7 +247,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val parsed = rec.transcriptJson?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
         val effective = parsed?.let { EffectiveTranscript.build(it, g.db.transcriptEdits().list(rec.id)) }
         val active = EffectiveTranscript.speakers(effective.orEmpty())
-        val aliases = SpeakerLabels.names(parsed?.speakers.orEmpty() + active, users)
+        val aliases = EffectiveTranscript.names(effective.orEmpty(), users)
         // String IDs must match the transcript. Translate them back to stable raw IDs only on receipt.
         val requested = SpeakerLabels.requested(active, aliases, users.keys, caps.speakerLabels)
         val numbered = caps.evidence && parsed != null && parsed.words.isNotEmpty()
@@ -264,11 +280,10 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         )
         val audioSha = rec.audioSha256 ?: Hashing.sha256Hex(rec.transcriptText.orEmpty())
         val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))
-        return Built(request, if (numbered) effective!!.lastIndex else null, if (caps.notes) SummaryPlanner.notesHash(notes) else null, requested)
+        return Built(request, if (numbered) effective!!.lastIndex else null, if (numbered) effective!!.map { it.wordStart } else null, if (caps.notes) SummaryPlanner.notesHash(notes) else null, requested)
     }
 
     companion object {
-        private val PRIMARY_STATES = setOf(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING, RecordingState.RETRYING)
         const val STALE_SUMMARIZING_MS = 15 * 60 * 1000L
     }
 }

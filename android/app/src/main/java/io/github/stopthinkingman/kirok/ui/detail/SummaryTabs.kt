@@ -57,17 +57,19 @@ fun SummaryChipsRow(
 
 /** Stale notices on the selected chip; never re-summarizes automatically (subscription usage). */
 @Composable
-fun SummaryStaleNotice(chip: SummaryChip?, momentCount: Int, onRegenerate: (SummaryChip) -> Unit) {
+fun SummaryStaleNotice(chip: SummaryChip?, momentCount: Int, job: io.github.stopthinkingman.kirok.data.db.DiarizeJobEntity?, onRegenerate: (SummaryChip) -> Unit) {
     chip ?: return
+    val noSpeakers = SeparationRules.withoutSpeakers(chip.row.inputRev, chip.row.resultJson != null, SeparationRules.speakersRev(job))
     val lines = buildList {
-        if (chip.transcriptStale) add("교정 전 전사 기준")
+        if (noSpeakers) add(SeparationRules.oldSummary(job))
+        else if (chip.transcriptStale) add("교정 전 전사 기준")
         if (chip.notesStale) add("표시·메모 ${momentCount}개 중 일부가 요약에 반영되지 않았어요")
         if (chip.row.state == SummaryEntity.STATE_FAILED) add("다시 만들기 실패 · 이전 결과를 보여 줍니다")
     }
     if (lines.isEmpty()) return
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text(lines.joinToString("\n"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        TextButton({ onRegenerate(chip) }) { Text("다시 만들기") }
+        TextButton({ onRegenerate(chip) }, Modifier.weight(1f, fill = false)) { Text(if (noSpeakers) SeparationRules.RESUMMARIZE else "다시 만들기") }
     }
 }
 

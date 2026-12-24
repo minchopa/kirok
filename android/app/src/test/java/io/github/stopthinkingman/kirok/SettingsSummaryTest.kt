@@ -26,7 +26,7 @@ class SettingsSummaryTest {
         assertEquals("PC 로컬", SettingsSummary.engine(base.copy(sttEngine = SttEngineId.LOCAL_COHERE), null))
         val phone = base.copy(sttEngine = SttEngineId.ON_DEVICE)
         assertEquals("SenseVoice", SettingsSummary.engine(phone, "SenseVoice"))
-        assertEquals("이 폰", SettingsSummary.engine(phone, " "))
+        assertEquals("이 기기", SettingsSummary.engine(phone, " "))
         assertEquals("0원 모드 · SenseVoice", SettingsSummary.engineBanner(phone, "SenseVoice"))
         assertEquals("Gemini", SettingsSummary.engineBanner(base, null))
         assertTrue(SettingsSummary.isFree(phone))

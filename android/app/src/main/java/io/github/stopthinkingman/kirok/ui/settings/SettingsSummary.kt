@@ -14,7 +14,7 @@ object SettingsSummary {
         SttEngineId.GEMINI -> "Gemini"
         SttEngineId.MAI_2_5 -> "MAI 2.5"
         SttEngineId.LOCAL_COHERE -> "PC 로컬"
-        SttEngineId.ON_DEVICE -> onDeviceModel?.takeIf { it.isNotBlank() } ?: "이 폰"
+        SttEngineId.ON_DEVICE -> onDeviceModel?.takeIf { it.isNotBlank() } ?: "이 기기"
     }
 
     /** Banner line: the zero-cost preset is named as such, other engines by name. */

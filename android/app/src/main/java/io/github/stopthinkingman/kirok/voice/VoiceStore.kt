@@ -16,15 +16,18 @@ class VoiceNameTaken(message: String = "이미 같은 이름의 목소리가 있
 
 /**
  * Local voice profile/sample storage. Vectors are stored little-endian float32 blobs; every mutation runs in one
- * Room transaction. Profiles are only created by explicit user actions (alias save / self enrollment / merge).
+ * Room transaction. Profiles are only created by explicit user actions (alias save / enrollment); samples are
+ * written by [VoiceBook].
  */
 class VoiceStore(
     private val db: AppDatabase,
-    /** The setting, asked again inside the transaction of every automatic write: a run may outlive the switch. */
-    private val enabled: suspend () -> Boolean = { true },
+    /** The setting, asked again inside the transaction of every write: a run may outlive the switch. */
+    private val enabled: suspend () -> Boolean,
+    autoEnabled: suspend () -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val index = SearchIndexer(db)
+    private val sql = RoomBackupSql(db)
     companion object {
         const val MAX_SAMPLES_PER_PROFILE = 8
         const val MAX_NAME = 30
@@ -46,6 +49,8 @@ class VoiceStore(
 
     fun observeProfiles(): Flow<List<VoiceProfileEntity>> = db.voiceProfiles().observeAll()
     fun observeSamples(profileId: Long): Flow<List<VoiceSampleEntity>> = db.voiceSamples().observeFor(profileId)
+    /** Speakers of a recording whose voice was added to a profile automatically. */
+    fun observeAutoSpeakers(recordingId: Long): Flow<List<String>> = db.voiceSamples().observeAutoSpeakers(recordingId)
     fun observeSpeakerVoices(recordingId: Long): Flow<List<SpeakerVoiceEntity>> = db.speakerVoices().observe(recordingId)
     suspend fun profiles(): List<VoiceProfileEntity> = db.voiceProfiles().all()
     suspend fun profile(id: Long): VoiceProfileEntity? = db.voiceProfiles().get(id)
@@ -53,49 +58,11 @@ class VoiceStore(
     suspend fun speakerVoices(recordingId: Long): List<SpeakerVoiceEntity> = db.speakerVoices().list(recordingId)
     suspend fun speakerVoice(recordingId: Long, speaker: String): SpeakerVoiceEntity? = db.speakerVoices().get(recordingId, speaker)
 
-    suspend fun ensureProfile(rawName: String, isSelf: Boolean = false): Long = db.withTransaction {
-        val name = cleanName(rawName)
-        require(name.isNotBlank()) { "프로필 이름이 비어 있습니다" }
-        val now = clock()
-        val existing = db.voiceProfiles().byName(name)
-        if (existing != null) {
-            if (isSelf && !existing.isSelf) db.voiceProfiles().update(existing.copy(isSelf = true, updatedAtMs = now))
-            existing.id
-        } else {
-            db.voiceProfiles().insert(VoiceProfileEntity(name = name, isSelf = isSelf, createdAtMs = now, updatedAtMs = now))
-        }
-    }
-
-    suspend fun addSample(
-        profileId: Long,
-        modelId: String,
-        vector: FloatArray,
-        channel: String,
-        speechMs: Long,
-    ) = db.withTransaction {
-        require(vector.isNotEmpty()) { "empty voice vector" }
-        val normalized = VoiceMath.l2Normalize(vector)
-        db.voiceProfiles().get(profileId) ?: return@withTransaction
-        val now = clock()
-        db.voiceSamples().insert(
-            VoiceSampleEntity(
-                profileId = profileId,
-                modelId = modelId,
-                dim = normalized.size,
-                vector = encodeVector(normalized),
-                channel = channel,
-                speechMs = speechMs,
-                createdAtMs = now,
-            ),
-        )
-        val all = db.voiceSamples().listForProfile(profileId)
-        if (all.size > MAX_SAMPLES_PER_PROFILE) {
-            all.sortedWith(compareBy<VoiceSampleEntity> { it.createdAtMs }.thenBy { it.id })
-                .take(all.size - MAX_SAMPLES_PER_PROFILE)
-                .forEach { db.voiceSamples().delete(it.id) }
-        }
-        db.voiceProfiles().get(profileId)?.let { db.voiceProfiles().update(it.copy(updatedAtMs = now)) }
-    }
+    /** Every write of a sample; see [VoiceBook] for the rules. */
+    val book = VoiceBook(
+        sql, object : VoiceTx { override suspend fun <T> run(block: suspend () -> T): T = db.withTransaction { block() } },
+        enabled, autoEnabled, index, clock,
+    )
 
     suspend fun renameProfile(profileId: Long, rawName: String) = db.withTransaction {
         val name = cleanName(rawName)
@@ -132,12 +99,7 @@ class VoiceStore(
             db.speakerVoices().reassignProfile(sourceId, targetId)
             db.voiceProfiles().delete(sourceId)
         }
-        val all = db.voiceSamples().listForProfile(targetId)
-        if (all.size > MAX_SAMPLES_PER_PROFILE) {
-            all.sortedWith(compareBy<VoiceSampleEntity> { it.createdAtMs }.thenBy { it.id })
-                .take(all.size - MAX_SAMPLES_PER_PROFILE)
-                .forEach { db.voiceSamples().delete(it.id) }
-        }
+        book.trim(targetId)
         db.voiceProfiles().update(target.copy(updatedAtMs = clock()))
     }
 
@@ -157,7 +119,7 @@ class VoiceStore(
 
     /** [VoiceErase.eraseLeftovers] on this database. */
     suspend fun eraseLeftovers(turnedOff: suspend () -> Boolean): Boolean =
-        VoiceErase.eraseLeftovers(RoomBackupSql(db), { block -> db.withTransaction { block() } }, turnedOff)
+        VoiceErase.eraseLeftovers(sql, { block -> db.withTransaction { block() } }, turnedOff)
 
     suspend fun profilesForModel(modelId: String): List<VoiceMatcher.Profile> {
         val profiles = db.voiceProfiles().all()
@@ -184,77 +146,16 @@ class VoiceStore(
 
     suspend fun applyVoiceAlias(recordingId: Long, speaker: String, profileId: Long, alias: String) = db.withTransaction {
         if (!enabled() || db.voiceProfiles().get(profileId) == null) return@withTransaction
+        // The user may have named the speaker while the voice was computed.
+        if (db.speakerAliases().list(recordingId).any { it.speaker == speaker && (it.origin == "user" || it.byUser) }) return@withTransaction
         val now = clock()
-        db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId))
-        db.recordings().bumpTranscriptRev(listOf(recordingId), now)
-        index.refresh(recordingId)
-    }
-
-    suspend fun acceptCandidate(recordingId: Long, speaker: String, profileId: Long) = db.withTransaction {
-        val profile = db.voiceProfiles().get(profileId) ?: return@withTransaction
-        val now = clock()
-        db.speakerVoices().setDecision(recordingId, speaker, VoiceMatcher.DECISION_AUTO)
-        db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, profile.name, "voice", profileId))
+        db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId, byApp = true))
         db.recordings().bumpTranscriptRev(listOf(recordingId), now)
         index.refresh(recordingId)
     }
 
     suspend fun rejectCandidate(recordingId: Long, speaker: String) {
         db.speakerVoices().setDecision(recordingId, speaker, VoiceMatcher.DECISION_REJECTED)
-    }
-
-    /**
-     * User action "이 목소리 기억하기" / "내 목소리로 등록": enrolls the recording's stored speaker vector (if any)
-     * into a profile, saves the alias with origin='voice' and links it to the profile.
-     * Returns the profile id, or null when no usable speaker voice exists.
-     */
-    suspend fun registerSpeakerVoice(
-        recordingId: Long,
-        speaker: String,
-        aliasRaw: String,
-        isSelf: Boolean = false,
-        decision: String? = null,
-    ): Long? = db.withTransaction {
-        val sv = db.speakerVoices().get(recordingId, speaker) ?: return@withTransaction null
-        if (sv.decision == VoiceMatcher.DECISION_UNRELIABLE) return@withTransaction null
-        val alias = cleanName(aliasRaw)
-        require(alias.isNotBlank()) { "이름이 비어 있습니다" }
-        val now = clock()
-        val existing = db.voiceProfiles().byName(alias)
-        val profileId = if (existing != null) {
-            if (isSelf && !existing.isSelf) db.voiceProfiles().update(existing.copy(isSelf = true, updatedAtMs = now))
-            existing.id
-        } else {
-            db.voiceProfiles().insert(VoiceProfileEntity(name = alias, isSelf = isSelf, createdAtMs = now, updatedAtMs = now))
-        }
-        val vector = decodeVector(sv.vector, sv.dimForVector())
-        addSampleInside(profileId, sv.modelId, vector, sv.channel, sv.speechMs, now)
-        db.speakerAliases().upsert(SpeakerAliasEntity(recordingId, speaker, alias, "voice", profileId))
-        if (decision != null) db.speakerVoices().setDecision(recordingId, speaker, decision)
-        db.recordings().bumpTranscriptRev(listOf(recordingId), now)
-        index.refresh(recordingId)
-        profileId
-    }
-
-    private suspend fun addSampleInside(
-        profileId: Long, modelId: String, vector: FloatArray, channel: String, speechMs: Long, now: Long,
-    ) {
-        val normalized = VoiceMath.l2Normalize(vector)
-        // Re-saving the same speaker (renaming twice, the chip after a rename) must not stack identical samples.
-        val existing = db.voiceSamples().listForProfile(profileId).filter { it.modelId == modelId }
-        if (existing.any { VoiceLearnRules.sameSample(decodeVector(it.vector, it.dim), normalized) }) return
-        db.voiceSamples().insert(
-            VoiceSampleEntity(
-                profileId = profileId, modelId = modelId, dim = normalized.size,
-                vector = encodeVector(normalized), channel = channel, speechMs = speechMs, createdAtMs = now,
-            ),
-        )
-        val all = db.voiceSamples().listForProfile(profileId)
-        if (all.size > MAX_SAMPLES_PER_PROFILE) {
-            all.sortedWith(compareBy<VoiceSampleEntity> { it.createdAtMs }.thenBy { it.id })
-                .take(all.size - MAX_SAMPLES_PER_PROFILE)
-                .forEach { db.voiceSamples().delete(it.id) }
-        }
     }
 
     /**
@@ -265,11 +166,13 @@ class VoiceStore(
     suspend fun forgetSpeakerSample(profileId: Long, recordingId: Long, speaker: String) = db.withTransaction {
         val sv = db.speakerVoices().get(recordingId, speaker) ?: return@withTransaction
         val vector = VoiceMath.l2Normalize(decodeVector(sv.vector, sv.dimForVector()))
-        db.voiceSamples().listForProfile(profileId)
+        val same = db.voiceSamples().listForProfile(profileId)
             .filter { it.modelId == sv.modelId && VoiceLearnRules.sameSample(decodeVector(it.vector, it.dim), vector) }
-            .forEach { db.voiceSamples().delete(it.id) }
+        same.forEach { db.voiceSamples().delete(it.id) }
+        if (same.any { it.origin == VoiceSampleEntity.ORIGIN_USER }) book.dropUnfounded(profileId)
         // registerSpeakerVoice marks the decision without a matched id, so an unmatched AUTO came from that link too.
-        if (sv.matchedProfileId == profileId || (sv.matchedProfileId == null && sv.decision == VoiceMatcher.DECISION_AUTO)) {
+        // One that is not to be used stays so.
+        if (sv.decision != VoiceMatcher.DECISION_UNRELIABLE && (sv.matchedProfileId == profileId || (sv.matchedProfileId == null && sv.decision == VoiceMatcher.DECISION_AUTO))) {
             db.speakerVoices().setDecision(recordingId, speaker, VoiceMatcher.DECISION_NONE)
         }
         val profile = db.voiceProfiles().get(profileId) ?: return@withTransaction

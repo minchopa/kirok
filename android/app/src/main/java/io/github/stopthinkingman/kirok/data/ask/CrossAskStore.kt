@@ -48,8 +48,8 @@ class CrossAskStore(private val db: AppDatabase, private val clock: () -> Long =
             CrossDoc(
                 rec = r,
                 utterances = lines,
-                aliases = if (load) io.github.stopthinkingman.kirok.data.model.SpeakerLabels.names(
-                    lines.mapNotNull { it.originalSpeaker } + EffectiveTranscript.speakers(lines),
+                aliases = if (load) EffectiveTranscript.names(
+                    lines,
                     db.speakerAliases().list(r.id).associate { it.speaker to it.alias },
                 ) else emptyMap(),
                 summary = r.summaryText,

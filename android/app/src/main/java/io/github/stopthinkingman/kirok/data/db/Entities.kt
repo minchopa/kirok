@@ -189,7 +189,16 @@ data class SpeakerAliasEntity(
     val alias: String,
     @androidx.room.ColumnInfo(defaultValue = "'user'") val origin: String = "user",
     val profileId: Long? = null,
-)
+    /**
+     * The app gave this name by itself. [origin] does not say so: a name of the user becomes 'voice' too once its voice is
+     * learned. Set only where the app names a speaker; every row whose history is unknown (before v0.11.0, older backups)
+     * has the default, and counts as the user's.
+     */
+    @androidx.room.ColumnInfo(defaultValue = "0") val byApp: Boolean = false,
+) {
+    /** A name the user gave, or may have given: nothing the app does by itself may change or drop it. */
+    val byUser: Boolean get() = alias.isNotBlank() && !byApp && origin != "ai"
+}
 
 @Entity(tableName = "cost_ledger", indices = [Index(value = ["monthKey"]), Index(value = ["recordingId"])])
 data class CostLedgerEntity(

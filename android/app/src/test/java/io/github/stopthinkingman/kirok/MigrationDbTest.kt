@@ -17,7 +17,7 @@ import java.sql.DriverManager
 
 /**
  * Executes MIGRATION_1_2 + MIGRATION_2_3 on a real SQLite engine (sqlite-jdbc) and compares the result with a
- * database created fresh from `schemas/…/6.json`: same columns (type, NOT NULL, default, PK), indices and
+ * database created fresh from `schemas/…/7.json`: same columns (type, NOT NULL, default, PK), indices and
  * foreign keys for every table, and the data migration (`INSERT … SELECT` into summaries, FTS rebuild) works on
  * realistic rows. The device-side MigrationTestHelper test (androidTest) covers Room's own validation.
  */
@@ -79,7 +79,13 @@ class MigrationDbTest {
         migrated.exec("INSERT INTO transcript_edits (recordingId, wordStart, text, speaker, updatedAtMs) VALUES (1, 0, '견적서를 보내 주세요.', 'spk1', 7)")
         migrated.exec("INSERT INTO transcript_edits (recordingId, wordStart, text, speaker, updatedAtMs) VALUES (3, -1, '고친 전체 글', NULL, 8)")
         io.github.stopthinkingman.kirok.data.db.DbMigrationsV6.STATEMENTS.forEach { migrated.exec(it) }
-        create(fresh, 6)
+        // v6 data: a confirmed voice sample, then MIGRATION_6_7.
+        migrated.exec("INSERT INTO voice_profiles (id, name, isSelf, createdAtMs, updatedAtMs) VALUES (1, '가람', 0, 1, 1)")
+        migrated.exec("INSERT INTO voice_profiles (id, name, isSelf, createdAtMs, updatedAtMs) VALUES (2, '나래', 0, 1, 1)")
+        migrated.exec("INSERT INTO speaker_aliases (recordingId, speaker, alias, origin, profileId) VALUES (3, 'spk1', '가람', 'voice', 1), (3, 'spk2', '다온', 'ai', NULL)")
+        migrated.exec("INSERT INTO voice_samples (id, profileId, modelId, dim, vector, channel, speechMs, createdAtMs) VALUES (4, 1, 'm', 1, X'0000803F', 'call', 6000, 9)")
+        io.github.stopthinkingman.kirok.data.db.DbMigrationsV7.STATEMENTS.forEach { migrated.exec(it) }
+        create(fresh, 7)
     }
 
     @After
@@ -88,7 +94,7 @@ class MigrationDbTest {
     private fun tables(c: Connection) = c.rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%' ORDER BY name").map { it[0] as String }
 
     @Test
-    fun migratedSchemaEqualsFreshV6() {
+    fun migratedSchemaEqualsFreshV7() {
         assertEquals(tables(fresh), tables(migrated))
         for (t in tables(fresh)) {
             fun cols(c: Connection) = c.rows("PRAGMA table_info(`$t`)").map { listOf(it[1], it[2], it[3], it[4]?.toString(), it[5]) }.sortedBy { it[0].toString() }
@@ -132,6 +138,34 @@ class MigrationDbTest {
         assertEquals(listOf<Any?>(1, "PENDING"), migrated.rows("SELECT count, status FROM term_suggestions").single())
         migrated.exec("DELETE FROM recordings WHERE id = 3")
         assertEquals(0, migrated.rows("SELECT COUNT(*) FROM correction_guesses").single()[0])
+    }
+
+    @Test
+    fun samplesStoredBeforeV7StayConfirmedByTheUser() {
+        val r = migrated.rows("SELECT id, profileId, modelId, dim, channel, speechMs, createdAtMs, origin, sourceRecordingId, sourceSpeaker, hex(vector) FROM voice_samples").single()
+        assertEquals(listOf<Any?>(4, 1, "m", 1, "call", 6000, 9, "user", null, null, "0000803F"), r)
+    }
+
+    /** Whether the app or the user gave a name found by voice was not stored before v7, so it counts as the user's. */
+    @Test
+    fun namesStoredBeforeV7AreNotTheApps() {
+        assertEquals(listOf(listOf<Any?>("가람", "voice", 1, 0), listOf<Any?>("다온", "ai", null, 0)),
+            migrated.rows("SELECT alias, origin, profileId, byApp FROM speaker_aliases WHERE recordingId = 3 ORDER BY speaker"))
+    }
+
+    @Test
+    fun everyProfileGetsAnIdentityOfItsOwn() {
+        val ids = migrated.rows("SELECT uid FROM voice_profiles").map { it[0] as String }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.toString(), ids.all { it.matches(Regex("[0-9a-f]{32}")) })
+    }
+
+    @Test
+    fun aSeparationJobGetsItsDefaultsAndGoesWithTheRecording() {
+        migrated.exec("INSERT INTO diarize_jobs (recordingId, state, createdAtMs, updatedAtMs) VALUES (3, 'QUEUED', 1, 1)")
+        assertEquals(listOf<Any?>(0, 0, 0, 0, null, null, null), migrated.rows("SELECT attempts, manual, holdSummary, summaryReleased, holdUntilMs, reason, transcriptKey FROM diarize_jobs").single())
+        migrated.exec("DELETE FROM recordings WHERE id = 3")
+        assertEquals(0, migrated.rows("SELECT COUNT(*) FROM diarize_jobs").single()[0])
     }
 
     @Test

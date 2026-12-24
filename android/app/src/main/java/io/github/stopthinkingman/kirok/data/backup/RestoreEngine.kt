@@ -10,8 +10,12 @@ import io.github.stopthinkingman.kirok.data.db.SummaryEntity
 import io.github.stopthinkingman.kirok.data.db.TermSuggestionEntity
 import io.github.stopthinkingman.kirok.data.transcript.TranscriptEditor
 import io.github.stopthinkingman.kirok.data.db.TombstoneTables
+import io.github.stopthinkingman.kirok.data.db.VoiceProfileEntity
+import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
 import io.github.stopthinkingman.kirok.data.db.WatchSourceEntity
 import io.github.stopthinkingman.kirok.data.moments.JpegSanitizer
+import io.github.stopthinkingman.kirok.voice.VoiceBook
+import io.github.stopthinkingman.kirok.voice.VoiceStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
@@ -72,7 +76,13 @@ class RestoreEngine(
         val settings: Map<String, JsonPrimitive>?,
         val photos: List<PhotoMove>,
         val remap: IdRemap,
-    )
+        /** Voice profiles left out by [restoreVoice]: their name is taken here and no confirmed voice tells whose it is. */
+        val skippedVoices: Int = 0,
+    ) {
+        /** For the result screen; null when there is nothing to tell. */
+        val voiceNote: String? get() = if (skippedVoices == 0) null
+            else "같은 이름의 프로필이 있고 확인된 목소리가 없어 음성 지문은 복원하지 않았습니다. 화자 이름은 그대로입니다 (프로필 ${skippedVoices}개)"
+    }
 
     // ---- reading objects
 
@@ -154,7 +164,8 @@ class RestoreEngine(
             m.globals.collections?.let { restoreCollections(rows(it), remap) }
             m.globals.glossary?.let { restoreGlossary(rows(it)) }
             m.globals.sources?.let { restoreSources(rows(it), remap, now, saf) }
-            m.globals.voice?.let { restoreVoice(it, remap) }
+            val voice = m.globals.voice?.let { sha -> runCatching { BackupFormat.json.decodeFromString(VoiceObject.serializer(), readText(sha)) }.getOrNull() }
+            val skippedVoices = voice?.let { restoreVoice(it, remap) } ?: 0
             m.globals.termSuggestions?.let { restoreTermSuggestions(rows(it)) }
 
             // 2. recordings, one unit at a time (a unit is processed as a whole, §6.3)
@@ -206,6 +217,8 @@ class RestoreEngine(
                 }
             }
 
+            voice?.let { restoreAutoSamples(it, remap) }
+
             // 3. billing history and multi-recording questions (they reference recordings)
             m.globals.ledger?.let { restoreLedger(rows(it), remap) }
             var failedThreads = 0
@@ -221,7 +234,7 @@ class RestoreEngine(
             sql.exec("INSERT INTO recordings_fts(recordings_fts) VALUES('rebuild')")
             setMeta(KEY_COMMITTED, m.snapshotId)
             setMeta(KEY_PLAN, BackupFormat.json.encodeToString(ListSerializer(PhotoMove.serializer()), photos))
-            Result(m.snapshotId, inserted, filled, existing, tombstones, skippedDeleted, inFlight, failedThreads, saf, settings, photos, remap)
+            Result(m.snapshotId, inserted, filled, existing, tombstones, skippedDeleted, inFlight, failedThreads, saf, settings, photos, remap, skippedVoices)
         }
     }
 
@@ -360,54 +373,118 @@ class RestoreEngine(
         }
     }
 
-    /** Voice profiles merged by name; samples deduplicated per (profile, model, vector hash). */
-    private fun restoreVoice(sha: String, remap: IdRemap) {
-        val obj = runCatching { BackupFormat.json.decodeFromString(VoiceObject.serializer(), readText(sha)) }.getOrNull() ?: return
+    /**
+     * Voice profiles joined with those of the same person ([VoiceMerge]), others next to them under a name of their own;
+     * samples deduplicated per (profile, model, vector hash). Older backups: no uid, and all samples confirmed.
+     * Returns how many profiles were left out.
+     */
+    private fun restoreVoice(obj: VoiceObject, remap: IdRemap): Int {
+        var skipped = 0
+        val voices = obj.samples.filterNot(::isAuto).groupBy({ it.long("profileId") }) { o ->
+            vectorOf(o)?.let { VoiceMerge.Voice(o.str("modelId").orEmpty(), o.str("channel") ?: "mic", VoiceStore.decodeVector(it, it.size / 4)) }
+        }
+        val local = localProfiles().toMutableList()
+        val taken = local.mapTo(HashSet()) { it.name }
         for (o in obj.profiles) {
             val old = o.long("id") ?: continue
             val name = o.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: continue
-            val existing = sql.long("SELECT id FROM voice_profiles WHERE name = ? LIMIT 1", listOf(name))
-            if (existing != null) {
-                remap.voiceProfiles[old] = existing
+            val backup = VoiceMerge.Profile(old, o.str("uid").orEmpty(), name, voices[old].orEmpty().filterNotNull())
+            val same = VoiceMerge.match(backup, local)
+            if (same != null) {
+                remap.voiceProfiles[old] = same.id
                 continue
             }
-            val id = insertRow("voice_profiles", o)
-            if (id > 0) remap.voiceProfiles[old] = id
+            // Nothing to keep of it, and nothing to tell whether it is the one with that name.
+            if (name in taken && backup.voices.isEmpty()) { skipped++; continue }
+            val free = VoiceMerge.freeName(name, taken)
+            val uid = backup.uid.ifBlank { VoiceProfileEntity.newUid() }
+            var row = o.with("name" to free, "uid" to uid)
+            // This phone has one owner: "나" of another backup is a person like any other.
+            if (sql.long("SELECT 1 FROM voice_profiles WHERE isSelf = 1 LIMIT 1") != null) row = row.with("isSelf" to false)
+            val id = insertRow("voice_profiles", row)
+            if (id <= 0) continue
+            remap.voiceProfiles[old] = id
+            taken += free
+            local += VoiceMerge.Profile(id, uid, free, backup.voices)
         }
-        val known = HashSet<String>()
-        for (row in sql.query("SELECT profileId, modelId, vector FROM voice_samples")) {
+        insertSamples(obj.samples.filterNot(::isAuto), remap) { _, _ -> SAMPLE_BY_USER }
+        return skipped
+    }
+
+    /**
+     * Automatic samples, once the recordings are in: only next to the speaker they came from, found through the new id
+     * and still carrying the automatic name of that profile. Anything else could not be taken back later, or would
+     * belong to another recording, so it is left out; the profile keeps its confirmed samples.
+     */
+    private fun restoreAutoSamples(obj: VoiceObject, remap: IdRemap) = insertSamples(obj.autoSamples + obj.samples.filter(::isAuto), remap) { o, profileId ->
+        val recordingId = o.long("sourceRecordingId")?.let { remap.recordings[it] }
+        val speaker = o.str("sourceSpeaker")
+        val linked = recordingId != null && speaker != null && sql.long(
+            "SELECT COUNT(*) FROM speaker_aliases a JOIN recordings r ON r.id = a.recordingId " +
+                "WHERE a.recordingId = ? AND a.speaker = ? AND a.origin = 'voice' AND a.profileId = ? AND r.deletedAtMs IS NULL",
+            listOf(recordingId, speaker, profileId),
+        ) == 1L
+        if (linked) mapOf("origin" to VoiceSampleEntity.ORIGIN_AUTO, "sourceRecordingId" to recordingId, "sourceSpeaker" to speaker) else null
+    }
+
+    private fun isAuto(o: JsonObject) = o.str("origin") == VoiceSampleEntity.ORIGIN_AUTO
+
+    private fun localProfiles(): List<VoiceMerge.Profile> {
+        val voices = sql.query("SELECT profileId, modelId, channel, vector FROM voice_samples WHERE origin = 'user'").groupBy({ (it["profileId"] as Number).toLong() }) { r ->
+            (r["vector"] as? ByteArray)?.takeIf { it.isNotEmpty() && it.size % 4 == 0 }
+                ?.let { VoiceMerge.Voice(r["modelId"].toString(), r["channel"].toString(), VoiceStore.decodeVector(it, it.size / 4)) }
+        }
+        return sql.query("SELECT id, uid, name FROM voice_profiles ORDER BY id").map { r ->
+            val id = (r["id"] as Number).toLong()
+            VoiceMerge.Profile(id, r["uid"] as? String ?: "", r["name"].toString(), voices[id].orEmpty().filterNotNull())
+        }
+    }
+
+    /** The stored vector of a sample in a backup, null when it is damaged. */
+    private fun vectorOf(o: JsonObject): ByteArray? {
+        val bytes = o.str("vector")?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() } ?: return null
+        val dim = (o.long("dim") ?: (bytes.size / 4).toLong()).toInt()
+        return bytes.takeIf { dim > 0 && it.size == dim * 4 }
+    }
+
+    /** [source]: the origin columns for a sample of this (new) profile, or null to leave the sample out. */
+    private fun insertSamples(rows: List<JsonObject>, remap: IdRemap, source: (JsonObject, Long) -> SqlRow?) {
+        val known = HashMap<String, SqlRow>()
+        for (row in sql.query("SELECT id, profileId, modelId, vector, origin FROM voice_samples")) {
             val pid = (row["profileId"] as Number).toLong()
             val model = row["modelId"] as? String ?: ""
             val bytes = row["vector"] as? ByteArray ?: ByteArray(0)
-            known += "$pid|$model|${BackupFormat.sha256(bytes)}"
+            known["$pid|$model|${BackupFormat.sha256(bytes)}"] = row
         }
-        for (o in obj.samples) {
+        for (o in rows) {
             val oldProfile = o.long("profileId") ?: continue
             val profileId = remap.voiceProfile(oldProfile) ?: continue
-            val vectorB64 = o.str("vector") ?: continue
-            val bytes = runCatching { java.util.Base64.getDecoder().decode(vectorB64) }.getOrNull() ?: continue
-            val dim = (o.long("dim") ?: (bytes.size / 4).toLong()).toInt()
-            if (dim <= 0 || bytes.size != dim * 4) continue
+            val bytes = vectorOf(o) ?: continue
             val modelId = o.str("modelId")?.takeIf { it.isNotBlank() } ?: continue
+            val origin = source(o, profileId) ?: continue
             val key = "$profileId|$modelId|${BackupFormat.sha256(bytes)}"
-            if (!known.add(key)) continue
+            val here = known[key]
+            if (here != null) {
+                // Here only because the app was sure; the backup knows that the user confirmed it.
+                if (here["origin"] == VoiceSampleEntity.ORIGIN_AUTO && origin["origin"] == VoiceSampleEntity.ORIGIN_USER) {
+                    VoiceBook.confirm(sql, (here["id"] as Number).toLong(), clock())
+                    known[key] = here + SAMPLE_BY_USER
+                }
+                continue
+            }
+            known[key] = origin
             val values = BackupRows.toSql(o.without(listOf("id")), columnsOf("voice_samples")).toMutableMap()
             values["profileId"] = profileId
             values["modelId"] = modelId
-            values["dim"] = dim.toLong()
+            values["dim"] = (bytes.size / 4).toLong()
             values["vector"] = bytes
             values["channel"] = o.str("channel")?.takeIf { it == "mic" || it == "call" } ?: "mic"
             values["speechMs"] = o.long("speechMs") ?: 0L
             values["createdAtMs"] = o.long("createdAtMs") ?: clock()
-            if (sql.insert("voice_samples", values) > 0) known += key
+            values += origin
+            sql.insert("voice_samples", values)
         }
-        // Enforce the app's per-profile sample cap (newest 8) on restored data as well.
-        for (pid in remap.voiceProfiles.values.distinct()) {
-            val rows = sql.query("SELECT id FROM voice_samples WHERE profileId = ? ORDER BY createdAtMs, id", listOf(pid))
-            if (rows.size > 8) {
-                rows.take(rows.size - 8).forEach { sql.exec("DELETE FROM voice_samples WHERE id = ?", listOf((it["id"] as Number).toLong())) }
-            }
-        }
+        for (pid in remap.voiceProfiles.values.distinct()) VoiceBook.trim(sql, pid)
     }
 
     /** Confirmed rows only, and only when this device has not counted that interaction yet (no double total). */
@@ -506,6 +583,7 @@ class RestoreEngine(
     companion object {
         const val KEY_COMMITTED = "restore_committed"
         const val KEY_PLAN = "restore_plan"
+        private val SAMPLE_BY_USER: SqlRow = mapOf("origin" to VoiceSampleEntity.ORIGIN_USER, "sourceRecordingId" to null, "sourceSpeaker" to null)
         private val PHOTO_DEST = Regex("^[0-9]{1,19}/[0-9a-f-]{36}\\.jpg$")
         private val TERM_STATUSES = setOf(TermSuggestionEntity.STATUS_PENDING, TermSuggestionEntity.STATUS_ADDED, TermSuggestionEntity.STATUS_REJECTED)
         private val TERM_SOURCES = setOf(TermSuggestionEntity.SOURCE_EDIT, TermSuggestionEntity.SOURCE_REPLACE, TermSuggestionEntity.SOURCE_AI)

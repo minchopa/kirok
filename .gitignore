@@ -1,15 +1,3 @@
-# Build output and local IDE/tool state
-.gradle/
-build/
-android/app/build/
-bridge/bin/
-bridge/dist/
-android/rust/*/target/
-.kotlin/
-.idea/
-*.iml
-captures/
-
 # Secrets, credentials and local signing material
 .env
 .env.*
@@ -20,7 +8,6 @@ secrets*
 *.keystore
 keystore.properties
 local.properties
-android/local.properties
 google-services.json
 client_secret*.json
 credentials.json
@@ -47,5 +34,23 @@ signing.env
 *.[mM][kK][aA]
 *.[wW][eE][bB][aA]
 
-# Voice fingerprint / STT models (downloaded on demand, never committed)
+# Voice fingerprint models (downloaded on demand, never committed)
 *.onnx
+
+# Build output and local IDE/tool state
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+captures/
+
+# perf-run.sh raw device logs (other apps log there too): kept local
+docs/perf/raw/*/logcat.txt
+docs/perf/raw/*/logcat.txt.gz
+
+# Release APK staging (scripts/build-github-apks.sh)
+dist/
+
+# Rust decode core build output
+android/rust/*/target/

@@ -97,8 +97,8 @@ class VoiceEraseTest {
 
     @Test
     fun startErasesWhatAnOlderVersionLeftAfterTheSwitchWasTurnedOff() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(true)
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOn(agreed = true)
+        repo.turnVoiceOff()
         val before = d.kept()
         assertTrue(d.start(repo::voiceTurnedOff))
         assertEquals(0L, d.fingerprints())
@@ -107,7 +107,7 @@ class VoiceEraseTest {
 
     @Test
     fun startFindsEveryKindOfLeftoverByItself() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOff()
         d.exec("DELETE FROM voice_samples")
         d.exec("DELETE FROM voice_profiles")
         d.exec("DELETE FROM speaker_voice WHERE recordingId = 1")
@@ -119,7 +119,7 @@ class VoiceEraseTest {
 
     @Test
     fun aSecondStartWritesNothing() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOff()
         assertTrue(d.start(repo::voiceTurnedOff))
         val marks = d.marks()
         assertFalse(d.start(repo::voiceTurnedOff))
@@ -129,7 +129,7 @@ class VoiceEraseTest {
     @Test
     fun startKeepsFingerprintsWhileTheSwitchIsOn() = leftovers { d, repo ->
         val before = d.fingerprints()
-        repo.setVoiceIdEnabled(true)
+        repo.turnVoiceOn(agreed = true)
         assertFalse(d.start(repo::voiceTurnedOff))
         assertEquals(before, d.fingerprints())
     }
@@ -153,17 +153,17 @@ class VoiceEraseTest {
 
     @Test
     fun startKeepsFingerprintsWhenTheSwitchIsTurnedOnRightAfterTheFirstCheck() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOff()
         val before = d.fingerprints()
         var asked = 0
-        assertFalse(d.start { repo.voiceTurnedOff().also { if (++asked == 1) repo.setVoiceIdEnabled(true) } })
+        assertFalse(d.start { repo.voiceTurnedOff().also { if (++asked == 1) repo.turnVoiceOn(agreed = true) } })
         assertEquals(2, asked)
         assertEquals(before, d.fingerprints())
     }
 
     @Test
     fun aRunningOrCutOffRestoreKeepsFingerprintsUntilItEnds() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOff()
         repo.setRestoreInProgress(true)
         val before = d.fingerprints()
         assertFalse(d.start(repo::voiceTurnedOff))
@@ -175,7 +175,7 @@ class VoiceEraseTest {
 
     @Test
     fun aFailedStartErasesNothingAndTheNextStartTriesAgain() = leftovers { d, repo ->
-        repo.setVoiceIdEnabled(false)
+        repo.turnVoiceOff()
         val before = d.fingerprints()
         d.exec("CREATE TRIGGER broken BEFORE DELETE ON voice_profiles BEGIN SELECT RAISE(ABORT, 'disk'); END")
         assertFalse(d.start(repo::voiceTurnedOff))

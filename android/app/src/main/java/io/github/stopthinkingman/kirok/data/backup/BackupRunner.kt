@@ -411,6 +411,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         // when the screen that started it goes away.
         LOCK.withLock {
             graph.settings.setRestoreInProgress(true)
+            graph.separation.pauseForRestore()
             io.github.stopthinkingman.kirok.worker.WorkScheduler.pauseForRestore(context)
             try {
                 val need = st.objects.walk().filter { it.isFile }.sumOf { it.length() } * 2
@@ -437,8 +438,10 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 graph.settings.setRestoreInProgress(false)
                 val now = graph.settings.current()
                 io.github.stopthinkingman.kirok.worker.WorkScheduler.resumeAfterRestore(context, now.consentGiven && now.onboardingDone)
+                runCatching { graph.separation.repair() }
                 // The backup may hold voice fingerprints although the user has turned them off.
                 graph.voiceLearner.eraseLeftoversInBackground()
+                graph.voiceLearner.learnPendingInBackground()
             }
         }
     }

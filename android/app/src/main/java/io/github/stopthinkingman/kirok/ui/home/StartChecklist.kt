@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.stopthinkingman.kirok.R
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState
+import io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow
+import io.github.stopthinkingman.kirok.ui.common.SpeakerModelText
 import io.github.stopthinkingman.kirok.ui.components.ButtonSize
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
@@ -44,6 +48,8 @@ import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
+import io.github.stopthinkingman.kirok.ui.voice.VoiceConsentButton
+import io.github.stopthinkingman.kirok.ui.voice.VoiceConsentText
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.launch
 
@@ -100,7 +106,13 @@ fun StartChecklistCard(
     }
     var sheet by remember { mutableStateOf<ChecklistItem?>(null) }
 
-    val rows = ChecklistRules.rows(ChecklistFacts(audio, battery, settings.bridgeConfigured, hasTranscribedRecording), settings.checklistAcked)
+    val models = context.graph.sttModels
+    val modelStates by models.states.collectAsState()
+    val speakerModel = remember(modelStates) { models.diarizeState(modelStates) }
+    val rows = ChecklistRules.rows(
+        ChecklistFacts(audio, battery, settings.bridgeConfigured, hasTranscribedRecording, if (models.canDiarize) speakerModel == ModelState.Ready else null, settings.voiceIdEnabled),
+        settings.checklistAcked,
+    )
     if (!ChecklistRules.visible(rows, settings.checklistHidden) && sheet == null) return
     val (done, total) = ChecklistRules.progress(rows)
 
@@ -119,9 +131,11 @@ fun StartChecklistCard(
                 ChecklistItem.CALL_RECORDING -> R.string.cl_call to R.string.cl_call_sub
                 ChecklistItem.BRIDGE -> R.string.cl_bridge to R.string.cl_bridge_sub
                 ChecklistItem.FIRST_RECORDING -> R.string.cl_first to R.string.cl_first_sub
+                ChecklistItem.SPEAKER_MODEL -> R.string.cl_speaker_model to R.string.cl_speaker_model_sub
+                ChecklistItem.VOICE_NAMES -> R.string.cl_voice to R.string.cl_voice_sub
             }
             GtListRow(
-                stringResource(title), subtitle = stringResource(sub),
+                if (row.item == ChecklistItem.SPEAKER_MODEL) SpeakerModelText.line(speakerModel) else stringResource(title), subtitle = stringResource(sub),
                 icon = if (row.done) GtIcons.checkCircle else GtIcons.radioUnchecked,
                 iconTint = if (row.done) Gt.colors.accent else Gt.colors.textSecondary,
                 chevron = !row.done, enabled = !row.done,
@@ -129,7 +143,7 @@ fun StartChecklistCard(
                     when (row.item) {
                         ChecklistItem.AUDIO_PERMISSION -> permission.launch(Manifest.permission.READ_MEDIA_AUDIO)
                         ChecklistItem.BATTERY, ChecklistItem.CALL_RECORDING -> sheet = row.item
-                        ChecklistItem.BRIDGE -> sheet = row.item
+                        ChecklistItem.BRIDGE, ChecklistItem.SPEAKER_MODEL, ChecklistItem.VOICE_NAMES -> sheet = row.item
                         ChecklistItem.FIRST_RECORDING -> openRecorder()
                     }
                 },
@@ -171,6 +185,21 @@ fun StartChecklistCard(
                     }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
                     GtButton(stringResource(R.string.cl_done_ack), { ack() }, Modifier.fillMaxWidth())
                 }
+            }
+            ChecklistItem.SPEAKER_MODEL -> GtBottomSheet({ sheet = null }, stringResource(R.string.cl_speaker_model)) {
+                Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+                    Text(stringResource(R.string.cl_speaker_model_body))
+                    SpeakerModelRow()
+                    if (speakerModel == ModelState.Ready) GtButton("닫기", { sheet = null }, Modifier.fillMaxWidth())
+                    else GtButton(stringResource(R.string.cl_speaker_model_skip), { ack() }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+                }
+            }
+            ChecklistItem.VOICE_NAMES -> GtBottomSheet({ sheet = null }, stringResource(R.string.cl_voice), actions = {
+                VoiceConsentButton { sheet = null }
+                GtButton(stringResource(R.string.cl_voice_skip), { ack() }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+            }) {
+                Text(stringResource(R.string.ob_voice_body))
+                VoiceConsentText()
             }
             else -> sheet = null
         }

@@ -76,15 +76,31 @@ class AppGraph(context: Context) {
     /** Recording playback through the media session service (notification, lock screen, mini player). */
     val playback by lazy { io.github.stopthinkingman.kirok.playback.PlaybackController(appContext) }
     /** v0.4.1 local voice fingerprint. */
-    val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(db, enabled = { settings.current().voiceIdEnabled }) }
-    val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(appContext, http) { settings.current().wifiOnly } }
+    val voiceStore by lazy { io.github.stopthinkingman.kirok.voice.VoiceStore(
+        db,
+        enabled = { settings.current().voiceIdEnabled },
+        autoEnabled = { settings.current().let { it.voiceIdEnabled && it.voiceAutoLearn && !it.restoreInProgress } },
+    ) }
+    val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(sttModels) }
     val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }
     val voiceIdentifier by lazy { io.github.stopthinkingman.kirok.voice.VoiceIdentifier(this) }
     /** Zero-friction voice learning (rename → remember, call chip, add-someone screen). */
     val voiceLearner by lazy { io.github.stopthinkingman.kirok.voice.VoiceLearner(this, (appContext as KirokApp).appScope) }
     /** v0.5.0 on-device transcription catalog and model manager. */
     val sttCatalog by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttCatalog.load(appContext) }
-    val sttModels by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelManager(appContext, http, sttCatalog) { settings.current().wifiOnly } }
+    val sttModels by lazy { io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelManager(
+        appContext, http, sttCatalog,
+        extraSupport = io.github.stopthinkingman.kirok.voice.VoiceModelManager.SUPPORT,
+        legacyFile = { io.github.stopthinkingman.kirok.voice.VoiceModelManager.legacyFile(appContext.filesDir, it) },
+        voiceModel = {
+            settings.current().takeIf { it.voiceIdEnabled }?.let { s ->
+                (io.github.stopthinkingman.kirok.voice.VoiceModels.byId(s.voiceModelId) ?: io.github.stopthinkingman.kirok.voice.VoiceModels.default).storeId
+            }
+        },
+    ) { settings.current().wifiOnly } }
+
+    /** v0.11.0 speakers for stored transcripts, and the summaries that wait for them. */
+    val separation by lazy { io.github.stopthinkingman.kirok.worker.Separation(this) }
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -134,8 +150,10 @@ class AppGraph(context: Context) {
         )
     }
 
+    private val geminiFormats = io.github.stopthinkingman.kirok.network.gemini.RequestFormats()
+
     fun gemini(s: AppSettings): GeminiTranscribeClient =
-        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey }, model = s.resolvedGeminiModel.id, gate = sendGate)
+        GeminiTranscribeClient(http = http, apiKey = { s.geminiApiKey }, model = s.resolvedGeminiModel.id, gate = sendGate, formats = geminiFormats)
 
     // Keep the capability refresh running even when the pairing screen closes.
     fun saveBridge(url: String, token: String, onSaved: () -> Unit) = (appContext as KirokApp).appScope.async {

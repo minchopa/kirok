@@ -30,10 +30,11 @@ object BackupSettingsPolicy {
         "backup_last_ok_ms", "backup_last_snapshot", "restore_in_progress", "summary_hold", "backup_last_try_ms", "backup_fail_notified_ms",
         "backup_pc_intro_shown",
         // Voice fingerprint feature state is device-bound like the backup feature's own settings.
-        "voice_id_enabled", "voice_model_id", "voice_backup_pc",
+        "voice_id_enabled", "voice_model_id", "voice_auto_learn", "voice_backup_pc",
+        "v110_voice_pending", "v110_voice_off_told", "v110_voice_restored_closed", "v110_voice_chip_closed", "v110_voice_auto_agreed",
         // On-device STT model selection/state is device-bound (models are not restored).
         "stt_ondevice_model", "v50_charge_only", "v50_diarize", "v50_diarize_speakers", "v50_diarize_charge_only_long",
-        "v50_no_sink_ids",
+        "v50_no_sink_ids", "v110_post_diarize", "v110_pc_saved_ids",
         // Google Drive backup settings (GDRIVE_BACKUP_PLAN §4.1): device-bound, only the account email is a secret.
         "gdrive_enabled", "gdrive_audio", "gdrive_voice", "gdrive_plain_ok", "gdrive_folder_id", "gdrive_last_seq",
         "gdrive_last_ok_ms", "gdrive_last_try_ms", "gdrive_fail_notified_ms", "gdrive_needs_reconnect", "gdrive_intro_shown",

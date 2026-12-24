@@ -67,8 +67,10 @@ data class HomeLists(
     val active: List<RecordingListItem> = emptyList(),
     val groups: List<DateGroup> = emptyList(),
     val skipped: List<RecordingListItem> = emptyList(),
+    /** False until the recordings were read once: an empty list then says nothing yet. */
+    val loaded: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = pinned.isEmpty() && active.isEmpty() && groups.isEmpty() && skipped.isEmpty()
+    val isEmpty: Boolean get() = loaded && pinned.isEmpty() && active.isEmpty() && groups.isEmpty() && skipped.isEmpty()
     val all: List<RecordingListItem> get() = pinned + active + groups.flatMap { it.items } + skipped
 }
 
@@ -205,6 +207,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, routeNow) { s, m -> WifiWait.showsWaiting(s.wifiOnly, m) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** Their row says what to do about it. */
+    val chargeWaiting: StateFlow<Set<Long>> = g.db.diarizeJobs().observeSummariesWaitingForCharge().map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     /** Home "Wi‑Fi 대기 중 N개" (0 → hidden). */
     val wifiWaitCount: StateFlow<Int> = wifiWaiting.flatMapLatest { w ->
         if (w) g.recordings.observeWifiWaitCount() else flowOf(0)
@@ -231,7 +237,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val done = rest.filter { it.state == RecordingState.DONE }.sortedWith(sort.comparator(Format::recordedMs))
         val groups = if (sort.dateGroups) done.groupBy { Format.dateGroup(Format.recordedMs(it), now) }.map { (k, v) -> DateGroup(k, v) }
         else if (done.isEmpty()) emptyList() else listOf(DateGroup(sort.labelKo, done))
-        return HomeLists(pinned, active, groups, rest.filter { it.awaitsManualProcessing })
+        return HomeLists(pinned, active, groups, rest.filter { it.awaitsManualProcessing }, loaded = true)
     }
 
     private fun rank(s: RecordingState) = when (s) {

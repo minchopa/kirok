@@ -367,6 +367,9 @@ private fun HelpSection(open: (String) -> Unit) {
             },
         )
     }
+    SettingsGroup(header = stringResource(R.string.help_speakers), footer = stringResource(R.string.help_speakers_body)) {
+        SettingsRow(stringResource(R.string.help_speakers_open), titleLines = 3, chevron = true, onClick = { open(SettingsSection.VOICE.path) })
+    }
     SettingsGroup(header = stringResource(R.string.help_key), footer = ApiKeyGuides.NO_KEY_NOTE) {
         ApiKeyGuides.providers.forEach { provider ->
             SettingsRow(

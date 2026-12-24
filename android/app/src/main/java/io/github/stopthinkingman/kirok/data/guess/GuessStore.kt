@@ -296,6 +296,23 @@ class GuessStore internal constructor(
 
     private fun delete(id: Long) = sql.exec("DELETE FROM correction_guesses WHERE id = ?", listOf(id))
 
+    /** First words of utterances with a guess the user decided or asked the AI for; open glossary guesses are made again anyway. */
+    fun fixedUtterances(recordingId: Long): Set<Int> = sql.query(
+        "SELECT DISTINCT wordStart AS w FROM correction_guesses WHERE recordingId = ? AND NOT (status = 'PENDING' AND source = 'glossary')", listOf(recordingId),
+    ).map { (it["w"] as Number).toInt() }.toSet()
+
+    /**
+     * The utterance at [part] has another text or belongs to the one at [into] now (speakers separated again). Open guesses
+     * were made for the text before. Decided ones only keep a pair from being proposed again: they move along.
+     */
+    fun rejoined(recordingId: Long, part: Int, into: Int) {
+        sql.exec("DELETE FROM correction_guesses WHERE recordingId = ? AND wordStart = ? AND status = 'PENDING'", listOf(recordingId, part))
+        if (part <= into) return
+        // The same pair may have been decided in both parts: once is enough.
+        sql.exec("UPDATE OR IGNORE correction_guesses SET wordStart = ? WHERE recordingId = ? AND wordStart = ?", listOf(into, recordingId, part))
+        sql.exec("DELETE FROM correction_guesses WHERE recordingId = ? AND wordStart = ?", listOf(recordingId, part))
+    }
+
     companion object {
         private const val CHUNK = 500
 

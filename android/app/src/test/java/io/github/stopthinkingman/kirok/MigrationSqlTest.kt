@@ -195,3 +195,24 @@ class MigrationSqlV6Test {
         assertEquals(emptyList<File>(), hits)
     }
 }
+
+/** MIGRATION_6_7 statements against `schemas/…/7.json` (voice_samples origin/source, diarize_jobs). */
+class MigrationSqlV7Test {
+    private fun entities(v: Int) = BackupTestDb.schema(v)["entities"]!!.jsonArray.map { it.jsonObject }
+        .associateBy { it["tableName"]!!.jsonPrimitive.content }
+
+    @Test
+    fun oneTableAndFiveColumnsAreAdded() {
+        val v6 = entities(6)
+        val v7 = entities(7)
+        val statements = io.github.stopthinkingman.kirok.data.db.DbMigrationsV7.STATEMENTS
+        assertEquals(setOf("diarize_jobs"), v7.keys - v6.keys)
+        assertEquals(emptySet<String>(), v6.keys - v7.keys)
+        for (t in v6.keys - "voice_samples" - "speaker_aliases" - "voice_profiles") assertEquals("$t unchanged", v6.getValue(t)["createSql"], v7.getValue(t)["createSql"])
+        assertTrue(v7.getValue("diarize_jobs")["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", "diarize_jobs") in statements)
+        fun added(t: String) = BackupTestDb.columns(7).getValue(t) - BackupTestDb.columns(6).getValue(t).toSet()
+        assertEquals(listOf("origin", "sourceRecordingId", "sourceSpeaker"), added("voice_samples"))
+        assertEquals(listOf("byApp"), added("speaker_aliases")); assertEquals(listOf("uid"), added("voice_profiles"))
+        assertEquals(7, statements.size)
+    }
+}
