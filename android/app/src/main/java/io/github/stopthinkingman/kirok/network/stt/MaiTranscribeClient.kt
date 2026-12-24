@@ -6,15 +6,11 @@ import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.util.await
-import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.*
-import java.net.ConnectException
-import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLHandshakeException
 
 class MaiTranscribeClient(
     http: OkHttpClient,
@@ -25,12 +21,18 @@ class MaiTranscribeClient(
     internal val testBase: String? = null,
     private val modelSpec: ModelSpec = ModelCatalog.BUILTIN_MAI,
     private val gate: SendGate = SendGate.OPEN,
+    /** Tests cannot wait that long. */
+    readTimeoutMs: Long = 15 * 60_000L,
+    writeTimeoutMs: Long = 5 * 60_000L,
 ) : TranscribeEngine {
     override val id = SttEngineId.MAI_2_5
     override val caps: EngineCaps get() = EngineCaps(modelSpec.diarizeMaxMs, 1000, modelSpec.maxAudioMs, false)
     override val modelWire: String get() = modelSpec.id
+    // Every request on a connection of its own. One that the server has closed since the last piece would take the next with
+    // it, and that looks like a lost answer: maybe paid for, and at its second time the end of the run.
     private val client = gate.install(http).newBuilder().followRedirects(false).retryOnConnectionFailure(false)
-        .readTimeout(15, TimeUnit.MINUTES).writeTimeout(5, TimeUnit.MINUTES).build()
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS).build()
     private val azure = provider == MaiProvider.AZURE
 
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript {
@@ -71,7 +73,8 @@ class MaiTranscribeClient(
             // One-shot: a 5xx may already be billed, so OkHttp must not repeat it (503 with Retry-After: 0) either.
             val post = request.post(body.build().oneShot()).build()
             gate.check(post)
-            val call = client.newCall(post)
+            val wire = Wire()
+            val call = client.newBuilder().eventListener(wire).build().newCall(post)
             listener.onSubmitting()
             listener.onInteractionCreated("mai:" + UUID.randomUUID())
             try {
@@ -81,30 +84,40 @@ class MaiTranscribeClient(
                         val said = try { it.peekBody(MAX_ERROR_BYTES).string() } catch (_: java.io.IOException) { null }
                         // Turned down (4xx but 408): not billed. Only 429 is tried again on its own.
                         // Everything else (408, 5xx, OpenRouter's 502 and 504 included) may already have been billed: the
-                        // confirmed charge stays (Billing.UNKNOWN) for manual review instead of refunding and retrying.
-                        throw EngineException(MaiErrors.message(code, said, key, options.speakerHint.takeIf { diarize }), code == 429,
-                            MaiErrors.billing(code))
+                        // charge stays (Billing.UNKNOWN), and whether it goes out again is for [AutoSend] to say.
+                        throw EngineException(MaiErrors.message(code, said, key), code == 429,
+                            MaiErrors.billing(code), code)
                     }
                     val answer = it.body!!.string() // broken off here: a lost response
                     try {
-                        parseStt(Json.parseToJsonElement(answer).jsonObject, id, azure, modelSpec.id)
+                        parseStt(Json.parseToJsonElement(answer).jsonObject, id, azure, modelSpec.id, options.mayBeEmpty)
                     } catch (_: Exception) {
-                        // It did arrive and was paid for, so it is neither lost nor worth sending again unasked.
-                        throw EngineException(MaiErrors.badResponse(answer, key), billing = Billing.UNKNOWN)
+                        // It did arrive and was paid for, so it is neither lost nor worth sending again unasked ([AutoSend]).
+                        throw EngineException(MaiErrors.badResponse(answer, key), billing = Billing.UNKNOWN, code = code)
                     }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
             catch (e: WifiOnlyHoldException) { throw e } // refused at the wire: not sent, not billed
             catch (e: Exception) {
-                if (e is UnknownHostException || e is ConnectException || e is SSLHandshakeException)
-                    throw EngineException("MAI 서버에 연결할 수 없습니다.", true)
+                // No name, no connection, no handshake, or too late for one of them: whatever it is called, nothing has left.
+                if (wire.untouched) throw EngineException("MAI 서버에 연결할 수 없습니다.", true)
                 lost()
             }
         }
     }
 
-    private fun lost(): Nothing = throw EngineException(TranscribeQueue.LOST_RESPONSE, billing = Billing.UNKNOWN)
+    /** How far one call has come. The kind of an exception does not tell: a timeout may be of the connection or of the answer. */
+    private class Wire : EventListener() {
+        @Volatile private var begun = false
+        @Volatile private var leaving = false
+        /** Known for certain: the call began, and not even its headers were about to be written. */
+        val untouched get() = begun && !leaving
+        override fun callStart(call: Call) { begun = true }
+        override fun requestHeadersStart(call: Call) { leaving = true }
+    }
+
+    private fun lost(): Nothing = throw EngineException(MaiErrors.LOST, billing = Billing.UNKNOWN)
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript = lost()
     override suspend fun deleteRemote(remoteRef: String) = Unit
 

@@ -13,8 +13,11 @@ import java.nio.ByteOrder
 import java.nio.ShortBuffer
 import kotlin.math.roundToInt
 
-/** [encode] is for tests: it takes the place of [convert]. */
-class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Long)? = null) {
+/** One request does not take a file of this size. In pieces it can still go ([SendRun]). */
+class TooLargeException : EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
+
+/** [instead] is for tests: it takes the place of [convert]. */
+class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val instead: (suspend (File, File) -> Long)? = null) {
     private val temp = UploadTemp(cache)
 
     suspend fun <T> withAudio(source: AudioSource, send: suspend (AudioSource) -> T): T = withContext(Dispatchers.IO) {
@@ -36,7 +39,7 @@ class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Lo
                     source.open().use { from ->
                         input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { temp.usableSpace }) }
                     }
-                    val samples = encode?.invoke(input, output) ?: convert(input, output)
+                    val samples = instead?.invoke(input, output) ?: convert(input, output)
                     output.inputStream().buffered().use { OggOpusCheck.written(it, samples * (OggOpus.RATE / OpusFrames.RATE)) }
                         ?.let { throw EngineException("$BROKEN ($it)") }
                 } finally { input.delete() }
@@ -46,19 +49,19 @@ class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Lo
             catch (e: java.io.FileNotFoundException) { throw e }
             catch (e: SecurityException) { throw e }
             catch (e: Exception) { throw EngineException("$FAILED (${e.javaClass.simpleName})").apply { initCause(e) } }
-            if (output.length() !in 1..LIMIT) throw EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
+            if (output.length() !in 1..limit) throw TooLargeException()
             send(AudioSource("audio.ogg", "audio/ogg", output.length(), open = { output.inputStream() }))
         } finally { output.delete() }
     }
 
     /** Re-encodes the first audio track of [input] as 16 kHz mono Opus. Returns the number of samples of sound in it. */
-    internal suspend fun convert(input: File, output: File): Long {
+    internal suspend fun convert(input: File, output: File): Long = encode(output) { decode(input, it) }
+
+    /** Gives the first audio track of [input] as 16 kHz mono, sample by sample. */
+    internal suspend fun decode(input: File, emit: (Short) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
-        var encoder: MediaCodec? = null
-        var opened: OutputStream? = null
         try {
-            val out = output.outputStream().buffered().also { opened = it }
             extractor.setDataSource(input.path)
             val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString("mime").orEmpty().startsWith("audio/") }
                 ?: throw EngineException(EMPTY)
@@ -67,13 +70,6 @@ class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Lo
             decoder = MediaCodec.createDecoderByType(format.getString("mime")!!)
             decoder.configure(format, null, null, 0)
             decoder.start()
-            encoder = MediaCodec.createEncoderByType("audio/opus")
-            val opus = MediaFormat.createAudioFormat("audio/opus", OpusFrames.RATE, 1)
-            opus.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
-            encoder.configure(opus, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
-            val sink = OpusSink(encoder, out, currentCoroutineContext().job)
-            val frames = OpusFrames(sink::queue)
             val info = MediaCodec.BufferInfo()
             var ended = false
             var resampler: MonoResampler? = null
@@ -99,20 +95,43 @@ class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Lo
                         encoding = if (actual.containsKey(MediaFormat.KEY_PCM_ENCODING)) actual.getInteger(MediaFormat.KEY_PCM_ENCODING)
                             else AudioFormat.ENCODING_PCM_16BIT
                     }
-                    resampler.accept(DecodedPcm.shorts(decoder.getOutputBuffer(slot)!!, info.offset, info.size, encoding), frames::append)
+                    resampler.accept(DecodedPcm.shorts(decoder.getOutputBuffer(slot)!!, info.offset, info.size, encoding), emit)
                 }
                 decoder.releaseOutputBuffer(slot, false)
                 if (info.flags and EOS != 0) break
             }
+        } finally {
+            runCatching { decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** Writes what [feed] gives as Opus. Returns the number of samples. */
+    internal suspend fun encode(output: File, feed: suspend ((Short) -> Unit) -> Unit): Long {
+        var encoder: MediaCodec? = null
+        var opened: OutputStream? = null
+        try {
+            val out = output.outputStream().buffered().also { opened = it }
+            var sink: OpusSink? = null
+            val job = currentCoroutineContext().job
+            // Not before there is sound for it: a recording that cannot be read says so itself.
+            fun start(): OpusSink {
+                val codec = MediaCodec.createEncoderByType("audio/opus").also { encoder = it }
+                val opus = MediaFormat.createAudioFormat("audio/opus", OpusFrames.RATE, 1)
+                opus.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
+                codec.configure(opus, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                return OpusSink(codec, out, job).also { sink = it }
+            }
+            val frames = OpusFrames { frame, start -> (sink ?: start()).queue(frame, start) }
+            feed(frames::append)
             if (!frames.finish()) throw EngineException(EMPTY)
-            sink.finish(frames.sound)
+            sink!!.finish(frames.sound)
             out.close()
             return frames.sound
         } finally {
-            runCatching { decoder?.release() }
             runCatching { encoder?.release() }
             runCatching { opened?.close() }
-            runCatching { extractor.release() }
         }
     }
 

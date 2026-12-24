@@ -36,7 +36,7 @@ class DiarizeKickWorker(context: Context, params: WorkerParameters) : CoroutineW
     }
 }
 
-/** A summary has waited long enough for its speakers ([io.github.stopthinkingman.kirok.data.diarize.DiarizeJobs.dueHolds]). */
+/** Scheduled by versions before v0.11.2, whose summaries waited for the speakers. Lets every one of them go. */
 class SummaryReleaseWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val g = applicationContext.graph

@@ -58,8 +58,8 @@ data class TranscriptionOptions(
     val customVocabulary: List<String> = emptyList(),
     val languageCodes: List<String> = listOf("ko-KR"),
     val diarizeMaxMs: Long? = DIARIZATION_MAX_MS,
-    /** What would help when a request for speakers fails; null when nothing the user can do changes the next request. */
-    val speakerHint: String? = null,
+    /** One piece of a recording: it may hold nothing to transcribe. */
+    val mayBeEmpty: Boolean = false,
 ) {
     val diarize: Boolean get() = durationMs > 0 && (diarizeMaxMs == null || durationMs <= diarizeMaxMs)
 }

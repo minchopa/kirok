@@ -5,6 +5,7 @@ import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.budget.WifiWait
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.gemini.GeminiException
+import io.github.stopthinkingman.kirok.network.stt.AutoSend
 import io.github.stopthinkingman.kirok.network.stt.EngineRef
 import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 
@@ -46,7 +47,9 @@ object TranscribeQueue {
     fun isDue(r: RecordingEntity, nowMs: Long): Boolean =
         r.state != RecordingState.RETRYING || dueAtMs(r) <= nowMs
 
-    fun dueAtMs(r: RecordingEntity): Long = r.updatedAtMs + backoffMs(r.attempts)
+    /** The five minutes after an answer that never came ([AutoSend]) are not a backoff: no attempt was counted. */
+    fun dueAtMs(r: RecordingEntity): Long =
+        r.updatedAtMs + if (r.stateReason == AutoSend.LATER_REASON) AutoSend.LATER_MS else backoffMs(r.attempts)
 
     /** Delay until the earliest RETRYING row becomes due, or null when none is waiting. */
     fun nextRetryDelayMs(candidates: List<RecordingEntity>, nowMs: Long): Long? =
@@ -96,8 +99,9 @@ object TranscribeQueue {
 
     const val ENGINE_CHANGED = "전사 엔진이 변경되어 확인이 필요합니다"
 
+    /** One that is transcribed and paid for, and only waits for its speakers, comes to its end with the engine it had. */
     fun holdForEngineChange(row: RecordingEntity, now: Long): RecordingEntity =
-        if (!isRunnable(row) || row.interactionId != null || submissionUnknown(row)) row
+        if (!isRunnable(row) || row.interactionId != null || submissionUnknown(row) || row.stateReason == io.github.stopthinkingman.kirok.network.stt.MaiSplit.MATCHING) row
         else row.copy(state = RecordingState.NEEDS_ACTION, autoEligible = false,
             stateReason = ENGINE_CHANGED, updatedAtMs = now)
 

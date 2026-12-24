@@ -8,6 +8,7 @@ import io.github.stopthinkingman.kirok.data.guess.GuessStore
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.data.search.SearchIndexer
 import io.github.stopthinkingman.kirok.data.transcript.TranscriptEditor
+import io.github.stopthinkingman.kirok.network.stt.SplitJoin
 import io.github.stopthinkingman.kirok.network.stt.ondevice.PostDiarizer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -149,7 +150,8 @@ class DiarizeApply(
         }
 
         internal fun relabel(t: Transcript, found: List<String?>, whole: Set<Int>, used: Set<String>): Transcript {
-            val labels = found.toMutableList()
+            // What the app wrote in itself (a part without sound) is said by nobody.
+            val labels = found.mapIndexedTo(mutableListOf()) { i, l -> l.takeUnless { SplitJoin.isNote(t.words[i].text) } }
             for (u in t.utterances()) if (u.wordStart in whole) {
                 val time = LinkedHashMap<String?, Long>()
                 for (i in u.wordStart until u.wordEnd) time.merge(found[i], (t.words[i].endMs - t.words[i].startMs).coerceAtLeast(1L), Long::plus)

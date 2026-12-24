@@ -20,6 +20,8 @@ internal class RunNotice(private val show: suspend (Notice) -> Boolean) {
 
     /** False: the service was refused and none of this worker is up. */
     suspend fun transcribing(name: String, onDevice: Boolean): Boolean = set { transcribing = Line("녹음 전사 중", name, onDevice) }
+    /** The words are there, only the speakers are missing. */
+    suspend fun matching(name: String): Boolean = set { transcribing = Line("전사 완료 · 화자 맞추는 중", name, true) }
     suspend fun waiting(count: Int): Boolean = set { transcribing = Line("녹음 전사 대기 중", "${TranscribePass.WAITS}${if (count > 1) " ($count)" else ""}", true) }
     suspend fun separating(title: String, name: String): Boolean = set { separating = Line(title, name, true) }
 

@@ -29,7 +29,7 @@ data class DiarizeJobEntity(
     @ColumnInfo(defaultValue = "0") val manual: Boolean = false,
     /** Word count and timing hash of the transcript the job was made for: another transcript drops the result. */
     val transcriptKey: String? = null,
-    /** The summary waits for this job until [summaryReleased], at the latest [holdUntilMs]. */
+    /** Before v0.11.2 the summary waited for this job until [summaryReleased], at the latest [holdUntilMs]. Not set any more. */
     @ColumnInfo(defaultValue = "0") val holdSummary: Boolean = false,
     @ColumnInfo(defaultValue = "0") val summaryReleased: Boolean = false,
     val holdUntilMs: Long? = null,
@@ -47,8 +47,4 @@ data class DiarizeJobEntity(
 interface DiarizeJobDao {
     @androidx.room.Query("SELECT * FROM diarize_jobs WHERE recordingId = :recordingId")
     fun observe(recordingId: Long): kotlinx.coroutines.flow.Flow<DiarizeJobEntity?>
-
-    /** Recordings whose summary waits for speakers, which wait for the charger. */
-    @androidx.room.Query("SELECT recordingId FROM diarize_jobs WHERE state = 'WAIT_CHARGE' AND holdSummary = 1 AND summaryReleased = 0")
-    fun observeSummariesWaitingForCharge(): kotlinx.coroutines.flow.Flow<List<Long>>
 }

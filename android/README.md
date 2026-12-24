@@ -9,11 +9,11 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 | Cohere Transcribe 2.0 Nano | 내 PC의 kirok-bridge | 무료 | 브리지 로컬 전사 활성화 필요, 용어집 미지원. 화자는 전사 뒤 이 기기에서 나눔(모델 필요) |
 | 이 기기에서 전사(무료, 온디바이스) | 이 기기(sherpa-onnx) | 무료 | 모델을 골라 내려받음(SHA-256 검증). 화자 분리 베타·화자 수 지정, 용어집 미지원. Play 판은 SenseVoice 숨김 |
 
-새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI가 응답을 잃거나 서버 오류(5xx), 읽을 수 없는 결과를 보내면 추정 과금을 유지하고 자동 재전송을 중단한다. 15분이 넘는 녹음은 이 기기에서 화자를 나눌 수 있으면 MAI에 화자를 요청하지 않고 이 기기에서 나눈다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
+새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI가 서버 오류(5xx, 408)를 보내거나 응답을 잃으면 추정 과금을 유지하고 한 번만 자동으로 다시 보낸다. 같은 소리 구간은 앱이 스스로 최대 2번까지만 보내며, 읽을 수 없는 결과와 400, 401 같은 거절은 자동으로 다시 보내지 않는다. 요청이 많아 거절된 경우(429)와 연결하지 못한 경우는 요금이 없어 이 횟수에 넣지 않고, 간격을 두고 다시 시도한다. 한 번이라도 보낸 녹음은 전사 엔진이나 MAI 제공자가 바뀌면 멈추고 확인을 받는다. 7분이 넘는 녹음은 다시 보낼 때 약 5분씩 나누고, OpenRouter에서는 60분이 넘거나, 7분이 넘으면서 변환한 파일이 25MB를 넘으면 처음부터 나눈다. Azure이거나 7분 이하이면 변환한 파일이 25MB를 넘을 때 보내지 않고 안내한다. 끝난 부분은 다시 보내지 않는다. 화자는 2시간 이하에서 항상 MAI에 요청한다. 나눠 보낸 녹음은 부분마다 화자 번호가 다르므로, CAM++ 모델이 있으면 이 기기에서 목소리를 비교해 같은 사람을 잇는다(녹음 길이에 따라 최대 2분~약 5분, AMR·HE-AAC·Opus 제외). 잇지 못하면 화자 없이 저장한다. 요약은 이 기기의 화자 분리를 기다리지 않는다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 22` / `versionName 0.11.1`
+- 현재 버전: `versionCode 23` / `versionName 0.11.2`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조

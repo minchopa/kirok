@@ -28,39 +28,12 @@ enum class MaiProvider { OPENROUTER, AZURE }
 fun validAzureEndpoint(value: String) =
     Regex("https://[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\\.(?:cognitiveservices|services\\.ai)\\.azure\\.com/?").matches(value)
 
-/** How long a recording may be for MAI to be asked for its speakers. */
-object MaiSpeakers {
-    /**
-     * Not an official number. Microsoft says that recordings with speakers must be shorter without saying how short;
-     * this is the shortest length at which users reported failures (408, 500, 503), others saw them from 32 minutes on.
-     */
-    const val PHONE_READY_MAX_MS = 15 * 60_000L
-
-    /** The switch as the settings call it. */
-    const val PHONE_SWITCH = "화자가 없는 녹음은 이 기기에서 화자 분리"
-
-    /** Can this phone separate one recording: the switch, both models, and whether its length passes the check before a run. */
-    data class Phone(val on: Boolean, val model: Boolean, val fits: Boolean) {
-        val ready get() = on && model && fits
-    }
-
-    /** Shorter only when this phone can separate the recording instead: no one loses speakers they had. */
-    fun maxMs(modelMax: Long?, phone: Phone): Long? =
-        if (phone.ready) minOf(modelMax ?: Long.MAX_VALUE, PHONE_READY_MAX_MS) else modelMax
-
-    /** Only when following it makes the next request a different one: without speakers, which this phone then finds. */
-    fun hint(durationMs: Long, phone: Phone): String? {
-        if (durationMs <= PHONE_READY_MAX_MS || !phone.fits || phone.ready) return null
-        val what = when {
-            phone.on -> "기기 내 화자 분리 모델을 받은 뒤"
-            phone.model -> "설정의 \"$PHONE_SWITCH\"를 켠 뒤"
-            else -> "기기 내 화자 분리 모델을 받고 설정의 \"$PHONE_SWITCH\"를 켠 뒤"
-        }
-        return "$what 다시 시도하면 해결될 수 있습니다."
-    }
-}
+/** The switch for separating speakers on this phone, as the settings call it. */
+const val PHONE_SPEAKERS_SWITCH = "화자가 없는 녹음은 이 기기에서 화자 분리"
 
 object EngineRef {
+    /** A request that is also in the [SendStore]. Without its line there it never left. "mai:" alone is from before v0.11.2. */
+    const val RECORDED = "mai:r:"
     fun engineOf(ref: String) = when {
         ref.startsWith("mai:") -> SttEngineId.MAI_2_5
         ref.startsWith("br:") -> SttEngineId.LOCAL_COHERE
@@ -70,7 +43,8 @@ object EngineRef {
 }
 
 enum class Billing { NOT_BILLED, UNKNOWN }
-open class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED) :
+/** [code]: the server's status, when it answered. */
+open class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED, val code: Int? = null) :
     Exception(messageKo)
 
 /** On-device: recognition is done and checkpointed; diarization of this long recording waits for charging. */

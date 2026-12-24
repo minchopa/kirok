@@ -37,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.7.2"
+var Version = "0.7.3"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status

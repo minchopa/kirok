@@ -7,7 +7,6 @@ import io.github.stopthinkingman.kirok.data.diarize.DiarizeReason
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeState
 import io.github.stopthinkingman.kirok.data.diarize.TranscriptKey
 import io.github.stopthinkingman.kirok.data.model.Transcript
-import io.github.stopthinkingman.kirok.network.stt.MaiSpeakers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -53,7 +52,7 @@ internal class PostDiarizer(
         fun stopCause(): Stop
         /** Voice names for the new speakers. */
         suspend fun identify(id: Long)
-        /** Lets the summary go, once ([DiarizeJobs.releaseHold]). */
+        /** Lets a summary go that an earlier version made wait for the speakers ([DiarizeJobs.releaseHold]). */
         suspend fun releaseSummary(id: Long)
         /** The job waits in [state]: arrange what wakes it. */
         suspend fun waiting(id: Long, state: DiarizeState)
@@ -118,13 +117,11 @@ internal class PostDiarizer(
 
     /**
      * An hour of sound is 230 MB, about half of the heap. What the separation before this one used counts as used until
-     * it is collected, so "too little" is believed only after that. [later]: asked for a recording whose turn has not come:
-     * what the running job holds will be free by then.
+     * it is collected, so "too little" is believed only after that.
      */
-    private suspend fun precheck(durationMs: Long, later: Boolean = false): DiarizeReason? {
-        fun now(all: Boolean = false) = env.heap().let { DiarizationRules.precheck(durationMs, it.max, if (all) 0L else it.used, spool.usableSpace()) }
+    private suspend fun precheck(durationMs: Long): DiarizeReason? {
+        fun now() = env.heap().let { DiarizationRules.precheck(durationMs, it.max, it.used, spool.usableSpace()) }
         var skip = now()
-        if (skip == DiarizationRules.Skip.NO_MEMORY && later && heavy.isLocked) skip = now(all = true)
         for (i in 1..COLLECT_TRIES) {
             if (skip != DiarizationRules.Skip.NO_MEMORY) break
             env.collect()
@@ -133,21 +130,6 @@ internal class PostDiarizer(
         }
         return skip?.let(::reasonOf)
     }
-
-    /**
-     * May the summary wait for the speakers of [t], which is about to be stored? Only when the separation can start soon: on, both
-     * models here, nothing that rules it out. Otherwise the summary is made at once, as before.
-     */
-    suspend fun shouldHold(id: Long, t: Transcript): Boolean {
-        if (!eligible(t) || !env.settings().on) return false
-        val src = env.source(id) ?: return false
-        if (!src.hasAudio || src.userSpeakers || precheck(src.durationMs, later = true) != null) return false
-        return env.open()?.use { true } ?: false
-    }
-
-    /** Could this phone separate a recording of [durationMs]? The checks of [shouldHold] that need no transcript. */
-    suspend fun phone(durationMs: Long) =
-        MaiSpeakers.Phone(on = env.settings().on, model = env.open()?.use { true } ?: false, fits = precheck(durationMs, later = true) == null)
 
     /** False: the job is where it was, so looking at the queue again would not end. */
     private suspend fun one(id: Long, foreground: suspend (String, Long) -> Boolean): Boolean {
@@ -228,7 +210,6 @@ internal class PostDiarizer(
     private suspend fun leave(job: DiarizeJobEntity, state: DiarizeState, reason: DiarizeReason?) {
         val id = job.recordingId
         if (!jobs.leaveQueue(id, state, reason, seen = job)) return
-        // A missing model may never come: the summary does not wait for it.
         if (state.finished || state == DiarizeState.WAIT_MODEL) env.releaseSummary(id)
         if (!state.finished) env.waiting(id, state)
     }
@@ -247,13 +228,6 @@ internal class PostDiarizer(
 
         private const val COLLECT_TRIES = 3
         private const val COLLECT_WAIT_MS = 300L
-
-        /** The time a summary may wait is fixed (spec §4.7) and does not follow the estimate on the screen. */
-        private const val HOLD_RTF = 0.40
-
-        /** Transcript ready + 30 minutes to start + twice 0.40 of the length. */
-        fun holdUntil(readyAtMs: Long, durationMs: Long): Long =
-            readyAtMs + DiarizeJobs.START_WAIT_MS + (durationMs * HOLD_RTF * 2).toLong()
 
         fun reasonOf(skip: DiarizationRules.Skip): DiarizeReason = when (skip) {
             DiarizationRules.Skip.NO_MODEL -> DiarizeReason.NO_MODEL

@@ -87,6 +87,7 @@ class KirokApp : Application() {
             if (runnableRows.isNotEmpty() && (hasOnDeviceJob || s.sttEngine == io.github.stopthinkingman.kirok.network.stt.SttEngineId.ON_DEVICE || (s.consentGiven && s.onboardingDone))) {
                 WorkScheduler.enqueueTranscribe(this@KirokApp, androidx.work.ExistingWorkPolicy.KEEP)
             }
+            runCatching { graph.sweepSends() }
             // v0.11.0: speaker separations, their files and waiting summaries that a killed process left behind.
             runCatching { graph.separation.repair() }
             // Delete on-device checkpoints no recording refers to any more (finished or deleted).

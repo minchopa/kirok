@@ -72,12 +72,12 @@ class DetailUiRulesTest {
     }
 
     @Test fun aLongReasonNeverPushesTheButtonAway() {
-        val billed = MaiErrors.message(504, """{"error":{"message":"The operation was aborted due to timeout"}}""", "tok-123", null)
-        val longest = MaiErrors.message(503, """{"error":{"message":"${"why ".repeat(200)}"}}""", "tok-123", null)
+        val billed = MaiErrors.message(504, null, "tok-123")
+        val longest = MaiErrors.message(503, """{"error":{"message":"${"why ".repeat(200)}"}}""", "tok-123")
         assertTrue(DetailUiRules.longReason(longest, 1f))
         assertFalse("fits as it is", DetailUiRules.longReason(billed, 1f))
         assertTrue(DetailUiRules.longReason(billed, 2f))
-        assertFalse(DetailUiRules.longReason(MaiErrors.message(401, null, "tok-123", null), 2f))
+        assertFalse(DetailUiRules.longReason(MaiErrors.message(401, null, "tok-123"), 2f))
         assertFalse(DetailUiRules.longReason(null, 2f))
     }
 

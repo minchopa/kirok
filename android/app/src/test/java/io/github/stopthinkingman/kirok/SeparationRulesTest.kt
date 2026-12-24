@@ -66,19 +66,7 @@ class SeparationRulesTest {
         assertNull("no recording", line(audio = false).second)
     }
 
-    @Test fun heldAndOutdatedSummaries() {
-        val held = job(DiarizeState.QUEUED).copy(holdSummary = true)
-        assertEquals("화자 분리 후 요약합니다 · 약 9분", SeparationRules.held(RecordingState.SUMMARY_PENDING, held, 20 * 60_000L))
-        fun waits(s: DiarizeState) = SeparationRules.held(RecordingState.SUMMARY_PENDING, held.copy(state = s.name), 20 * 60_000L)
-        assertEquals("no minutes while nothing runs", "화자 분리 후 요약합니다", waits(DiarizeState.WAIT_FOREGROUND))
-        assertEquals("what to do, not only what waits", "충전기를 연결하면 화자를 나눈 뒤 요약합니다", waits(DiarizeState.WAIT_CHARGE))
-        val charge = held.copy(state = DiarizeState.WAIT_CHARGE.name)
-        assertEquals("said once", "아직 화자를 나누지 않았습니다", SeparationRules.withoutSpeakersYet("충전기", charge))
-        assertEquals("the status is gone with the summary", "충전기", SeparationRules.withoutSpeakersYet("충전기", charge.copy(summaryReleased = true)))
-        assertEquals("다른 줄", SeparationRules.withoutSpeakersYet("다른 줄", held))
-        assertNull(SeparationRules.held(RecordingState.SUMMARY_PENDING, held.copy(summaryReleased = true), 1))
-        assertNull(SeparationRules.held(RecordingState.SUMMARIZING, held, 1))
-        assertNull(SeparationRules.held(RecordingState.SUMMARY_PENDING, null, 1))
+    @Test fun outdatedSummaries() {
         assertTrue(SeparationRules.withoutSpeakers(0, true, 1))
         assertFalse(SeparationRules.withoutSpeakers(1, true, 1))
         assertFalse(SeparationRules.withoutSpeakers(0, false, 1))

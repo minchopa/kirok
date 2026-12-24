@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -526,11 +527,26 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         } else _events.tryEmit(DetailEvent.Message("지금은 다시 요약할 수 없어요 (처리 중)"))
     }
 
+    /** A recording that was sent in pieces and stopped, or whose record of it cannot be read: "다시 시도" goes on, this does not. */
+    val canRestart: StateFlow<Boolean> = data.map { d ->
+        d != null && d.rec.state == RecordingState.NEEDS_ACTION && d.rec.transcriptText == null && g.sends.canRestart(id)
+    }.flowOn(kotlinx.coroutines.Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun restart() = viewModelScope.launch {
+        val rec = g.recordings.get(id)?.takeIf { it.state == RecordingState.NEEDS_ACTION && it.transcriptText == null } ?: return@launch
+        val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { g.sends.restart(rec.id); g.pieces.delete(rec.id) }.isSuccess
+        }
+        if (ready) retry() else _events.tryEmit(DetailEvent.Message("저장 공간이 부족해 다시 시작하지 못했습니다"))
+    }
+
     fun retry() = viewModelScope.launch {
         val rec = g.recordings.get(id) ?: return@launch
         if (rec.transcriptText == null && io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
             _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)); return@launch
         }
+        // Before the worker can look: asked for by the user, it may go out, and the count starts anew.
+        if (rec.transcriptText == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { g.sends.told(id) }
         val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
         g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
         if (target == RecordingState.SUMMARY_PENDING) g.separation.summaries.byUser(id)

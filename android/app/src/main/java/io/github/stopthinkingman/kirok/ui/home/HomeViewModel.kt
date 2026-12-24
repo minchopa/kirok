@@ -207,9 +207,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     val wifiWaiting: StateFlow<Boolean> = combine(g.settings.settings, routeNow) { s, m -> WifiWait.showsWaiting(s.wifiOnly, m) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
-    /** Their row says what to do about it. */
-    val chargeWaiting: StateFlow<Set<Long>> = g.db.diarizeJobs().observeSummariesWaitingForCharge().map { it.toSet() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     /** Home "Wi‑Fi 대기 중 N개" (0 → hidden). */
     val wifiWaitCount: StateFlow<Int> = wifiWaiting.flatMapLatest { w ->

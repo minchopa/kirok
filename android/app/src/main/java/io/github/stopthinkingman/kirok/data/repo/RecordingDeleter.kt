@@ -21,16 +21,55 @@ interface TombstoneStore {
 
 internal suspend fun TombstoneStore.claimUpload(
     id: Long, ledger: BudgetLedger, limit: Long, now: Long, microsPerMinute: Long = io.github.stopthinkingman.kirok.data.budget.BudgetGuard.DEFAULT_MICROS_PER_MINUTE,
+    /** Null: all of it. */
+    audioMs: Long? = null, reason: String? = null,
 ): BudgetDecision? = tx {
     val row = getRaw(id) ?: return@tx null
     if (row.deletedAtMs != null || row.interactionId != null || row.transcriptText != null ||
         row.state !in setOf(RecordingState.QUEUED, RecordingState.RETRYING, RecordingState.UPLOADING)
     ) return@tx null
-    val decision = ledger.reserve(id, row.durationMs, limit, now, microsPerMinute)
+    val decision = ledger.reserve(id, audioMs ?: row.durationMs, limit, now, microsPerMinute)
     if (decision is BudgetDecision.Allowed) {
-        put(row.copy(state = RecordingState.UPLOADING, stateReason = null, updatedAtMs = now))
+        put(row.copy(state = RecordingState.UPLOADING, stateReason = reason, updatedAtMs = now))
     }
     decision
+}
+
+/**
+ * One request of a recording is about to leave: the row names it and its charge is booked, in one step. False: the row was
+ * deleted or taken over since [claimUpload].
+ */
+internal suspend fun TombstoneStore.bookRequest(
+    id: Long, ledger: BudgetLedger, ref: String, audioMs: Long, costMicros: Long, reason: String?, now: Long,
+): Boolean = tx {
+    val row = getRaw(id) ?: return@tx false
+    if (row.deletedAtMs != null || row.interactionId != null || row.state != RecordingState.UPLOADING) return@tx false
+    ledger.take(id, ref, audioMs, costMicros, now)
+    put(row.copy(state = RecordingState.TRANSCRIBING, stateReason = reason, interactionId = ref, costMicros = ledger.chargedFor(id), updatedAtMs = now))
+    true
+}
+
+/**
+ * That request is over, or was cut off: the row is as before it, and the charge stands at [costMicros] or, without
+ * [charge], is taken back. Between two requests the row is UPLOADING; TRANSCRIBING without a reference would read as a lost
+ * answer. The state is written directly, as there is no such step in the workflow. Safe to repeat.
+ *
+ * [done]: its piece is finished, so the tries that cost nothing (429, no connection) start anew for the next one. A piece is
+ * finished only once, which is what bounds them.
+ */
+internal suspend fun TombstoneStore.closeRequest(
+    id: Long, ledger: BudgetLedger, ref: String, audioMs: Long, costMicros: Long, charge: Boolean, now: Long,
+    done: Boolean = false,
+) = tx {
+    if (charge) {
+        ledger.take(id, ref, audioMs, costMicros, now)
+        ledger.adjust(ref, costMicros)
+    } else ledger.refund(ref)
+    val row = getRaw(id)
+    if (row?.interactionId == ref) {
+        put(row.copy(state = RecordingState.UPLOADING, interactionId = null, costMicros = ledger.chargedFor(id), updatedAtMs = now,
+            attempts = if (done) 0 else row.attempts))
+    }
 }
 
 /**
@@ -46,6 +85,11 @@ internal suspend fun TombstoneStore.holdForWifi(id: Long, ledger: BudgetLedger, 
         ledger.release(id)
     }
     held
+}
+
+/** At the start of the app: [drop] for each of [ids] whose recording has no use for them any more. */
+internal suspend fun sweepSends(ids: Set<Long>, row: suspend (Long) -> RecordingEntity?, drop: (Long) -> Unit) {
+    for (id in ids) if (RecordingDeleter.needsNoSends(row(id))) drop(id)
 }
 
 data class SoftDeleteResult(val deleted: List<Long>, val blockedInProgress: List<Long>)
@@ -64,6 +108,8 @@ class RecordingDeleter(
     private val store: TombstoneStore,
     /** Gets the job reference of each row whose contents were wiped, after the transaction (on-device checkpoint files). */
     private val dropJob: (String) -> Unit = {},
+    /** Gets the id of each such row: what it has sent, and the pieces it was cut into. */
+    private val dropFiles: (Long) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
@@ -111,6 +157,7 @@ class RecordingDeleter(
         val jobs = mutableListOf<String>()
         val rows = store.tx { block(jobs) }
         jobs.forEach { runCatching { dropJob(it) } }
+        rows.forEach { runCatching { dropFiles(it.id) } }
         return rows
     }
 
@@ -149,6 +196,13 @@ class RecordingDeleter(
 
         fun isPurged(r: RecordingEntity): Boolean =
             r.deletedAtMs != null && r.state == RecordingState.SKIPPED && r.stateReason == PURGED_REASON
+
+        /**
+         * May what was sent of it and the pieces it was cut into go? A deletion wipes the row first, and may be cut off before
+         * the files. Not while it can still be undone: the files say what has been paid for.
+         */
+        fun needsNoSends(r: RecordingEntity?): Boolean =
+            r == null || r.transcriptText != null || isPurged(r) || r.state == RecordingState.SKIPPED && r.stateReason == REVIVED_REASON
 
         /**
          * Keeps only what de-duplication and bookkeeping need: id, mediaUri, audioSha256, displayName, sizeBytes,

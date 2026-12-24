@@ -225,6 +225,9 @@ interface CostLedgerDao {
     @Query("SELECT * FROM cost_ledger WHERE interactionId = :interactionId LIMIT 1")
     suspend fun byInteraction(interactionId: String): CostLedgerEntity?
 
+    @Query("SELECT COALESCE(SUM(costMicros), 0) FROM cost_ledger WHERE recordingId = :recordingId AND interactionId IS NOT NULL")
+    suspend fun chargedFor(recordingId: Long): Long
+
     @Query("UPDATE cost_ledger SET interactionId = :interactionId WHERE id = :id")
     suspend fun attachInteraction(id: Long, interactionId: String)
 

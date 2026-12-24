@@ -145,7 +145,6 @@ fun HomeScreen(
     val bulkHeld by vm.bulkHeld.collectAsState()
     val wifiWaitCount by vm.wifiWaitCount.collectAsState()
     val wifiWaiting by vm.wifiWaiting.collectAsState()
-    val chargeWaiting by vm.chargeWaiting.collectAsState()
     var bulkSheet by remember { mutableStateOf(false) }
     val graph = androidx.compose.ui.platform.LocalContext.current.graph
     val voiceProfiles by remember { graph.voiceStore.observeProfiles() }.collectAsState(initial = emptyList())
@@ -328,7 +327,7 @@ fun HomeScreen(
                     }
                 }
                 val cardArgs = CardArgs(
-                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting, chargeWaiting,
+                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting,
                     query = query.trim(), searching = query.isNotBlank(), hits = hits,
                     openResult = { id, tMs, q -> openSearchResult?.invoke(id, tMs, q) ?: openDetail(id) },
                 )
@@ -440,7 +439,6 @@ private data class CardArgs(
     val requestDelete: (List<RecordingListItem>) -> Unit,
     val openDetail: (Long) -> Unit,
     val wifiWaiting: Boolean = false,
-    val chargeWaiting: Set<Long> = emptySet(),
     val query: String = "",
     val searching: Boolean = false,
     val hits: Map<Long, SearchHit> = emptyMap(),
@@ -473,7 +471,6 @@ private fun LazyListScope.cards(rows: List<RecordingListItem>, a: CardArgs, proc
                 // A restored row without its audio cannot be transcribed (B5): no button, the detail screen links audio.
                 onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) ({ a.vm.processSkipped(r.id) }) else null,
                 wifiWaiting = a.wifiWaiting,
-                chargeWaiting = r.id in a.chargeWaiting,
                 searchQuery = if (a.searching) a.query else "",
                 searchHit = hit,
             )
@@ -526,7 +523,6 @@ private fun RecordingCard(
     onStar: () -> Unit,
     onProcess: (() -> Unit)?,
     wifiWaiting: Boolean = false,
-    chargeWaiting: Boolean = false,
     searchQuery: String = "",
     searchHit: SearchHit? = null,
 ) {
@@ -559,11 +555,10 @@ private fun RecordingCard(
                         style = Gt.type.supporting.tnum(), color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (r.state != RecordingState.DONE) StateBadge(r.state)
+                    if (r.state != RecordingState.DONE) StateBadge(r.state, r.stateReason)
                     if (r.hasNote) GtIcon(GtIcons.editNote, "메모 있음", tint = c.textSecondary, size = 16.dp)
                 }
                 val line = if (r.state == RecordingState.DONE) r.summaryFirstLine
-                else if (chargeWaiting && r.stateReason == io.github.stopthinkingman.kirok.data.summaries.SummaryStart.HELD) io.github.stopthinkingman.kirok.ui.detail.SeparationRules.HELD_CHARGE
                 else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
                     ?.let { io.github.stopthinkingman.kirok.ui.common.ReasonText.of(it).guide } ?: r.summaryFirstLine
                 if (searchHit != null && searchQuery.isNotBlank()) {

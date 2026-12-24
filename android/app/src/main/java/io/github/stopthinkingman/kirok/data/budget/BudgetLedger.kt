@@ -8,6 +8,8 @@ interface LedgerStore {
     /** The recording's reservation that is not yet tied to an interaction (interactionId IS NULL). */
     suspend fun openReservation(recordingId: Long): CostLedgerEntity?
     suspend fun byInteraction(interactionId: String): CostLedgerEntity?
+    /** Everything booked for requests of the recording, without its open reservation. */
+    suspend fun chargedFor(recordingId: Long): Long
     suspend fun insert(entry: CostLedgerEntity): Long
     suspend fun attachInteraction(entryId: Long, interactionId: String)
     suspend fun updateCost(entryId: Long, costMicros: Long)
@@ -69,6 +71,27 @@ class BudgetLedger(private val store: LedgerStore, private val guard: BudgetGuar
             )
         }
     }
+
+    /**
+     * Like [confirm] for one of several requests of a recording: its share comes out of the open reservation, which stays
+     * for the rest. Every request has a row of its own.
+     */
+    suspend fun take(recordingId: Long, interactionId: String, audioMs: Long, costMicros: Long, nowMs: Long) {
+        if (store.byInteraction(interactionId) != null) return
+        store.openReservation(recordingId)?.let { open ->
+            store.delete(open.id)
+            val rest = open.costMicros - costMicros
+            if (rest > 0) store.insert(open.copy(id = 0, audioMs = maxOf(open.audioMs - audioMs, 0), costMicros = rest))
+        }
+        store.insert(
+            CostLedgerEntity(
+                recordingId = recordingId, monthKey = BudgetGuard.monthKey(nowMs), audioMs = audioMs,
+                costMicros = costMicros, interactionId = interactionId, createdAtMs = nowMs,
+            ),
+        )
+    }
+
+    suspend fun chargedFor(recordingId: Long): Long = store.chargedFor(recordingId)
 
     suspend fun refund(ref: String) { store.byInteraction(ref)?.let { store.delete(it.id) } }
     suspend fun adjust(ref: String, cost: Long) { store.byInteraction(ref)?.let { store.updateCost(it.id, cost) } }

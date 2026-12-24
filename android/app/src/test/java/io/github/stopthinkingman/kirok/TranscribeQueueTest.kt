@@ -17,6 +17,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscribeQueueTest {
+    /** Another engine is chosen while only the speakers are being matched: nothing is left to send, and what is paid for is kept. */
+    @Test fun aTranscribedOneIsNotHeldForAnotherEngine() {
+        val matching = rec(1, RecordingState.UPLOADING).copy(stateReason = MaiSplit.MATCHING)
+        assertEquals(matching, TranscribeQueue.holdForEngineChange(matching, now))
+        assertEquals(RecordingState.NEEDS_ACTION, TranscribeQueue.holdForEngineChange(matching.copy(stateReason = null), now).state)
+        assertEquals("화자 맞추는 중", io.github.stopthinkingman.kirok.ui.common.Format.stateLabel(RecordingState.UPLOADING, MaiSplit.MATCHING))
+        assertEquals("업로드 중", io.github.stopthinkingman.kirok.ui.common.Format.stateLabel(RecordingState.UPLOADING, MaiSplit.PREPARING))
+        assertTrue(MaiSplit.MATCHING.startsWith("전사는 끝났고"))
+    }
+
     @Test fun approvedLocalQueueCannotReachGemini() = runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("settings").toFile()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)

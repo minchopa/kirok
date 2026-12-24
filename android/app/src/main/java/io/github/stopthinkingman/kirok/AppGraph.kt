@@ -23,7 +23,7 @@ class AppGraph(context: Context) {
     val db: AppDatabase by lazy { AppDatabase.build(appContext) }
     val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher(), recordings::holdPendingTranscriptions) }
     val recordings: RecordingRepository by lazy {
-        RecordingRepository(db) { ref ->
+        RecordingRepository(db, dropFiles = ::dropSends) { ref ->
             // A deleted recording takes its on-device checkpoint (recognized text) with it.
             if (ref.startsWith("dev:")) {
                 io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(appContext.filesDir, "stt-jobs"))
@@ -31,6 +31,20 @@ class AppGraph(context: Context) {
             }
         }
     }
+    /** v0.11.2 what has been sent of a recording, and the pieces it was cut into. */
+    internal val sends by lazy { SendStore(java.io.File(appContext.filesDir, SendStore.DIR)) }
+    internal val pieces by lazy { SplitAudio(appContext.cacheDir, AudioPreparer(appContext.cacheDir)) }
+    /** The same people in the pieces of one recording. */
+    val pieceSpeakers: PieceSpeakers get() = separation.pieceVoices
+
+    fun dropSends(id: Long) {
+        sends.delete(id)
+        pieces.delete(id)
+    }
+
+    /** What no recording needs any more: it was deleted, or its transcript is there. */
+    suspend fun sweepSends() = io.github.stopthinkingman.kirok.data.repo.sweepSends(sends.ids() + pieces.ids(), recordings::get, ::dropSends)
+
     val imports: io.github.stopthinkingman.kirok.data.imports.ImportStager by lazy { io.github.stopthinkingman.kirok.data.imports.ImportStager(appContext, db) }
     val indexer: io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer by lazy { io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer(appContext, db) }
     val detector: RecordingDetector by lazy { RecordingDetector(appContext, recordings, settings, db) }
@@ -99,7 +113,7 @@ class AppGraph(context: Context) {
         },
     ) { settings.current().wifiOnly } }
 
-    /** v0.11.0 speakers for stored transcripts, and the summaries that wait for them. */
+    /** v0.11.0 speakers for stored transcripts, and the start of the summaries. */
     val separation by lazy { io.github.stopthinkingman.kirok.worker.Separation(this) }
 
     val http: OkHttpClient by lazy {

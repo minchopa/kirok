@@ -4,15 +4,13 @@ import io.github.stopthinkingman.kirok.data.db.DiarizeJobEntity
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeJobs
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeReason
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeState
-import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.Transcript
-import io.github.stopthinkingman.kirok.data.summaries.SummaryStart
 import io.github.stopthinkingman.kirok.network.stt.DiarizeNotes
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
 import io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState
 import io.github.stopthinkingman.kirok.network.stt.ondevice.PostDiarizer
 
-/** What the screens say about the speaker separation on this phone (spec §4.6, §4.7). */
+/** What the screens say about the speaker separation on this phone (spec §4.6). */
 object SeparationRules {
     enum class Action(val label: String) { GET_MODEL("화자 분리 모델 받기"), RUN("화자 분리 실행"), AGAIN("다시 나누기") }
 
@@ -97,21 +95,6 @@ object SeparationRules {
     fun guide(bytes: Long): String = "기기에서 화자 분리하려면 모델(약 ${megabytes(bytes)}MB)이 필요합니다"
 
     fun megabytes(bytes: Long): Long = ((bytes + 500_000) / 1_000_000).coerceAtLeast(1)
-
-    const val HELD_CHARGE = "충전기를 연결하면 화자를 나눈 뒤 요약합니다"
-
-    /** The status of a summary that waits for the speakers, null when none does. No minutes while the separation cannot start. */
-    fun held(state: RecordingState, job: DiarizeJobEntity?, durationMs: Long): String? =
-        if (state != RecordingState.SUMMARY_PENDING || job == null || !job.holdSummary || job.summaryReleased) null
-        else when (DiarizeState.of(job.state)) {
-            DiarizeState.WAIT_CHARGE -> HELD_CHARGE
-            DiarizeState.WAIT_FOREGROUND -> SummaryStart.HELD
-            else -> "${SummaryStart.HELD} · 약 ${DiarizationRules.separateMinutes(durationMs)}분"
-        }
-
-    /** [line] over the text; the charger is asked for once, and the status above does it while the summary waits too. */
-    fun withoutSpeakersYet(line: String, job: DiarizeJobEntity?): String =
-        if (job != null && held(RecordingState.SUMMARY_PENDING, job, 0) == HELD_CHARGE) "아직 화자를 나누지 않았습니다" else line
 
     /** The summary was made before the speakers were there. */
     fun withoutSpeakers(inputRev: Int, hasResult: Boolean, speakersRev: Int?): Boolean = hasResult && speakersRev != null && inputRev < speakersRev

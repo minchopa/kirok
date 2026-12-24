@@ -18,6 +18,7 @@ class BudgetLedgerTest {
         override suspend fun openReservation(recordingId: Long) =
             rows.filter { it.recordingId == recordingId && it.interactionId == null }.minByOrNull { it.id }
         override suspend fun byInteraction(interactionId: String) = rows.firstOrNull { it.interactionId == interactionId }
+        override suspend fun chargedFor(recordingId: Long) = rows.filter { it.recordingId == recordingId && it.interactionId != null }.sumOf { it.costMicros }
         override suspend fun insert(entry: CostLedgerEntity): Long = nextId++.also { rows += entry.copy(id = it) }
         override suspend fun attachInteraction(entryId: Long, interactionId: String) {
             val i = rows.indexOfFirst { it.id == entryId }
@@ -121,5 +122,18 @@ class BudgetLedgerTest {
         ledger.reserve(1, tenMin, 10 * est, now)
         assertEquals(1, store.rows.size)
         assertEquals(BudgetGuard.monthKey(now), store.rows.single().monthKey)
+    }
+
+    @Test fun oneOfSeveralRequestsTakesOnlyItsShare() = runBlocking {
+        val store = FakeStore()
+        val ledger = BudgetLedger(store)
+        ledger.reserve(1, tenMin, Long.MAX_VALUE, now)
+        repeat(2) { ledger.take(1, "a", tenMin / 5, est / 5, now) } // the second time nothing happens
+        assertEquals("the rest stays booked", est - est / 5, store.openReservation(1)!!.costMicros)
+        assertEquals(est, store.totalForMonth(BudgetGuard.monthKey(now)))
+        ledger.take(1, "b", tenMin, est - est / 5, now)
+        assertEquals("nothing left to hold", null, store.openReservation(1))
+        assertEquals(listOf("a", "b"), store.rows.map { it.interactionId })
+        assertEquals(est, ledger.chargedFor(1))
     }
 }

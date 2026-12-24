@@ -163,6 +163,9 @@ class TranscribePassTest {
         )
         assertEquals(listOf("가", "가", "나", "다", "다"), shown.map { it.text })
         assertEquals("both kinds of service while both run", listOf(false to true, true to true, true to false, true to true, false to true), shown.map { it.media to it.data })
+        shown.clear()
+        n.matching("다")
+        assertEquals("the phone itself works, nothing is sent", listOf(RunNotice.Notice("전사 완료 · 화자 맞추는 중", "다", media = true, data = false)), shown)
         accept = false
         assertTrue("a refused update does not take the service away", n.separating("x", "y"))
         assertFalse(RunNotice { false }.separating("x", "y"))

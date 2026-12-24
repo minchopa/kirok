@@ -35,7 +35,8 @@ internal object EngineCards {
             "긴 회의·강의를 통째로 안정적으로 전사할 때 추천", "Google"),
         SttEngineId.MAI_2_5 to Card("MAI-Transcribe 2.5", "가성비 · 회의 추천",
             "약 $0.10/시간 · 초고속 배치", "다인원 화자 분리", "용어 사전 1,000개",
-            "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간",
+            "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간. " +
+                "긴 녹음은 나눠 보낼 수 있고, 나눈 부분의 화자를 서로 잇지 못하면 이 기기에서 나눕니다(모델 필요).",
             "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
         SttEngineId.LOCAL_COHERE to Card("Cohere Transcribe 2.0 Nano (PC 로컬)", "무료 · PC 브리지",
             "$0 무료 · 완전 로컬", "화자는 이 기기에서 구분(모델 필요)", "10ms 단어 타임스탬프",
@@ -46,8 +47,8 @@ internal object EngineCards {
     )
 
     /** The PC sends words and times only; the speakers are found afterwards, here, when both conditions hold. */
-    const val PC_SPEAKERS = "화자는 PC에서 나누지 않고, 전사가 끝난 뒤 이 기기에서 나눕니다. " +
-        "화자 분리 모델을 받아 두고 설정 > 화자 · 음성 지문의 \"${io.github.stopthinkingman.kirok.network.stt.MaiSpeakers.PHONE_SWITCH}\"가 켜져 있어야 해요."
+    const val PC_SPEAKERS = "화자는 PC에서 나누지 않고, 전사가 끝난 뒤 이 기기에서 나눕니다. 요약은 이를 기다리지 않습니다. " +
+        "화자 분리 모델을 받아 두고 설정 > 화자 · 음성 지문의 \"${io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH}\"가 켜져 있어야 해요."
 
     fun consentText(id: SttEngineId): String =
         if (id == SttEngineId.LOCAL_COHERE) "녹음 오디오를 본인 PC의 브리지로 보내 PC에서 전사합니다. 외부 AI 서비스로는 보내지 않고 용어집도 보내지 않습니다. " +

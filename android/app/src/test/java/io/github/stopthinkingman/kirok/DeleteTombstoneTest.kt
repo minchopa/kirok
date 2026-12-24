@@ -8,6 +8,10 @@ import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
 import io.github.stopthinkingman.kirok.data.repo.TombstoneStore
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import io.github.stopthinkingman.kirok.data.repo.claimUpload
+import io.github.stopthinkingman.kirok.data.repo.sweepSends
+import io.github.stopthinkingman.kirok.network.stt.SendHead
+import io.github.stopthinkingman.kirok.network.stt.SendStore
+import io.github.stopthinkingman.kirok.network.stt.SplitAudio
 import io.github.stopthinkingman.kirok.data.budget.BudgetLedger
 import io.github.stopthinkingman.kirok.worker.DetectionFilter
 import io.github.stopthinkingman.kirok.worker.verifyTemplates
@@ -269,5 +273,31 @@ class DeleteTombstoneTest {
         assertEquals(listOf("dev:job2"), dropped)
         delete.revive(listOf(3))
         assertEquals(listOf("dev:job2", "dev:job3"), dropped)
+    }
+
+    /** The wipe is saved first. Killed before the files went, the next start finds them. */
+    @Test
+    fun whatADeletedRecordingHasSentGoesAtTheNextStart() = runBlocking {
+        val home = java.nio.file.Files.createTempDirectory("sends").toFile()
+        try {
+            val sends = SendStore(java.io.File(home, SendStore.DIR))
+            val pieces = SplitAudio(home, { _, _ -> error("no") }, { _, _ -> error("no") })
+            val store = FakeStore()
+            val names = listOf("purged", "revived", "undoable", "waiting", "transcribed", "gone")
+            for ((i, name) in names.withIndex()) {
+                val id = i + 1L
+                if (name != "gone") store.rows[id] = rec(id, RecordingState.NEEDS_ACTION).copy(transcriptText = "본문".takeIf { name == "transcribed" })
+                sends.start(id, SendHead(bytes = 1, durationMs = 1, model = "m", terms = listOf("키록")))
+                java.io.File(home, SplitAudio.DIR).apply { mkdirs() }.resolve("$id-0.ogg").writeText("x")
+            }
+            val killed = RecordingDeleter(store, dropFiles = { throw IllegalStateException("killed here") }) { now }
+            killed.softDelete(listOf(1, 2, 3))
+            killed.purge(listOf(1)); killed.revive(listOf(2))
+            assertEquals("all still there", 6, sends.ids().size)
+            sweepSends(sends.ids() + pieces.ids(), store::getRaw) { sends.delete(it); pieces.delete(it) }
+            assertEquals(setOf(3L, 4L), sends.ids())
+            assertEquals(setOf(3L, 4L), pieces.ids())
+            assertEquals("undone, it goes on from there", listOf(3L), killed.undo(listOf(3)).map { it.id })
+        } finally { home.deleteRecursively() }
     }
 }

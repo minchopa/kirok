@@ -6,8 +6,8 @@ import io.github.stopthinkingman.kirok.data.model.RecordingState
 import kotlinx.coroutines.CancellationException
 
 /**
- * The one place that starts the first summary of a new transcript: at once, or when the hold for speaker separation
- * ends. The hold flag, the automatic extra summaries and the recording's state change in one transaction; only the work
+ * The one place that starts the first summary of a new transcript, always at once. Versions before v0.11.2 let it wait for
+ * the speaker separation; such holds are still in the database after the update, and every one is let go. The hold flag, the automatic extra summaries and the recording's state change in one transaction; only the work
  * request comes after it. Lost with the process, it is made up for by [repair] and by every later pass over the pending
  * summaries.
  */
@@ -26,22 +26,14 @@ class SummaryStart(
         suspend fun notifyNoBridge(id: Long)
     }
 
-    /** A new transcript whose summary does not wait. */
+    /** A new transcript. */
     suspend fun begin(id: Long) {
         val bridge = env.bridgeReady()
         if (tx.run { arm(id, bridge) }) sendOff(id, bridge, manual = false)
     }
 
-    /** A new transcript whose summary waits. The caller has stored the hold with the transcript. */
-    suspend fun hold(id: Long) {
-        val bridge = env.bridgeReady()
-        // The separation runs beside the transcriptions: it may be over already, and its summary on the way.
-        tx.run { if (jobs.holdsSummary(id)) env.setPending(id, if (bridge) HELD else NO_BRIDGE) }
-        if (!bridge) env.notifyNoBridge(id)
-    }
-
     /**
-     * Ends the hold. Whatever comes first (separation over, waited too long, the user) does it, the others find
+     * Ends the hold. Whatever comes first (app start, the 15-minute pass, the user) does it, the others find
      * nothing to do. True: this call started the summary.
      */
     suspend fun releaseSummary(id: Long, byUser: Boolean = false): Boolean {
@@ -75,8 +67,8 @@ class SummaryStart(
         if (jobs.holdsSummary(id) || env.state(id) !in WAITING) null else start()
     }
 
-    /** Holds that are over although nobody said so (a lost timer, a killed worker). */
-    suspend fun releaseDue() = jobs.dueHolds().forEach { releaseSummary(it) }
+    /** Lets every summary go that still waits. */
+    suspend fun releaseDue() = jobs.holds().forEach { releaseSummary(it.recordingId) }
 
     /** App start: also those released just before the process died. */
     suspend fun repair() {
@@ -102,7 +94,6 @@ class SummaryStart(
         /** States in which the first summary has yet to start. */
         val WAITING = setOf(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING, RecordingState.RETRYING)
 
-        const val HELD = "화자 분리 후 요약합니다"
         const val PENDING = "요약 대기 중"
         const val NO_BRIDGE = "전사 완료 · PC 브리지를 연결하면 요약됩니다"
     }

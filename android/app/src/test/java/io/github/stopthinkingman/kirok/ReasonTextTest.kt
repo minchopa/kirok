@@ -14,11 +14,11 @@ class ReasonTextTest {
 
     @Test fun new() {
         val body = """{"error":{"message":"Internal (temporary) failure. Retry"}}"""
-        assertEquals(Parts("MAI 서버 오류 (503). $billed $hint", "Internal (temporary) failure. Retry"), ReasonText.of(MaiErrors.message(503, body, "tok-123", hint)))
-        assertEquals(Parts("MAI 서버 오류 (502). $billed"), ReasonText.of(MaiErrors.message(502, null, "tok-123", null)))
+        assertEquals(Parts(MaiErrors.unanswered(503), "Internal (temporary) failure. Retry"), ReasonText.of(MaiErrors.message(503, body, "tok-123")))
+        assertEquals(Parts(MaiErrors.unanswered(502)), ReasonText.of(MaiErrors.message(502, null, "tok-123")))
         assertEquals(Parts("${MaiErrors.BAD_RESPONSE} $billed", "no audio"), ReasonText.of(MaiErrors.badResponse("""{"error":{"message":"no audio"}}""", "tok-123")))
         assertEquals("a line break of the server is no border", Parts("MAI API 키와 권한을 확인해 주세요 (401).", "a 서버 응답: b"),
-            ReasonText.of(MaiErrors.message(401, """{"error":{"message":"a\n서버 응답: b"}}""", "tok-123", null)))
+            ReasonText.of(MaiErrors.message(401, """{"error":{"message":"a\n서버 응답: b"}}""", "tok-123")))
     }
 
     /** As version 0.11.0 wrote them before this change. */

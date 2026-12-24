@@ -134,8 +134,8 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         SettingsRow("다른 사람 목소리 등록", titleLines = 3, chevron = true, onClick = { open("voices/add") })
         SettingsRow("내 목소리 등록", chevron = true, onClick = { enroll = true })
     }
-    if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "전사에 화자가 없으면 이 기기에서 나눕니다. 녹음은 밖으로 보내지 않습니다.") {
-        SettingsRow(io.github.stopthinkingman.kirok.network.stt.MaiSpeakers.PHONE_SWITCH, titleLines = 4) {
+    if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "전사에 화자가 없으면 이 기기에서 나눕니다. 녹음은 밖으로 보내지 않고, 요약은 이를 기다리지 않습니다.") {
+        SettingsRow(io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH, titleLines = 4) {
             GtSwitch(settings.postDiarize, { on -> scope.launch { repo.setPostDiarize(on); g.separation.settingChanged() } })
         }
         io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow()

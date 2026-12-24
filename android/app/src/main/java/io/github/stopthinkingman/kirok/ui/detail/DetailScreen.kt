@@ -331,13 +331,12 @@ fun DetailScreen(
             }
             GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it }, Modifier.padding(horizontal = 16.dp))
             val wifiWaiting by vm.wifiWaiting.collectAsState()
-            val separationJob by vm.separationJob.collectAsState()
+            val canRestart by vm.canRestart.collectAsState()
             // A long reason (what a server said) would push the button and the tab itself off a small screen.
-            val why = if (r.state == RecordingState.DONE) null else SeparationRules.held(r.state, separationJob, r.durationMs)
-                ?: io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
+            val why = if (r.state == RecordingState.DONE) null else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)
             val flowing = cramped || DetailUiRules.longReason(why, LocalDensity.current.fontScale)
             val strip: @Composable () -> Unit = {
-                StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, why = why, actionFirst = flowing)
+                StatusStrip(settings, d, onRetry = vm::retry, onProcess = vm::process, onRestart = if (canRestart) ({ vm.restart(); Unit }) else null, why = why, actionFirst = flowing)
             }
             // Flowing: it scrolls with the summary, or by itself above the other tabs, with its button on top.
             if (!flowing) strip()
@@ -440,13 +439,21 @@ private fun TagSheet(vm: DetailViewModel, tags: List<String>, close: () -> Unit)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, why: String?, actionFirst: Boolean = false) {
+private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Unit, onProcess: () -> Unit, onRestart: (() -> Unit)?, why: String?, actionFirst: Boolean = false) {
     val r = d.rec
     if (r.state == RecordingState.DONE) return
+    var asking by remember { mutableStateOf(false) }
+    if (asking && onRestart != null) GtConfirmDialog(
+        "처음부터 다시 보낼까요?",
+        "이미 전사한 부분도 버리고 녹음 전체를 다시 보냅니다. 요금이 또 들 수 있습니다 (예상 ${settings.costLabel(settings.sttBudget.estimateMicros(r.durationMs))}).",
+        "처음부터 다시", { asking = false; onRestart() }, { asking = false }, icon = GtIcons.replay,
+    )
     val action: @Composable () -> Unit = {
         when (r.state) {
-            RecordingState.NEEDS_ACTION, RecordingState.RETRYING, RecordingState.SUMMARY_PENDING ->
+            RecordingState.NEEDS_ACTION, RecordingState.RETRYING, RecordingState.SUMMARY_PENDING -> {
                 TextButton(onClick = onRetry) { Text(if (r.state == RecordingState.SUMMARY_PENDING) "지금 요약" else "다시 시도") }
+                if (onRestart != null) TextButton(onClick = { asking = true }) { Text("처음부터 다시") }
+            }
             RecordingState.SKIPPED, RecordingState.DETECTED -> if (!io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) TextButton(onClick = onProcess) {
                 Text("처리하기 (예상 ${settings.costLabel(settings.sttBudget.estimateMicros(r.durationMs))})")
             }
@@ -457,14 +464,14 @@ private fun StatusStrip(settings: AppSettings, d: DetailData, onRetry: () -> Uni
     Column(Modifier.fillMaxWidth().padding(horizontal = if (actionFirst) 0.dp else 16.dp, vertical = 4.dp)) {
         if (actionFirst) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.align(Alignment.CenterVertically)) { StateBadge(r.state) }
+                Box(Modifier.align(Alignment.CenterVertically)) { StateBadge(r.state, r.stateReason) }
                 action()
             }
             text(Modifier)
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StateBadge(r.state)
+            StateBadge(r.state, r.stateReason)
             text(Modifier.weight(1f))
         }
         action()
@@ -838,8 +845,7 @@ private fun TranscriptTab(
                     AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
                 } else {
                     val line = separationLine ?: SeparationRules.Line(io.github.stopthinkingman.kirok.network.stt.DiarizeNotes.of(t, durationMs))
-                    val job by vm.separationJob.collectAsState()
-                    Text(SeparationRules.withoutSpeakersYet(line.text, job) + " · 발화 메뉴에서 화자를 지정할 수 있습니다", style = MaterialTheme.typography.labelSmall)
+                    Text(line.text + " · 발화 메뉴에서 화자를 지정할 수 있습니다", style = MaterialTheme.typography.labelSmall)
                 }
                 // Also when the user has assigned speakers by hand: the button keeps those.
                 separationLine?.let { line ->

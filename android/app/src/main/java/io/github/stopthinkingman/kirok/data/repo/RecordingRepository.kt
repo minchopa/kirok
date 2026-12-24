@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
-class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit = {}) {
+class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit = {}, dropJob: (String) -> Unit = {}) {
     private val dao = db.recordings()
     private val index = SearchIndexer(db)
 
@@ -110,7 +110,7 @@ class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit
         }
         override suspend fun releaseBudget(recordingId: Long) = ledger.release(recordingId)
     }
-    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob)
+    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob, dropFiles = dropFiles)
 
     // ---- Star / note / title / tags
     suspend fun setStarred(ids: Collection<Long>, starred: Boolean, nowMs: Long = System.currentTimeMillis()) = db.withTransaction {
@@ -175,6 +175,7 @@ class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit
         override suspend fun totalForMonth(monthKey: String) = d.totalForMonth(monthKey)
         override suspend fun openReservation(recordingId: Long) = d.openReservation(recordingId)
         override suspend fun byInteraction(interactionId: String) = d.byInteraction(interactionId)
+        override suspend fun chargedFor(recordingId: Long) = d.chargedFor(recordingId)
         override suspend fun insert(entry: CostLedgerEntity) = d.insert(entry)
         override suspend fun attachInteraction(entryId: Long, interactionId: String) = d.attachInteraction(entryId, interactionId)
         override suspend fun updateCost(entryId: Long, costMicros: Long) = d.updateCost(entryId, costMicros)
@@ -184,6 +185,16 @@ class RecordingRepository(private val db: AppDatabase, dropJob: (String) -> Unit
     /** Atomic budget check + reservation (see [BudgetLedger.reserve]). */
     suspend fun claimUpload(id: Long, monthlyBudgetMicros: Long, microsPerMinute: Long = io.github.stopthinkingman.kirok.data.budget.BudgetGuard.DEFAULT_MICROS_PER_MINUTE) =
         recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis(), microsPerMinute)
+
+    /** The next request of a recording that may need several: [audioMs] is what is left of it. */
+    suspend fun claimRest(id: Long, monthlyBudgetMicros: Long, microsPerMinute: Long, audioMs: Long, reason: String?) =
+        recordingStore.claimUpload(id, ledger, monthlyBudgetMicros, System.currentTimeMillis(), microsPerMinute, audioMs, reason)
+
+    suspend fun bookRequest(id: Long, ref: String, audioMs: Long, costMicros: Long, reason: String?) =
+        recordingStore.bookRequest(id, ledger, ref, audioMs, costMicros, reason, System.currentTimeMillis())
+
+    suspend fun closeRequest(id: Long, ref: String, audioMs: Long, costMicros: Long, charge: Boolean, done: Boolean) =
+        recordingStore.closeRequest(id, ledger, ref, audioMs, costMicros, charge, System.currentTimeMillis(), done)
 
     /** "Wi‑Fi에서만" stopped a running transcription (see [TombstoneStore.holdForWifi]). */
     suspend fun holdForWifi(id: Long) = recordingStore.holdForWifi(id, ledger, System.currentTimeMillis())

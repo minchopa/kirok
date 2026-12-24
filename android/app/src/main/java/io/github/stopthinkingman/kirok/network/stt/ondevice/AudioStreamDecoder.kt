@@ -48,6 +48,10 @@ class AudioStreamDecoder(private val context: Context) {
         decodeMediaCodec(uri, chunkSamples, onChunk)
     }
 
+    /** With the Rust core or not at all: false when it does not handle the file, and nothing was emitted then. */
+    suspend fun decodeFast(uri: String, chunkSamples: Int = 1600, onChunk: (FloatArray) -> Unit): Boolean =
+        !forceMediaCodec && decodeRust(uri, chunkSamples, onChunk)
+
     /** True when the Rust core decoded the whole file; false = not handled, nothing was emitted. */
     private suspend fun decodeRust(uri: String, chunkSamples: Int, onChunk: (FloatArray) -> Unit): Boolean {
         if (!RustAudio.available) return false

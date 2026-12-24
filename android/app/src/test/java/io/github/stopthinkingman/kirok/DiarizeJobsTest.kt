@@ -138,27 +138,10 @@ class DiarizeJobsTest {
         assertEquals("WAIT_CHARGE", x.job(1).state)
     }
 
-    @Test fun whenAHoldIsDue() {
-        val start = x.now
-        val until = start + 60 * 60_000
-        for (id in 1L..5L) { x.recording(id); x.queue(id, holdUntilMs = until) }
-        jobs.leaveQueue(2, DiarizeState.WAIT_CHARGE, null)
-        jobs.leaveQueue(3, DiarizeState.WAIT_FOREGROUND, null)
-        jobs.claim(4)
-        jobs.leaveQueue(5, DiarizeState.WAIT_MODEL, DiarizeReason.NO_MODEL)
-        assertEquals("a missing model never holds", listOf(5L), jobs.dueHolds(start))
-        val half = start + DiarizeJobs.START_WAIT_MS
-        assertEquals(listOf(5L), jobs.dueHolds(half - 1))
-        assertEquals("not started for 30 minutes; the running one may go on", listOf(1L, 2L, 3L, 5L), jobs.dueHolds(half))
-        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), jobs.dueHolds(until))
-    }
-
-    @Test fun aJobThatEndedWithoutReleasingIsDue() {
-        x.recording(1); x.queue(1, holdUntilMs = x.now + 99_999_999)
-        val run = jobs.claim(1)!!
-        jobs.settle(run, DiarizeState.DONE, speakersRev = 1)
-        assertEquals("its own worker is about to do it", emptyList<Long>(), jobs.dueHolds())
-        assertEquals("the worker died first", listOf(1L), afterDeath().dueHolds())
+    @Test fun aNewJobHoldsNoSummary() {
+        x.recording(1); x.queue(1)
+        assertFalse(jobs.holdsSummary(1))
+        assertEquals(emptyList<Any>(), jobs.holds())
     }
 
     @Test fun doneRememberTheRevisionWithSpeakers() {

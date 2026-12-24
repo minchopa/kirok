@@ -2,14 +2,22 @@ package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.network.gemini.*
 import io.github.stopthinkingman.kirok.network.stt.*
-import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 internal val sampleAudio = AudioSource("통화 녹음 010-0000-0000.wav", "audio/wav", 3) { "abc".byteInputStream() }
 internal class Submission : TranscribeListener {
@@ -48,6 +56,81 @@ class MaiTranscribeClientTest {
                 .forEach { assertTrue(it, body.contains(it)) }
             assertFalse(body.contains("term-1001"))
         }
+    }
+
+    /** One the server has closed since would look like a lost answer, though nothing had arrived there. */
+    @Test fun everyRequestHasAConnectionOfItsOwn() = runBlocking {
+        MockWebServer().use { server ->
+            val client = server.client()
+            repeat(3) { n ->
+                server.enqueue(if (n == 1) MockResponse().setResponseCode(520) else MockResponse().setBody("{\"text\":\"네\"}"))
+                runCatching { client.transcribe(sampleAudio, options, Submission()) }
+                assertEquals("request $n", 0, server.takeRequest().sequenceNumber)
+            }
+        }
+    }
+
+    private suspend fun failure(base: String, http: OkHttpClient = OkHttpClient(), audio: AudioSource = sampleAudio, readMs: Long = 20_000, writeMs: Long = 20_000): EngineException {
+        val sent = Submission()
+        val client = MaiTranscribeClient(http, "tok-123", MaiProvider.OPENROUTER, "", AudioPreparer(File(".")), base, readTimeoutMs = readMs, writeTimeoutMs = writeMs)
+        val e = withTimeout(15_000) { runCatching { client.transcribe(audio, options, sent) }.exceptionOrNull() } as EngineException
+        assertNotNull("written down before", sent.ref)
+        return e
+    }
+
+    private fun assertNotSent(what: String, e: EngineException) =
+        assertEquals(what, listOf("MAI 서버에 연결할 수 없습니다.", true, Billing.NOT_BILLED), listOf(e.messageKo, e.retryable, e.billing))
+    private fun assertLost(what: String, e: EngineException) =
+        assertEquals(what, listOf(MaiErrors.LOST, false, Billing.UNKNOWN), listOf(e.messageKo, e.retryable, e.billing))
+
+    /** [serve] with every connection, until the test is over. */
+    private inline fun <T> plainServer(crossinline serve: (Socket) -> Unit, use: (ServerSocket) -> T): T {
+        val taken = java.util.Collections.synchronizedList(mutableListOf<Socket>())
+        return ServerSocket().use { server ->
+            server.receiveBufferSize = 4096
+            server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+            thread(isDaemon = true) { runCatching { while (true) server.accept().let { taken += it; serve(it) } } }
+            try { use(server) } finally { taken.toList().forEach { it.close() } }
+        }
+    }
+
+    private fun ServerSocket.at(scheme: String) = "$scheme://127.0.0.1:$localPort"
+
+    @Test fun tooLateForAConnectionIsNotALostAnswer() = runBlocking {
+        // Nobody takes the connections, and the queue for them is full.
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { full ->
+            val waiting = mutableListOf<Socket>()
+            try {
+                val stuck = (1..50).any {
+                    val s = Socket().also { waiting += it }
+                    try { s.connect(full.localSocketAddress, 200); false } catch (_: SocketTimeoutException) { true }
+                }
+                assertTrue("the queue is full", stuck)
+                val http = OkHttpClient.Builder().connectTimeout(300, TimeUnit.MILLISECONDS).build()
+                assertNotSent("connect", failure(full.at("http"), http))
+            } finally { waiting.forEach { it.close() } }
+        }
+    }
+
+    @Test fun aHandshakeThatDoesNotEndIsNotALostAnswer() = runBlocking {
+        val hello = AtomicInteger()
+        plainServer({ if (it.getInputStream().read() == 22) hello.incrementAndGet() }) { assertNotSent("silent", failure(it.at("https"), readMs = 500)) }
+        assertEquals("the handshake had begun", 1, hello.get())
+        plainServer({ it.getInputStream().read(); it.close() }) { assertNotSent("closed", failure(it.at("https"))) }
+    }
+
+    @Test fun onceItHasBegunToLeaveATimeoutIsALostAnswer() = runBlocking {
+        val first = AtomicInteger()
+        val big = AudioSource("a.wav", "audio/wav", 12L * 1024 * 1024) { ByteArray(12 * 1024 * 1024).inputStream() }
+        plainServer({ first.set(it.getInputStream().read()) }) { assertLost("while the body is sent", failure(it.at("http"), audio = big, writeMs = 500)) }
+        assertEquals("something had arrived", 'P'.code, first.get())
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            assertLost("after it", failure(server.url("/").toString().trimEnd('/'), readMs = 500))
+            assertEquals(1, server.requestCount)
+        }
+        // Closed by the server before it has read anything: it may be that it did.
+        plainServer({ it.close() }) { assertLost("closed at once", failure(it.at("http"))) }
     }
 
     /** Every part of the request, against openrouter.ai/openapi.json and its speech-to-text guide (read 2026-12-24). */
@@ -200,8 +283,8 @@ class MaiTranscribeClientTest {
                 assertTrue(e.messageKo, MaiErrors.SERVER in e.messageKo)
             }
             // Only for a 400: elsewhere the status says more.
-            for (code in listOf(401, 413, 429, 500)) assertEquals(MaiErrors.message(code, inner, "tok-123", null), server.failure(server.client(), code, inner).messageKo)
-            for (code in listOf(401, 413, 422, 429, 500)) assertFalse("오디오 형식을" in MaiErrors.message(code, inner, "tok-123", null))
+            for (code in listOf(401, 413, 429, 500)) assertEquals(MaiErrors.message(code, inner, "tok-123"), server.failure(server.client(), code, inner).messageKo)
+            for (code in listOf(401, 413, 422, 429, 500)) assertFalse("오디오 형식을" in MaiErrors.message(code, inner, "tok-123"))
         }
     }
 
@@ -282,7 +365,7 @@ class MaiTranscribeClientTest {
                 .exceptionOrNull() as EngineException
             assertEquals(Billing.UNKNOWN, failure.billing)
             assertFalse(failure.retryable)
-            assertEquals("MAI 서버 오류 (502). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.", failure.message)
+            assertEquals(unanswered(502), failure.message)
             assertEquals(1, server.requestCount)
             val row = store.rows.single()
             assertTrue(row.interactionId!!.startsWith("mai:"))
@@ -342,11 +425,11 @@ class MaiTranscribeClientTest {
             }
             // The server may have run out of time after working on it: the text, the budget and the retry agree.
             val slow = server.failure(c, 408, body("why"))
-            assertEquals("MAI 서버가 제시간에 끝내지 못했습니다 (408). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.\n서버 응답: why", slow.message)
+            assertEquals(unanswered(408) + "\n서버 응답: why", slow.message)
             assertEquals(Billing.UNKNOWN to false, slow.billing to slow.retryable)
             assertEquals("MAI API 키와 권한을 확인해 주세요 (401).\n서버 응답: Access denied", server.failure(c, 401, body("Access denied")).message)
             val late = server.failure(c, 504, body("The operation was aborted due to timeout"))
-            assertEquals("MAI 서버 오류 (504). 요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요.\n서버 응답: The operation was aborted due to timeout", late.message)
+            assertEquals(unanswered(504) + "\n서버 응답: The operation was aborted due to timeout", late.message)
             assertEquals(Billing.UNKNOWN to false, late.billing to late.retryable)
             // Only a code, the fields without "error" around them, a number for a code, and bodies that say nothing.
             assertEquals(refused(422, "InvalidLocale"), server.failure(c, 422, """{"error":{"code":"InvalidLocale"}}""").message)
@@ -360,10 +443,10 @@ class MaiTranscribeClientTest {
     /** Whatever the code: a text that speaks of money says what the budget does. */
     @Test fun theTextAndTheBudgetAgree() {
         for (code in 400..599) {
-            val text = MaiErrors.message(code, null, "tok-123", null)
+            val text = MaiErrors.message(code, null, "tok-123")
             if ("청구됐을 수" in text) assertEquals("$code", Billing.UNKNOWN, MaiErrors.billing(code))
             if ("요금은 없는" in text) assertEquals("$code", Billing.NOT_BILLED, MaiErrors.billing(code))
-            if (MaiErrors.billing(code) == Billing.UNKNOWN) assertTrue("$code", MaiErrors.BILLED in text)
+            if (MaiErrors.billing(code) == Billing.UNKNOWN) assertTrue("$code", "청구됐을 수" in text)
         }
     }
 
@@ -491,7 +574,7 @@ class MaiTranscribeClientTest {
             // Where the reading of a long answer ends.
             (3950..4000 step 3).map { "Authorization: x ".padEnd(it, '가') + " $key tail" } + (3950..4000 step 3).map { "가 ".repeat(2000).take(it) + key }
         // Without a server: the text is the one the client throws, and there are thousands of bodies.
-        fun shown(body: String) = MaiErrors.message(400, body, key, null)
+        fun shown(body: String) = MaiErrors.message(400, body, key)
         fun check(body: String, what: String) {
             val shown = shown(body)
             for (x in secrets) assertFalse("$x in $shown ($what)", x.lowercase() in shown.lowercase())
@@ -546,9 +629,9 @@ class MaiTranscribeClientTest {
         MockWebServer().use { server ->
             val c = server.client()
             // The server's way for a few, the function that it ends in for all.
-            for (body in bodies.filterIndexed { i, _ -> i % 199 == 0 }) assertEquals(MaiErrors.message(400, body, "tok-123", null), server.failure(c, 400, body).messageKo)
+            for (body in bodies.filterIndexed { i, _ -> i % 199 == 0 }) assertEquals(MaiErrors.message(400, body, "tok-123"), server.failure(c, 400, body).messageKo)
         }
-        val reasons = bodies.map { MaiErrors.message(400, it, "tok-123", null) }.distinct()
+        val reasons = bodies.map { MaiErrors.message(400, it, "tok-123") }.distinct()
         val dir = kotlin.io.path.createTempDirectory("kirok-reason").toFile()
         try {
             val file = File(dir, "app.db")
@@ -595,37 +678,32 @@ class MaiTranscribeClientTest {
         }
     }
 
-    @Test fun theReasonIsShortenedAndTheHintIsNot() = runBlocking {
-        val hint = MaiSpeakers.hint(MaiSpeakers.PHONE_READY_MAX_MS + 1, MaiSpeakers.Phone(on = true, model = false, fits = true))!!
+    @Test fun theReasonIsShortenedAndWhatToDoIsNot() = runBlocking {
         val long = """{"error":{"message":"${"가나다 ".repeat(200)}"}}"""
-        val o = TranscriptionOptions(MaiSpeakers.PHONE_READY_MAX_MS + 1, diarizeMaxMs = limit, speakerHint = hint)
         assertEquals(MaiErrors.MAX, MaiErrors.reason(long, "tok-123")!!.length)
         for (azure in listOf(false, true)) MockWebServer().use { server ->
             val c = server.client(azure)
-            for (code in listOf(400, 404, 408, 422, 429, 500, 502, 503, 504)) {
-                val said = server.failure(c, code, long, o).message!!
-                // What to do is whole and comes first; the server's words are what is shortened.
-                assertEquals("$code", code in listOf(408, 500, 503), said.substringBefore(MaiErrors.SERVER).endsWith(". $hint"))
-                assertEquals("$code", MaiErrors.MAX, said.substringAfter(MaiErrors.SERVER).length)
-                assertFalse("$code", ".." in said)
-                // Speakers were not asked for: nothing to say about them.
-                assertFalse("$code", hint in server.failure(c, code, long, o.copy(diarizeMaxMs = 1)).message!!)
-                assertFalse("$code", "화자" in server.failure(c, code, long, o.copy(speakerHint = null)).message!!)
+            for (code in listOf(400, 404, 408, 422, 429, 500, 502, 503, 504, 520, 524)) {
+                val e = server.failure(c, code, long, TranscriptionOptions(16 * 60_000L))
+                assertEquals("$code", code, e.code)
+                assertEquals("$code", code == 408 || code >= 500, e.message!!.substringBefore(MaiErrors.SERVER) == unanswered(code))
+                assertEquals("$code", MaiErrors.MAX, e.message!!.substringAfter(MaiErrors.SERVER).length)
+                assertFalse("$code", ".." in e.message!!)
+                assertFalse("the speakers have nothing to do with it", "화자" in e.message!!)
             }
         }
     }
 
-    @Test fun theHintIsForThoseWhoCanChangeTheNextRequest() {
-        val long = MaiSpeakers.PHONE_READY_MAX_MS + 1
-        fun hint(on: Boolean, model: Boolean, fits: Boolean = true, ms: Long = long) = MaiSpeakers.hint(ms, MaiSpeakers.Phone(on, model, fits))
-        assertEquals("기기 내 화자 분리 모델을 받은 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = true, model = false))
-        assertEquals("설정의 \"화자가 없는 녹음은 이 기기에서 화자 분리\"를 켠 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = false, model = true))
-        assertEquals("기기 내 화자 분리 모델을 받고 설정의 \"화자가 없는 녹음은 이 기기에서 화자 분리\"를 켠 뒤 다시 시도하면 해결될 수 있습니다.", hint(on = false, model = false))
-        assertNull(hint(on = true, model = true))
-        for (on in listOf(true, false)) for (model in listOf(true, false)) {
-            assertNull(hint(on, model, fits = false))
-            assertNull(hint(on, model, ms = MaiSpeakers.PHONE_READY_MAX_MS))
-        }
+    private fun unanswered(code: Int) = "MAI 서버가 처리 중에 응답하지 못했습니다 ($code). 요금이 청구됐을 수 있습니다. 다른 전사 엔진을 고를 수도 있습니다."
+
+    /** What the next try does stands before the other engines, and before what the server said. */
+    @Test fun whatTheNextTryDoes() {
+        val next = "다시 시도하면 녹음을 나눠 보냅니다."
+        assertEquals("MAI 서버가 처리 중에 응답하지 못했습니다 (520). 요금이 청구됐을 수 있습니다. $next 다른 전사 엔진을 고를 수도 있습니다.\n서버 응답: why",
+            MaiErrors.withNext(MaiErrors.message(520, """{"error":{"message":"why"}}""", "k"), next))
+        assertEquals("MAI의 응답을 받지 못했습니다. 요금이 청구됐을 수 있습니다. $next 다른 전사 엔진을 고를 수도 있습니다.", MaiErrors.withNext(MaiErrors.LOST, next))
+        assertEquals("${MaiErrors.BAD_RESPONSE} 요금이 청구됐을 수 있습니다. $next", MaiErrors.withNext(MaiErrors.badResponse("{}", "k"), next))
+        assertEquals("nothing is promised where nothing is said about a next try", MaiErrors.message(401, null, "k"), MaiErrors.withNext(MaiErrors.message(401, null, "k"), next))
     }
 
     @Test fun anUnreadableAnswerIsNotALostOneAndIsNeverSentAgain() = runBlocking {
@@ -647,7 +725,7 @@ class MaiTranscribeClientTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"text":"${"가".repeat(5000)}"}""").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
             val e = runCatching { server.client().transcribe(sampleAudio, TranscriptionOptions(5000), Submission()) }.exceptionOrNull() as EngineException
-            assertEquals(TranscribeQueue.LOST_RESPONSE to Billing.UNKNOWN, e.message to e.billing)
+            assertEquals(Triple(MaiErrors.LOST, Billing.UNKNOWN, null), Triple(e.message, e.billing, e.code))
         }
     }
 

@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.7.2 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.7.2" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.7.3 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.7.3" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -397,9 +397,14 @@ systemctl --user daemon-reload
 systemctl --user enable --now cohere-transcribe-nano
 ```
 
-### 러너 업데이트 (브리지 0.7.2)
+### 러너 업데이트
 
-0.7.2에서 러너도 바뀌었습니다. 단어 시각을 맞추지 못한 구간의 전사문이 앱에서 빠지던 문제를 고친 것이며, 브리지 실행 파일만 바꾸면 적용되지 않습니다. PC 로컬 전사를 쓰고 있다면 진행 중인 전사가 없을 때 `bridge/` 폴더에서 러너 파일을 다시 설치하고 서비스를 재시작하세요. 가상 환경과 모델은 다시 받지 않아도 됩니다.
+러너는 브리지 실행 파일과 따로 설치되므로, 브리지만 바꾸면 아래 변경이 적용되지 않습니다.
+
+- 앱 v0.11.2와 함께 나온 러너(보안): 오디오로 위장한 재생목록(HLS, DASH, concat)을 올려 PC의 다른 오디오 파일을 읽게 할 수 있던 문제를 막았습니다. PC 로컬 전사를 쓰고 있다면 꼭 다시 설치하세요.
+- 브리지 0.7.2와 함께 나온 러너: 단어 시각을 맞추지 못한 구간의 전사문이 앱에서 빠지던 문제를 고쳤습니다.
+
+PC 로컬 전사를 쓰고 있다면 진행 중인 전사가 없을 때 `bridge/` 폴더에서 러너 파일을 다시 설치하고 서비스를 재시작하세요. 가상 환경과 모델은 다시 받지 않아도 됩니다.
 
 ```sh
 install -Dm755 scripts/cohere-transcribe-runner.py ~/.local/opt/cohere-transcribe-nano/runner.py

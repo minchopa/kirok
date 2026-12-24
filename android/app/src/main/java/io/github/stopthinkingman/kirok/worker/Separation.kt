@@ -18,7 +18,6 @@ import io.github.stopthinkingman.kirok.data.diarize.TranscriptKey
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.data.summaries.SummaryStart
-import io.github.stopthinkingman.kirok.network.stt.MaiSpeakers
 import io.github.stopthinkingman.kirok.network.stt.ondevice.AudioStreamDecoder
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizeStep
@@ -27,8 +26,11 @@ import io.github.stopthinkingman.kirok.network.stt.ondevice.PcmSpool
 import io.github.stopthinkingman.kirok.network.stt.ondevice.PostDiarizer
 import io.github.stopthinkingman.kirok.ui.detail.SeparationRules
 import io.github.stopthinkingman.kirok.util.BatteryState
+import io.github.stopthinkingman.kirok.voice.PieceVoices
 import io.github.stopthinkingman.kirok.voice.VoiceDiag
+import io.github.stopthinkingman.kirok.voice.VoiceEmbedder
 import io.github.stopthinkingman.kirok.voice.VoiceFail
+import io.github.stopthinkingman.kirok.voice.VoiceModels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -118,6 +120,29 @@ class Separation(private val g: AppGraph) {
         }
     }
 
+    /** The same people in the pieces a recording was sent in ([PieceVoices]). */
+    internal val pieceVoices = PieceVoices(File(context.cacheDir, PieceVoices.DIR), object : PieceVoices.Env {
+        override suspend fun open(): PieceVoices.Voices? {
+            val model = VoiceModels.campplusZhCnCommon
+            if (g.settings.current().restoreInProgress || !g.voiceModels.isReady(model)) return null
+            g.sttModels.beginSeparation()
+            val embedder = try { VoiceEmbedder.open(g.voiceModels.modelFile(model).toPath()) } catch (e: Throwable) { g.sttModels.endSeparation(); throw e }
+            return object : PieceVoices.Voices {
+                override fun embed(samples: FloatArray) = embedder.embedSamples(samples)
+                override fun close() = try { embedder.close() } finally { g.sttModels.endSeparation() }
+            }
+        }
+
+        override suspend fun decode(id: Long, out: PcmSpool.Writer): Boolean {
+            val uri = g.recordings.get(id)?.mediaUri ?: return false
+            return AudioStreamDecoder(context).decodeFast(uri, CHUNK) { out.write(it) }
+        }
+
+        override suspend fun people() = g.settings.current().diarizeSpeakers
+        override suspend fun released() = resumeQueue()
+        override fun usableSpace() = context.cacheDir.usableSpace
+    })
+
     private val pauses = RestorePauses()
 
     private fun diarizer(phone: Phone) = PostDiarizer(jobs, DiarizeApply(sql, jobs, g.guesses), spool, phone)
@@ -130,29 +155,14 @@ class Separation(private val g: AppGraph) {
     // ---- after a transcription
 
     /**
-     * Stores the job of a transcript that has just been saved, inside the same transaction: a summary pass can never
-     * see the transcript without its hold. Returns whether the summary waits. [hold] is decided before ([shouldHold]).
+     * Stores the job of a transcript that has just been saved, inside the same transaction. The engine's speakers are kept as
+     * they are; only a transcript without any gets a job.
      */
-    fun planInTx(id: Long, t: Transcript, on: Boolean, durationMs: Long, hold: Boolean): Boolean {
-        if (!on || !PostDiarizer.eligible(t)) { jobs.remove(id); return false }
-        val until = if (hold) PostDiarizer.holdUntil(System.currentTimeMillis(), durationMs) else null
-        jobs.put(id, TranscriptKey.of(t), DiarizeState.QUEUED, holdUntilMs = until)
-        return hold
+    fun planInTx(id: Long, t: Transcript, on: Boolean) {
+        if (on && PostDiarizer.eligible(t)) jobs.put(id, TranscriptKey.of(t), DiarizeState.QUEUED) else jobs.remove(id)
     }
-
-    suspend fun shouldHold(id: Long, t: Transcript): Boolean = diarizer(Phone(null)).shouldHold(id, t)
-
-    /** For the length limit of MAI. Without models to be had for this edition, the phone is no way out. */
-    suspend fun phone(durationMs: Long): MaiSpeakers.Phone =
-        diarizer(Phone(null)).phone(durationMs).let { if (g.sttModels.canDiarize) it else it.copy(fits = false) }
 
     suspend fun automatic(): Boolean = Phone(null).settings().on
-
-    /** The two timers of a hold. Both only look whether it is due, so a late or a second one does no harm. */
-    fun armRelease(id: Long) {
-        val job = jobs.get(id) ?: return
-        WorkScheduler.scheduleSummaryRelease(context, id, job.createdAtMs + DiarizeJobs.START_WAIT_MS, job.holdUntilMs ?: return)
-    }
 
     /** Names for the voices, when the transcript has speakers. Never fails, at most 30 s. */
     suspend fun nameVoices(id: Long) {
@@ -264,9 +274,9 @@ class Separation(private val g: AppGraph) {
     suspend fun repair() = withContext(Dispatchers.IO) {
         jobs.repair()
         spool.sweepPost(jobs::isRunning)
+        pieceVoices.sweep()
         modelsInstalled()
         start(jobs.queued())
-        jobs.holds().forEach { armRelease(it.recordingId) }
         summaries.repair()
     }
 

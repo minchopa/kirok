@@ -40,7 +40,11 @@ internal class SeparationDb : AutoCloseable {
         db.exec("UPDATE recordings SET transcriptJson = ?, transcriptText = ?, summaryText = NULL WHERE id = ?", listOf(json(t), t.text, id))
     }
 
-    fun queue(id: Long, holdUntilMs: Long? = null) = jobs.put(id, TranscriptKey.of(plain), DiarizeState.QUEUED, holdUntilMs = holdUntilMs)
+    /** [holdUntilMs]: as a version before v0.11.2 left it, with the summary waiting for the speakers. */
+    fun queue(id: Long, holdUntilMs: Long? = null) {
+        jobs.put(id, TranscriptKey.of(plain), DiarizeState.QUEUED)
+        if (holdUntilMs != null) db.exec("UPDATE diarize_jobs SET holdSummary = 1, holdUntilMs = ? WHERE recordingId = ?", listOf(holdUntilMs, id))
+    }
     fun json(t: Transcript) = Json.encodeToString(Transcript.serializer(), t)
     fun transcript(id: Long): Transcript =
         Json.decodeFromString(Transcript.serializer(), db.query("SELECT transcriptJson AS t FROM recordings WHERE id = ?", listOf(id)).single()["t"] as String)

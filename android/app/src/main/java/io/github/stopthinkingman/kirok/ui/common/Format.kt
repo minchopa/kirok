@@ -85,6 +85,10 @@ object Format {
         RecordingType.AUTO, null -> GtIcons.mic
     }
 
+    /** While only the speakers are being matched nothing is sent any more, though the row is between two requests. */
+    fun stateLabel(s: RecordingState, reason: String?): String =
+        if (s == RecordingState.UPLOADING && reason == io.github.stopthinkingman.kirok.network.stt.MaiSplit.MATCHING) "화자 맞추는 중" else s.labelKo
+
     fun stateTone(s: RecordingState): Tone = when (s) {
         RecordingState.DONE -> Tone.SUCCESS
         RecordingState.NEEDS_ACTION -> Tone.ERROR
@@ -98,4 +102,4 @@ object Format {
 }
 
 @Composable
-fun StateBadge(state: RecordingState) = GtBadge(state.labelKo, Format.stateTone(state), pulsing = state.isInProgress)
+fun StateBadge(state: RecordingState, reason: String? = null) = GtBadge(Format.stateLabel(state, reason), Format.stateTone(state), pulsing = state.isInProgress)

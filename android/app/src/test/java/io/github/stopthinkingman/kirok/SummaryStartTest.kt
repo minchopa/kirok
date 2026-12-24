@@ -16,7 +16,12 @@ class SummaryStartTest {
     private val s get() = x.summaries
     @After fun close() = x.close()
 
-    private fun held(id: Long = 1, until: Long = x.now + 99_999_999) { x.recording(id, "TRANSCRIBED"); x.queue(id, holdUntilMs = until) }
+    /** A summary that an earlier version made wait for the speakers. */
+    private fun held(id: Long = 1, until: Long = x.now + 99_999_999) {
+        x.recording(id)
+        x.db.exec("UPDATE recordings SET stateReason = '화자 분리 후 요약합니다' WHERE id = ?", listOf(id))
+        x.queue(id, holdUntilMs = until)
+    }
     private fun reason(id: Long = 1) = x.db.query("SELECT stateReason AS r FROM recordings WHERE id = ?", listOf(id)).single()["r"]
 
     @Test fun withoutAHoldItStartsAtOnce() = runBlocking {
@@ -29,10 +34,7 @@ class SummaryStartTest {
 
     @Test fun aHeldSummaryStartsOnceForManyReleases() = runBlocking {
         held()
-        s.hold(1)
-        assertEquals("SUMMARY_PENDING" to SummaryStart.HELD, x.state(1) to reason())
         assertEquals(emptyList<Any>(), env.enqueued)
-        assertEquals("extras wait too", emptyList<Long>(), env.extras)
         assertTrue(s.releaseSummary(1))
         assertFalse(s.releaseSummary(1))
         s.releaseDue(); s.repair()
@@ -42,7 +44,7 @@ class SummaryStartTest {
     }
 
     @Test fun summarizeNowThenTheSeparationEnds() = runBlocking {
-        held(); s.hold(1)
+        held()
         s.byUser(1)
         assertEquals(listOf(1L to true), env.enqueued)
         x.jobs.settle(x.jobs.claim(1)!!, DiarizeState.DONE, speakersRev = 1)
@@ -51,7 +53,7 @@ class SummaryStartTest {
     }
 
     @Test fun theAppDiesBetweenTheReleaseAndTheWorkRequest() = runBlocking {
-        held(); s.hold(1)
+        held()
         env.dieBeforeEnqueue = true
         assertTrue(runCatching { s.releaseSummary(1) }.isFailure)
         env.dieBeforeEnqueue = false
@@ -65,15 +67,29 @@ class SummaryStartTest {
         assertEquals("nothing left to make up for", 1, env.pendingPasses)
     }
 
-    @Test fun startUpReleasesWhatIsOverdue() = runBlocking {
-        held(1, until = x.now - 1); held(2)
+    /** Whatever its separation was doing when the app was updated, and however long it might still have waited. */
+    @Test fun afterTheUpdateNoSummaryWaitsAnyMore() = runBlocking {
+        for (id in 1L..7L) held(id)
+        x.jobs.leaveQueue(2, DiarizeState.WAIT_CHARGE, null)
+        x.jobs.leaveQueue(3, DiarizeState.WAIT_FOREGROUND, null)
+        x.jobs.leaveQueue(4, DiarizeState.WAIT_MODEL, null)
+        x.jobs.claim(5)
+        x.jobs.settle(x.jobs.claim(6)!!, DiarizeState.DONE, speakersRev = 1)
+        x.db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 7")
         s.repair()
-        assertEquals(listOf(1L to false), env.enqueued)
-        assertTrue(x.jobs.holdsSummary(2))
+        assertEquals((1L..6L).map { it to false }, env.enqueued)
+        assertEquals((1L..6L).toList(), env.extras)
+        for (id in 1L..6L) { assertFalse(x.jobs.holdsSummary(id)); assertEquals(SummaryStart.PENDING, reason(id)) }
+        assertEquals("the separation itself goes on", "WAIT_CHARGE" to "RUNNING", x.job(2).state to x.job(5).state)
+        x.db.exec("UPDATE recordings SET deletedAtMs = NULL WHERE id = 7")
+        s.releaseDue()
+        assertEquals("its deletion was undone", 7L to false, env.enqueued.last())
+        s.releaseDue(); s.repair()
+        assertEquals("each once", 7, env.enqueued.size)
     }
 
     @Test fun failingExtrasDoNotKeepTheSummaryWaiting() = runBlocking {
-        held(); s.hold(1)
+        held()
         env.failExtras = true
         assertTrue(s.releaseSummary(1))
         assertEquals(listOf(1L to false), env.enqueued)
@@ -81,11 +97,10 @@ class SummaryStartTest {
 
     @Test fun withoutABridgeTheHoldEndsAndTheUserIsToldOnce() = runBlocking {
         env.bridge = false
-        held(); s.hold(1)
-        assertEquals(listOf(1L), env.told)
-        assertEquals(SummaryStart.NO_BRIDGE, reason())
+        held()
         assertFalse(s.releaseSummary(1))
-        assertEquals(listOf(1L), env.told)
+        assertEquals(SummaryStart.NO_BRIDGE, reason())
+        assertEquals("told when the transcript arrived", emptyList<Long>(), env.told)
         assertEquals(emptyList<Any>(), env.enqueued)
         assertEquals("no extra may become the first summary", emptyList<Long>(), env.extras)
         assertFalse(x.jobs.holdsSummary(1))
@@ -136,14 +151,4 @@ class SummaryStartTest {
     }
 
     private fun held2() { x.db.exec("UPDATE recordings SET state = 'TRANSCRIBED' WHERE id = 1"); x.queue(1, holdUntilMs = x.now + 5) }
-
-    /** The separation runs beside the transcriptions and may end before the transcript's own worker says "waits". */
-    @Test fun aHoldThatIsOverBeforeItIsAnnouncedDoesNotHoldAgain() = kotlinx.coroutines.runBlocking {
-        x.recording(1, state = "TRANSCRIBED"); x.queue(1, holdUntilMs = x.now + 9_999)
-        x.summaries.releaseSummary(1)
-        x.db.exec("UPDATE recordings SET state = 'SUMMARIZING' WHERE id = 1")
-        x.summaries.hold(1)
-        org.junit.Assert.assertEquals("SUMMARIZING", x.state(1))
-        org.junit.Assert.assertEquals(listOf(1L to false), x.summaryEnv.enqueued)
-    }
 }

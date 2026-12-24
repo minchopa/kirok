@@ -48,7 +48,7 @@ object TranscriptKey {
 }
 
 /**
- * `diarize_jobs`: what each recording's speaker separation is doing and whether its summary still waits for it.
+ * `diarize_jobs`: what each recording's speaker separation is doing.
  *
  * QUEUED → RUNNING → DONE | SKIPPED | FAILED, with WAIT_* → QUEUED once the condition may be met. The row says RUNNING
  * for as long as the process lives or died, so "really running" is known only in this process: [claim] hands out a
@@ -68,14 +68,14 @@ class DiarizeJobs(private val sql: BackupSql, private val clock: () -> Long = Sy
 
     // ---- a new transcript, or the button
 
-    /** Replaces whatever an earlier transcript of the recording left. [holdUntilMs]: the summary waits, at the latest until then. */
-    fun put(recordingId: Long, key: String, state: DiarizeState, reason: DiarizeReason? = null, holdUntilMs: Long? = null) = sql.tx {
+    /** Replaces whatever an earlier transcript of the recording left. */
+    fun put(recordingId: Long, key: String, state: DiarizeState, reason: DiarizeReason? = null) = sql.tx {
         remove(recordingId)
         val now = clock()
         sql.exec(
-            "INSERT INTO diarize_jobs (recordingId, state, attempts, reason, manual, transcriptKey, holdSummary, summaryReleased, holdUntilMs, createdAtMs, updatedAtMs) " +
-                "VALUES (?, ?, 0, ?, 0, ?, ?, 0, ?, ?, ?)",
-            listOf(recordingId, state.name, reason?.name, key, if (holdUntilMs != null) 1L else 0L, holdUntilMs, now, now),
+            "INSERT INTO diarize_jobs (recordingId, state, attempts, reason, manual, transcriptKey, createdAtMs, updatedAtMs) " +
+                "VALUES (?, ?, 0, ?, 0, ?, ?, ?)",
+            listOf(recordingId, state.name, reason?.name, key, now, now),
         )
     }
 
@@ -213,7 +213,7 @@ class DiarizeJobs(private val sql: BackupSql, private val clock: () -> Long = Sy
 
     fun queued(): List<Long> = jobs("state = 'QUEUED'").map { it.recordingId }
 
-    // ---- the summary that waits
+    // ---- summaries that waited for the speakers before v0.11.2
 
     fun holdsSummary(recordingId: Long): Boolean = get(recordingId)?.let { it.holdSummary && !it.summaryReleased } == true
 
@@ -224,14 +224,6 @@ class DiarizeJobs(private val sql: BackupSql, private val clock: () -> Long = Sy
         sql.exec("UPDATE diarize_jobs SET summaryReleased = 1 WHERE recordingId = ?", listOf(recordingId))
         true
     }
-
-    /** Summaries that waited long enough, or for a job that is over. A job at its very end releases its own. */
-    fun dueHolds(nowMs: Long = clock()): List<Long> = holds().filter { j ->
-        val state = DiarizeState.of(j.state)
-        (j.holdUntilMs ?: 0L) <= nowMs ||
-            (!isRunning(j.recordingId) && (state.finished || state == DiarizeState.WAIT_MODEL)) ||
-            (state.waiting && j.createdAtMs + START_WAIT_MS <= nowMs)
-    }.map { it.recordingId }
 
     /** Summaries still waiting. */
     fun holds(): List<DiarizeJobEntity> = jobs("holdSummary = 1 AND summaryReleased = 0")
@@ -247,8 +239,6 @@ class DiarizeJobs(private val sql: BackupSql, private val clock: () -> Long = Sy
 
     companion object {
         const val MAX_ATTEMPTS = 2
-        /** A job that has not started this long after the transcript lets the summary go first. */
-        const val START_WAIT_MS = 30L * 60_000
 
         /** How many people the user may ask for. The setting for every recording keeps its own range (2..6). */
         val PEOPLE = 2..8

@@ -8,7 +8,6 @@ import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.stt.AudioPreparer
 import io.github.stopthinkingman.kirok.network.stt.MaiProvider
-import io.github.stopthinkingman.kirok.network.stt.MaiSpeakers
 import io.github.stopthinkingman.kirok.network.stt.MaiTranscribeClient
 import io.github.stopthinkingman.kirok.network.stt.ModelCatalog
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
@@ -359,8 +358,7 @@ class PostDiarizerTest {
         withTimeout(5_000) { drain() }
         assertEquals("QUEUED" to 0, x.job(1).let { it.state to it.attempts })
         assertEquals("no second notification meanwhile", emptyList<String>(), shown)
-        // The hold still ends on its own.
-        x.now += DiarizeJobs.START_WAIT_MS
+        // A hold of an earlier version ends all the same.
         x.summaries.releaseDue()
         assertEquals(listOf(1L, 2L), summaries())
         heavy.unlock()
@@ -414,24 +412,11 @@ class PostDiarizerTest {
         assertEquals("a summary that is there stays as it is", emptyList<Long>(), summaries())
     }
 
-    @Test fun whenTheSummaryWaits() = runBlocking {
-        x.recording(1)
-        val d = diarizer()
-        assertTrue(d.shouldHold(1, x.plain))
-        assertEquals("the models are let go", 0, env.openNow)
-        assertFalse("has speakers", d.shouldHold(1, x.plain.copy(words = x.plain.words.map { it.copy(speaker = "A") }, diarized = true)))
-        assertFalse("no word times", d.shouldHold(1, Transcript("글")))
-        assertFalse("has its own step", d.shouldHold(1, x.plain.copy(engine = "ondevice:sense-voice")))
-        env.models = false; assertFalse("no model", d.shouldHold(1, x.plain)); env.models = true
-        env.on = false; assertFalse("off", d.shouldHold(1, x.plain)); env.on = true
-        env.durationMs = 3 * 3_600_000L; assertFalse("too long", d.shouldHold(1, x.plain)); env.durationMs = 60_000
-        env.heap = PostDiarizer.Heap(512L shl 20, 505L shl 20); assertFalse("no memory", d.shouldHold(1, x.plain))
-        env.heap = PostDiarizer.Heap(512L shl 20, 40L shl 20)
-        env.audio = false; assertFalse("no recording", d.shouldHold(1, x.plain)); env.audio = true
-        x.alias(1, "speaker_1", "가람"); assertFalse("named speakers", d.shouldHold(1, x.plain))
-        // 30 minutes to start and twice 0.40 of the length.
-        assertEquals(1_000L + 30 * 60_000 + 48 * 60_000, PostDiarizer.holdUntil(1_000, 60 * 60_000))
-        assertNull(x.jobs.get(1))
+    @Test fun whoseSpeakersThePhoneLooksFor() {
+        assertTrue(PostDiarizer.eligible(x.plain))
+        assertFalse("the engine found them", PostDiarizer.eligible(x.plain.copy(words = x.plain.words.map { it.copy(speaker = "A") }, diarized = true)))
+        assertFalse("no word times", PostDiarizer.eligible(Transcript("글")))
+        assertFalse("has its own step", PostDiarizer.eligible(x.plain.copy(engine = "ondevice:sense-voice")))
     }
 
     // ---- one long recording after another (an hour is 230 MB of samples in a heap of 512)
@@ -445,74 +430,6 @@ class PostDiarizerTest {
         assertEquals(List(3) { "DONE" to null }, listOf(1L, 2L, 3L).map(::status))
         assertEquals("each summary once, with its speakers", listOf(1L, 2L, 3L), summaries())
         assertEquals("only when it looked like too little", 2, env.collected)
-    }
-
-    @Test fun whatARunningSeparationHoldsDoesNotCountForTheNextOne() = runBlocking {
-        env.durationMs = 60 * 60_000L; env.heap = PostDiarizer.Heap(512L shl 20, 300L shl 20)
-        x.recording(1)
-        assertFalse("nothing runs: it is really short", diarizer().shouldHold(1, x.plain))
-        heavy.lock()
-        assertTrue("its turn comes when that one is over", diarizer().shouldHold(1, x.plain))
-        assertTrue("and MAI is not asked for the speakers", diarizer().phone(env.durationMs).fits)
-        env.durationMs = 3 * 3_600_000L; assertFalse("too long stays too long", diarizer().shouldHold(1, x.plain))
-        heavy.unlock()
-        // Short of memory for real, the job ends and lets its summary go.
-        env.durationMs = 60 * 60_000L; held(2); drain()
-        assertEquals("SKIPPED" to "NO_MEMORY", status(2)); assertEquals(listOf(2L), summaries())
-    }
-
-    // ---- recordings that MAI is not asked to separate
-
-    /** The request MAI gets for a recording of [ms] and what it answers, with the limits the worker sets. */
-    private suspend fun mai(azure: Boolean, ms: Long): Pair<Boolean, Transcript> = MockWebServer().use { server ->
-        env.durationMs = ms
-        val words = """{"text":"하나","offsetMilliseconds":0,"durationMilliseconds":400},{"text":"둘","offsetMilliseconds":9500,"durationMilliseconds":400}"""
-        server.enqueue(MockResponse().setBody(
-            if (azure) """{"combinedPhrases":[{"text":"하나 둘"}],"phrases":[{"text":"하나 둘","words":[$words]}]}"""
-            else """{"text":"하나 둘","words":[{"word":"하나","start":0,"end":0.4},{"word":"둘","start":9.5,"end":9.9}]}"""))
-        val client = MaiTranscribeClient(OkHttpClient(), "tok-123", if (azure) MaiProvider.AZURE else MaiProvider.OPENROUTER,
-            "https://speech.cognitiveservices.azure.com", AudioPreparer(tmp.root), server.url("/").toString().trimEnd('/'))
-        val max = MaiSpeakers.maxMs(client.caps.diarizeMaxMs, diarizer().phone(ms))
-        val t = client.transcribe(sampleAudio, TranscriptionOptions(ms, diarizeMaxMs = max), Submission())
-        ("diariz" in server.takeRequest().body.readUtf8()) to t
-    }
-
-    @Test fun aLongRecordingFromMaiGetsItsSpeakersHere() = runBlocking {
-        for ((id, azure) in listOf(1L to true, 2L to false)) {
-            val (asked, t) = mai(azure, 16 * 60_000L)
-            assertFalse("MAI is not asked", asked)
-            assertFalse(t.diarized)
-            assertEquals(emptyList<String>(), t.speakers)
-            assertTrue(PostDiarizer.eligible(t))
-            x.recording(id, t = t)
-            assertTrue("the summary waits for the speakers", diarizer().shouldHold(id, t))
-            x.jobs.put(id, TranscriptKey.of(t), DiarizeState.QUEUED, holdUntilMs = PostDiarizer.holdUntil(x.now, env.durationMs))
-            assertEquals("QUEUED", x.job(id).state)
-            drain()
-            assertEquals("DONE", x.job(id).state)
-            assertEquals(listOf("speaker_1", "speaker_2"), x.transcript(id).speakers)
-            assertEquals(t.text, x.transcript(id).text)
-        }
-    }
-
-    @Test fun maiIsAskedForSpeakersUnlessThisPhoneFindsThem() = runBlocking {
-        val limit = ModelCatalog.BUILTIN_MAI.diarizeMaxMs!!
-        for (azure in listOf(true, false)) {
-            suspend fun asked(ms: Long) = mai(azure, ms).first
-            // Ready: up to and including 15 minutes.
-            assertTrue(asked(14 * 60_000L))
-            assertTrue(asked(MaiSpeakers.PHONE_READY_MAX_MS))
-            assertFalse(asked(MaiSpeakers.PHONE_READY_MAX_MS + 1))
-            // Not ready: as before, up to the model's own limit.
-            env.models = false; assertTrue(asked(16 * 60_000L)); assertTrue(asked(limit)); env.models = true
-            env.on = false; assertTrue(asked(16 * 60_000L)); assertTrue(asked(limit)); env.on = true
-            // Ready, but the check before a run turns this recording away: no one would find its speakers.
-            env.heap = PostDiarizer.Heap(512L shl 20, 505L shl 20)
-            assertTrue(asked(16 * 60_000L)); assertTrue(asked(limit))
-            env.heap = PostDiarizer.Heap(512L shl 20, 40L shl 20)
-        }
-        assertEquals("the models are let go", 0, env.openNow)
-        env.durationMs = 60_000L
     }
 
     // ---- "다시 나누기"

@@ -22,7 +22,7 @@ private fun JsonObject.items(key: String) = (get(key) as? JsonArray).orEmpty().m
 private fun JsonObject.ms(key: String): Long? = str(key)?.toDouble()?.also { require(it.isFinite()) { key } }?.roundToLong()
 private fun JsonObject.speaker() = str("speaker")?.let { "speaker_$it" }
 
-internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = false, modelWire: String = engine.wire): Transcript {
+internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = false, modelWire: String = engine.wire, mayBeEmpty: Boolean = false): Transcript {
     val local = engine == SttEngineId.LOCAL_COHERE
     val data = if (local) root["transcript"] as? JsonObject ?: root else root
     val words = if (azure) data.items("phrases").flatMap { phrase ->
@@ -37,7 +37,9 @@ internal fun parseStt(root: JsonObject, engine: SttEngineId, azure: Boolean = fa
     val text = if (azure) data.items("combinedPhrases").firstOrNull()?.str("text")
         ?: data.items("phrases").joinToString(" ") { it.str("text").orEmpty() }
     else data.str("text")
-    require(!text.isNullOrBlank() || words.isNotEmpty())
+    // Empty is an answer only when the fields for one are there.
+    require(!text.isNullOrBlank() || words.isNotEmpty() ||
+        mayBeEmpty && if (azure) data["combinedPhrases"] is JsonArray || data["phrases"] is JsonArray else (data["text"] as? JsonPrimitive)?.isString == true)
     val cost = if (azure || local) null else (data["usage"] as? JsonObject)?.str("cost")?.toDoubleOrNull()
         ?.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1_000_000).roundToLong() }
     return Transcript(text ?: words.joinToString(" ") { it.text }, words, words.any { it.speaker != null }, modelWire, cost)

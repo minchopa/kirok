@@ -303,18 +303,6 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork("diarize-charge-kick", ExistingWorkPolicy.REPLACE, req)
     }
 
-    /** One timer for a job that does not start, one for the whole hold. No constraint may keep them from running. */
-    fun scheduleSummaryRelease(context: Context, recordingId: Long, startByMs: Long, untilMs: Long) {
-        val now = System.currentTimeMillis()
-        for ((name, at) in listOf("summary-release-start-$recordingId" to startByMs, "summary-release-$recordingId" to untilMs)) {
-            val req = OneTimeWorkRequestBuilder<SummaryReleaseWorker>()
-                .setInitialDelay((at - now).coerceAtLeast(0) + 1_000, TimeUnit.MILLISECONDS)
-                .addTag(SEPARATE_TAG)
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, req)
-        }
-    }
-
     fun resendToPc(context: Context, recordingId: Long) {
         val req = OneTimeWorkRequestBuilder<PcResendWorker>()
             .setConstraints(connected)

@@ -11,8 +11,10 @@ internal object MaiErrors {
     const val MAX = 200
     const val BILLED = "요금이 청구됐을 수 있으니 확인 후 다시 시도해 주세요."
     const val BAD_RESPONSE = "MAI가 보낸 전사 결과가 비었거나 읽을 수 없습니다."
-    /** The answers that users reported for long recordings with speakers. */
-    private val SPEAKER_CODES = setOf(408, 500, 503)
+    private const val MAYBE_BILLED = "요금이 청구됐을 수 있습니다."
+    /** Last, so that [withNext] can say before it what the next try does. */
+    private const val OTHER_TOO = "다른 전사 엔진을 고를 수도 있습니다."
+    const val LOST = "MAI의 응답을 받지 못했습니다. $MAYBE_BILLED $OTHER_TOO"
 
     /** Between what the user is told and the server's own words, which come last. [clean] leaves no line break in them. */
     const val SERVER = "\n서버 응답: "
@@ -28,28 +30,33 @@ internal object MaiErrors {
      */
     fun billing(code: Int): Billing = if (code in 400..499 && code != 408) Billing.NOT_BILLED else Billing.UNKNOWN
 
-    /**
-     * First what it means and what to do: lists and notifications cut the end. [hint] ([MaiSpeakers.hint]), when speakers were
-     * asked for, is part of that; only the server's words are shortened.
-     */
-    fun message(code: Int, body: String?, key: String, hint: String?): String {
-        val advice = hint?.takeIf { code in SPEAKER_CODES }
+    /** The provider or its gateway gave up on it while working. */
+    fun unanswered(code: Int): String = "MAI 서버가 처리 중에 응답하지 못했습니다 ($code). $MAYBE_BILLED $OTHER_TOO"
+
+    /** [text] with what trying again will do; only for what really will be so. */
+    fun withNext(text: String, next: String): String = when {
+        OTHER_TOO in text -> text.replaceFirst(OTHER_TOO, "$next $OTHER_TOO")
+        BILLED in text -> text.replaceFirst(BILLED, "$MAYBE_BILLED $next")
+        else -> text
+    }
+
+    /** First what it means and what to do: lists and notifications cut the end. Only the server's words are shortened. */
+    fun message(code: Int, body: String?, key: String): String {
         val text = when (code) {
             401, 403 -> "MAI API 키와 권한을 확인해 주세요 ($code)."
             402 -> "OpenRouter 크레딧을 충전해 주세요 ($code)."
             413 -> "오디오 파일이 너무 큽니다 ($code). $OTHER_ENGINE"
             429 -> "MAI가 요청이 많아 거절했습니다 ($code). $NOT_BILLED 잠시 뒤 다시 시도해 주세요."
-            408 -> "MAI 서버가 제시간에 끝내지 못했습니다 ($code). $BILLED"
-            400 -> if (body == null || BAD_AUDIO !in body) refused(code, advice) else
+            408, in 500..599 -> unanswered(code)
+            400 -> if (body == null || BAD_AUDIO !in body) refused(code) else
                 "MAI가 이 녹음의 오디오 형식을 읽지 못했습니다 ($code). $NOT_BILLED 다시 보내도 같을 수 있으니 $OTHER_ENGINE"
-            in 400..499 -> refused(code, advice)
+            in 400..499 -> refused(code)
             else -> "MAI 서버 오류 ($code). $BILLED"
         }
-        return listOfNotNull(text, advice).joinToString(" ") + server(body?.let { reason(it, key) })
+        return text + server(body?.let { reason(it, key) })
     }
 
-    private fun refused(code: Int, advice: String?) =
-        "MAI가 요청을 거절했습니다 ($code). $NOT_BILLED" + if (advice == null) " 되풀이되면 $OTHER_ENGINE" else ""
+    private fun refused(code: Int) = "MAI가 요청을 거절했습니다 ($code). $NOT_BILLED 되풀이되면 $OTHER_ENGINE"
 
     fun badResponse(body: String, key: String): String = "$BAD_RESPONSE $BILLED" + server(reason(body, key))
 
