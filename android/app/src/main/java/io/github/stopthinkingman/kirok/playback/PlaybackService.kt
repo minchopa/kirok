@@ -2,9 +2,12 @@
 
 package io.github.stopthinkingman.kirok.playback
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Process
 import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -129,6 +132,21 @@ class PlaybackService : MediaSessionService() {
 
     private inner class Callback : MediaSession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val ownUid = controller.uid == Process.myUid()
+            val privilegedUid = hasMediaControlPermission(controller.uid)
+            val packageMatchesUid = packageOwnedByUid(controller)
+            if (!PlaybackRules.mayConnect(
+                    ownUid = ownUid,
+                    privilegedUid = privilegedUid,
+                    packageMatchesUid = packageMatchesUid,
+                    trusted = controller.isTrusted,
+                    mediaNotification = session.isMediaNotificationController(controller),
+                    automotive = session.isAutomotiveController(controller),
+                    autoCompanion = session.isAutoCompanionController(controller),
+                )
+            ) {
+                return MediaSession.ConnectionResult.reject()
+            }
             val own = controller.packageName == packageName
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(CMD_BACK, Bundle.EMPTY))
@@ -197,10 +215,25 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun hasMediaControlPermission(uid: Int): Boolean {
+        if (uid < 0) return false
+        return checkPermission(Manifest.permission.MEDIA_CONTENT_CONTROL, -1, uid) == PackageManager.PERMISSION_GRANTED ||
+            checkPermission(STATUS_BAR_SERVICE, -1, uid) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun packageOwnedByUid(controller: MediaSession.ControllerInfo): Boolean {
+        val uid = controller.uid
+        if (uid < 0) return false
+        return runCatching {
+            packageManager.getPackagesForUid(uid)?.contains(controller.packageName) == true
+        }.getOrDefault(false)
+    }
+
     companion object {
         const val CHANNEL_ID = "playback"
         const val NOTIFICATION_ID = 4100
         private const val REQUEST_OPEN = 4101
+        private const val STATUS_BAR_SERVICE = "android.permission.STATUS_BAR_SERVICE"
         const val CMD_BACK = "kirok.back10"
         const val CMD_FORWARD = "kirok.fwd10"
         const val CMD_CLOSE = "kirok.close"
