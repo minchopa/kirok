@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.11.0"
+        versionCode = 22
+        versionName = "0.11.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")

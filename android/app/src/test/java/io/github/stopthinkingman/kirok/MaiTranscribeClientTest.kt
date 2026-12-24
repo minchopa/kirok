@@ -74,6 +74,137 @@ class MaiTranscribeClientTest {
         }
     }
 
+    /** An Ogg-Opus file of 20 ms packets, all in one page that says it ends at [first]. As in the file that was refused, a page that starts at 0 is not the last. */
+    private fun ogg(first: Long): ByteArray {
+        val good = java.io.ByteArrayOutputStream().also { o ->
+            OggOpusWriter(o, 312, 16_000, 7).apply { repeat(4) { packet(ByteArray(60) { i -> if (i == 0) 0x48 else 1 }) } }.finish(3 * 960L)
+        }.toByteArray()
+        val at = 47 + 27 + 1 + 23 // behind OpusHead and OpusTags
+        OggOpus.le(good).putLong(at + 6, first).putInt(at + 22, 0)
+        if (first == 0L) good[at + 5] = 0
+        val page = good.copyOfRange(at, good.size)
+        OggOpus.le(good).putInt(at + 22, OggOpus.crc(page))
+        return good
+    }
+
+    /** A shared Ogg file goes out as it is; one that the servers cannot read is converted, and when that fails nothing goes out. */
+    @Test fun aBrokenOggIsNeverSent() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("mai").toFile()
+        try {
+            MockWebServer().use { server ->
+                fun client(azure: Boolean) = MaiTranscribeClient(OkHttpClient(), "tok-123", if (azure) MaiProvider.AZURE else MaiProvider.OPENROUTER,
+                    "https://speech.cognitiveservices.azure.com", AudioPreparer(dir), server.url("/").toString().trimEnd('/'))
+                fun source(b: ByteArray, mime: String = "audio/ogg") = AudioSource("a.ogg", mime, b.size.toLong()) { b.inputStream() }
+                val good = ogg(3 * 960L + 312)
+                for (azure in listOf(false, true)) {
+                    server.enqueue(MockResponse().setBody(if (azure) """{"combinedPhrases":[{"text":"네"}],"phrases":[]}""" else "{\"text\":\"네\"}"))
+                    client(azure).transcribe(source(good), TranscriptionOptions(5000), Submission())
+                    val sent = server.takeRequest().body.readByteString()
+                    assertTrue("byte for byte", sent.indexOf(good) > 0)
+                }
+                // On the JVM there is no encoder: the conversion that has to follow cannot succeed.
+                for (azure in listOf(false, true)) for (mime in listOf("audio/ogg", "audio/opus")) for (b in listOf(ogg(0), ogg(48_000), good.copyOf(90))) {
+                    val listener = Submission()
+                    val e = runCatching { client(azure).transcribe(source(b, mime), TranscriptionOptions(5000), listener) }.exceptionOrNull()
+                    assertTrue("$e", e is EngineException && !e.retryable && e.billing == Billing.NOT_BILLED)
+                    assertFalse("nothing was begun", listener.submitting)
+                    assertNull(listener.ref)
+                }
+                assertEquals("requests", 2, server.requestCount)
+                assertEquals("no copy stays", emptyList<File>(), dir.walk().filter { it.isFile }.toList())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    /** A shared Ogg file with the broken positions is converted, and the new file is what goes out. */
+    @Test fun aBrokenOggIsConvertedAndSent() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("mai").toFile()
+        try {
+            MockWebServer().use { server ->
+                val broken = ogg(0)
+                val good = ogg(3 * 960L + 312)
+                for (azure in listOf(false, true)) for (mime in listOf("audio/ogg", "audio/opus")) {
+                    var converted = 0
+                    val preparer = AudioPreparer(dir) { from, to -> converted++; assertArrayEquals(broken, from.readBytes()); to.writeBytes(good); 960 }
+                    val c = MaiTranscribeClient(OkHttpClient(), "tok-123", if (azure) MaiProvider.AZURE else MaiProvider.OPENROUTER,
+                        "https://speech.cognitiveservices.azure.com", preparer, server.url("/").toString().trimEnd('/'))
+                    server.enqueue(MockResponse().setBody(if (azure) """{"combinedPhrases":[{"text":"네"}],"phrases":[]}""" else "{\"text\":\"네\"}"))
+                    assertEquals("네", c.transcribe(AudioSource("a.ogg", mime, broken.size.toLong()) { broken.inputStream() }, TranscriptionOptions(5000), Submission()).text)
+                    val sent = server.takeRequest().body.readByteString()
+                    assertTrue("the new file", sent.indexOf(good) > 0)
+                    assertEquals("not the broken one", -1, sent.indexOf(broken))
+                    assertEquals(1, converted)
+                }
+                assertEquals("requests", 4, server.requestCount)
+                assertEquals("no copy stays", emptyList<File>(), dir.walk().filter { it.isFile }.toList())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    /** The conversion gave something the check does not let through: no request, no charge, and words that say so. */
+    @Test fun whatTheCheckRefusesIsNotSent() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("mai").toFile()
+        try {
+            MockWebServer().use { server ->
+                val m4a = AudioSource("a.m4a", "audio/mp4", 3) { "abc".byteInputStream() }
+                suspend fun run(samples: Long, file: ByteArray): Pair<Throwable?, Submission> {
+                    val listener = Submission()
+                    val preparer = AudioPreparer(dir) { _, out -> out.writeBytes(file); samples }
+                    val c = MaiTranscribeClient(OkHttpClient(), "tok-123", preparer = preparer, testBase = server.url("/").toString().trimEnd('/'))
+                    return runCatching { c.transcribe(m4a, TranscriptionOptions(5000), listener) }.exceptionOrNull() to listener
+                }
+                val good = ogg(3 * 960L + 312)
+                // 960 samples at 16 kHz are 2880 at 48.
+                for ((samples, file, why) in listOf(Triple(960L, ogg(0), "first position"), Triple(960L, ogg(48_000), "first position"), Triple(900L, good, "length"),
+                    Triple(960L, good.copyOf(good.size - 1), "page"), Triple(960L, good + 0, "after the end"), Triple(960L, "x".toByteArray(), "page"))) {
+                    val (e, listener) = run(samples, file)
+                    assertEquals("${AudioPreparer.BROKEN} ($why)", (e as EngineException).message)
+                    assertEquals(Billing.NOT_BILLED to false, e.billing to e.retryable)
+                    assertFalse(listener.submitting)
+                }
+                // The encoder gave a packet less than the sound needs: one sample is missing, a little under one percent, or the end of 90 minutes.
+                // An answer is ready, so that a file that does go out is a failure and not a wait.
+                repeat(3) { server.enqueue(MockResponse().setBody("{\"text\":\"네\"}")) }
+                for (samples in listOf(1177L, 48_000L, 16_000L * 60 * 90)) {
+                    val needed = ((samples * 3 + 312 + 959) / 960).toInt()
+                    val file = java.io.ByteArrayOutputStream().also { o ->
+                        OggOpusWriter(o, 312, 16_000, 7).apply { repeat(needed - 1) { packet(byteArrayOf(0x48, 1, 1)) } }.finish(samples * 3)
+                    }.toByteArray()
+                    val (e, listener) = run(samples, file)
+                    assertEquals("$samples", "${AudioPreparer.BROKEN} (length)", (e as? EngineException)?.message)
+                    assertEquals(Billing.NOT_BILLED to false, (e as EngineException).let { it.billing to it.retryable })
+                    assertFalse(listener.submitting)
+                }
+                assertEquals("requests", 0, server.requestCount)
+                for (word in listOf("보내지 않았습니다", "청구되지 않았습니다", "다른 전사 엔진")) assertTrue(word, word in AudioPreparer.BROKEN)
+                server.enqueue(MockResponse().setBody("{\"text\":\"네\"}"))
+                assertNull(run(960, good).first)
+                assertTrue(server.takeRequest().body.readByteString().indexOf(good) > 0)
+                assertEquals("no copy stays", emptyList<File>(), dir.walk().filter { it.isFile }.toList())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun audioTheServerCannotRead() = runBlocking {
+        val inner = """{"error":{"code":"invalid_audio","message":"Invalid or unsupported audio format: Error opening 72: Supported file format but file is malformed."}}"""
+        val said = "MAI service returned an error: BadRequest - $inner"
+        val bodies = listOf(inner, """{"error":{"code":400,"message":${JsonPrimitive(said)}}}""",
+            """{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":${JsonPrimitive(inner)}}}}""",
+            """{"error":{"code":400,"message":"Provider returned error","metadata":{"provider_code":"invalid_audio"}}}""")
+        MockWebServer().use { server ->
+            for (azure in listOf(false, true)) for (b in bodies) {
+                val e = server.failure(server.client(azure), 400, b)
+                val told = e.messageKo.substringBefore(MaiErrors.SERVER)
+                for (word in listOf("오디오 형식", "(400)", "요금은 없는 것으로 처리했습니다.", "다른 전사 엔진을 골라 주세요.")) assertTrue("$word in $told", word in told)
+                assertEquals("the rule about money stays", Billing.NOT_BILLED to false, e.billing to e.retryable)
+                assertTrue(e.messageKo, MaiErrors.SERVER in e.messageKo)
+            }
+            // Only for a 400: elsewhere the status says more.
+            for (code in listOf(401, 413, 429, 500)) assertEquals(MaiErrors.message(code, inner, "tok-123", null), server.failure(server.client(), code, inner).messageKo)
+            for (code in listOf(401, 413, 422, 429, 500)) assertFalse("오디오 형식을" in MaiErrors.message(code, inner, "tok-123", null))
+        }
+    }
+
     @Test fun azure() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"combinedPhrases":[{"text":"one two"}],"phrases":[{"speaker":3,"words":[{"text":"one","offsetMilliseconds":20,"durationMilliseconds":50}]},{"text":"two","offsetMilliseconds":90,"durationMilliseconds":30}]}"""))

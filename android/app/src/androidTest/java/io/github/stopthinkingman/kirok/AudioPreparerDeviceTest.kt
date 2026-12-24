@@ -35,6 +35,9 @@ class AudioPreparerDeviceTest {
     private val preparer = AudioPreparer(dir)
     private val made = File(context.cacheDir, "preparer-made").apply { deleteRecursively(); mkdirs() }
 
+    /** The copies of a conversion; they have a folder of their own in there. */
+    private fun left() = dir.walk().filter { it.isFile }.toList()
+
     @After fun clean() { dir.deleteRecursively(); made.deleteRecursively() }
 
     private fun source(f: File, mime: String) = AudioSource(f.name, mime, f.length(), open = { f.inputStream() })
@@ -57,7 +60,46 @@ class AudioPreparerDeviceTest {
     private suspend fun converted(f: File, mime: String, check: suspend (File, AudioSource) -> Unit) = preparer.withAudio(source(f, mime)) { a ->
         val out = File(made, "out.ogg").also { o -> a.open().use { i -> o.outputStream().use(i::copyTo) } }
         assertEquals("audio/ogg", a.mimeType)
+        assertPositions(out)
         check(out, a)
+    }
+
+    /**
+     * The pages themselves, read here and not with the app's own code: a player, the app's decoder and ffmpeg all read over the
+     * wrong positions that MAI refuses. The encoder of Android 16 QPR2 and later has to be tried, the ones before cannot show it.
+     * Returns the length in samples at 48 kHz.
+     */
+    private fun assertPositions(f: File): Long {
+        val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        var at = 0
+        var n = 0
+        var samples = 0L
+        var last = 0L
+        var flags = 0
+        while (at < b.capacity()) {
+            assertEquals("page $n", 0x5367674F, b.getInt(at)) // OggS
+            assertTrue("page $n follows the end", flags and 4 == 0)
+            flags = b.get(at + 5).toInt()
+            last = b.getLong(at + 6)
+            assertEquals(n, b.getInt(at + 18))
+            val lacing = List(b.get(at + 26).toInt() and 0xFF) { b.get(at + 27 + it).toInt() and 0xFF }
+            // Each packet is one frame of 20 ms, which is what Android's encoder makes.
+            if (n >= 2) samples += lacing.count { it < 255 } * 960
+            if (n >= 2 && flags and 4 == 0) assertEquals("the end of page $n is where its packets end", samples, last)
+            at += 27 + lacing.size + lacing.sum()
+            n++
+        }
+        assertEquals("the last page says so", 4, flags)
+        assertTrue("$last $samples", last in samples - 959..samples)
+        return last - (b.getShort(28 + 10).toInt() and 0xFFFF)
+    }
+
+    /** Down to a file whose first page with sound is its last. */
+    @Test fun shortSoundsKeepEverySample() = runBlocking {
+        for (n in listOf(3, 300, 2_400, 14_400, 43_200, 48_000, 240_009)) {
+            val f = wav("n$n.wav", 1, 16, ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN).apply { repeat(n) { putShort((9_000 * sin(2 * Math.PI * 440 * it / 48_000)).toInt().toShort()) } }.array())
+            converted(f, "audio/x-short") { out, _ -> assertEquals("$n", n / 3 * 3L, assertPositions(out)) }
+        }
     }
 
     @Test fun aLongRecordingKeepsItsLengthAndSound() = runBlocking {
@@ -76,7 +118,7 @@ class AudioPreparerDeviceTest {
             assertTrue("$before $stated", abs(stated - before) <= before * 0.01)
             assertEquals("minutes that sound different", emptyList<Int>(), far)
         }
-        assertEquals("nothing left behind", 0, dir.list()!!.size)
+        assertEquals("nothing left behind", 0, left().size)
     }
 
     private fun wav(name: String, format: Int, bits: Int, data: ByteArray): File = File(made, name).apply {
@@ -107,7 +149,7 @@ class AudioPreparerDeviceTest {
             val e = runCatching { preparer.withAudio(source(f, "audio/mp4")) { error("sent") } }.exceptionOrNull()
             report("${f.name}|$e")
             assertTrue("$e", e is EngineException && e.message!!.contains("주세요"))
-            assertEquals(0, dir.list()!!.size)
+            assertEquals(0, left().size)
         }
     }
 
@@ -115,12 +157,12 @@ class AudioPreparerDeviceTest {
         val long = File(context.filesDir, "e2e/long.m4a")
         assumeTrue("no recording", long.isFile)
         val run = async(Dispatchers.IO) { runCatching { preparer.withAudio(source(long, "audio/mp4")) { error("sent") } }.exceptionOrNull() }
-        while (dir.listFiles()!!.none { it.name.endsWith(".ogg") && it.length() > 0 }) delay(50)
+        while (left().none { it.name.endsWith(".ogg") && it.length() > 0 }) delay(50)
         run.cancel()
         run.join()
         val e = runCatching { run.await() }.fold({ it }, { it })
         report("cancelled|${e?.javaClass?.simpleName}")
         assertTrue("$e", e is CancellationException)
-        assertEquals(0, dir.list()!!.size)
+        assertEquals(0, left().size)
     }
 }

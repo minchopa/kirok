@@ -100,6 +100,7 @@ class AudioPreparerTest {
         assertEquals(listOf(0L, OpusFrames.SIZE.toLong()), sent.map { it.first })
         assertArrayEquals(ShortArray(OpusFrames.SIZE) { if (it < 3) 5 else 0 }, sent[1].second)
         assertEquals(2L * OpusFrames.SIZE, f.samples)
+        assertEquals("without the filling", OpusFrames.SIZE + 3L, f.sound)
         val exact = OpusFrames { _, _ -> }.apply { repeat(OpusFrames.SIZE) { append(1) } }
         assertTrue(exact.finish())
         assertEquals(OpusFrames.SIZE.toLong(), exact.samples)

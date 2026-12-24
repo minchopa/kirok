@@ -17,6 +17,8 @@ internal object MaiErrors {
     /** Between what the user is told and the server's own words, which come last. [clean] leaves no line break in them. */
     const val SERVER = "\n서버 응답: "
     private const val NOT_BILLED = "요금은 없는 것으로 처리했습니다."
+    /** OpenRouter's code for audio that the provider could not read; it may stand anywhere in the answer, also in JSON inside a text. */
+    private const val BAD_AUDIO = "invalid_audio"
     private const val OTHER_ENGINE = "다른 전사 엔진을 골라 주세요."
 
     /**
@@ -38,11 +40,16 @@ internal object MaiErrors {
             413 -> "오디오 파일이 너무 큽니다 ($code). $OTHER_ENGINE"
             429 -> "MAI가 요청이 많아 거절했습니다 ($code). $NOT_BILLED 잠시 뒤 다시 시도해 주세요."
             408 -> "MAI 서버가 제시간에 끝내지 못했습니다 ($code). $BILLED"
-            in 400..499 -> "MAI가 요청을 거절했습니다 ($code). $NOT_BILLED" + if (advice == null) " 되풀이되면 $OTHER_ENGINE" else ""
+            400 -> if (body == null || BAD_AUDIO !in body) refused(code, advice) else
+                "MAI가 이 녹음의 오디오 형식을 읽지 못했습니다 ($code). $NOT_BILLED 다시 보내도 같을 수 있으니 $OTHER_ENGINE"
+            in 400..499 -> refused(code, advice)
             else -> "MAI 서버 오류 ($code). $BILLED"
         }
         return listOfNotNull(text, advice).joinToString(" ") + server(body?.let { reason(it, key) })
     }
+
+    private fun refused(code: Int, advice: String?) =
+        "MAI가 요청을 거절했습니다 ($code). $NOT_BILLED" + if (advice == null) " 되풀이되면 $OTHER_ENGINE" else ""
 
     fun badResponse(body: String, key: String): String = "$BAD_RESPONSE $BILLED" + server(reason(body, key))
 

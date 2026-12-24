@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.network.stt
 
 import android.media.*
+import android.util.Log
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
 import io.github.stopthinkingman.kirok.util.MonoResampler
 import kotlinx.coroutines.*
@@ -12,18 +13,16 @@ import java.nio.ByteOrder
 import java.nio.ShortBuffer
 import kotlin.math.roundToInt
 
-class AudioPreparer(cache: File) {
+/** [encode] is for tests: it takes the place of [convert]. */
+class AudioPreparer(cache: File, private val encode: (suspend (File, File) -> Long)? = null) {
     private val temp = UploadTemp(cache)
 
     suspend fun <T> withAudio(source: AudioSource, send: suspend (AudioSource) -> T): T = withContext(Dispatchers.IO) {
         if (source.sizeBytes in 1..LIMIT) {
             val supported = when (source.mimeType) {
                 "audio/mpeg", "audio/flac", "audio/wav", "audio/x-wav" -> true
-                "audio/ogg", "audio/opus" -> source.open().buffered().use {
-                    val header = ByteArray(64)
-                    val size = it.read(header)
-                    size >= 36 && header.decodeToString().let { h -> h.startsWith("OggS") && "OpusHead" in h }
-                }
+                // Another app may have written it with the same broken positions: then it is converted like the rest.
+                "audio/ogg", "audio/opus" -> source.open().buffered().use { OggOpusCheck.refused(it) == null }
                 else -> false
             }
             if (supported) return@withContext send(source.anonymous())
@@ -37,7 +36,9 @@ class AudioPreparer(cache: File) {
                     source.open().use { from ->
                         input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { temp.usableSpace }) }
                     }
-                    convert(input, output)
+                    val samples = encode?.invoke(input, output) ?: convert(input, output)
+                    output.inputStream().buffered().use { OggOpusCheck.written(it, samples * (OggOpus.RATE / OpusFrames.RATE)) }
+                        ?.let { throw EngineException("$BROKEN ($it)") }
                 } finally { input.delete() }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
@@ -50,13 +51,14 @@ class AudioPreparer(cache: File) {
         } finally { output.delete() }
     }
 
-    /** Re-encodes the first audio track of [input] as 16 kHz mono Opus. Returns the number of samples written. */
+    /** Re-encodes the first audio track of [input] as 16 kHz mono Opus. Returns the number of samples of sound in it. */
     internal suspend fun convert(input: File, output: File): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
-        var muxer: MediaMuxer? = null
+        var opened: OutputStream? = null
         try {
+            val out = output.outputStream().buffered().also { opened = it }
             extractor.setDataSource(input.path)
             val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString("mime").orEmpty().startsWith("audio/") }
                 ?: throw EngineException(EMPTY)
@@ -70,8 +72,7 @@ class AudioPreparer(cache: File) {
             opus.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
             encoder.configure(opus, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
-            muxer = MediaMuxer(output.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
-            val sink = OpusSink(encoder, muxer, currentCoroutineContext().job)
+            val sink = OpusSink(encoder, out, currentCoroutineContext().job)
             val frames = OpusFrames(sink::queue)
             val info = MediaCodec.BufferInfo()
             var ended = false
@@ -103,29 +104,32 @@ class AudioPreparer(cache: File) {
                 decoder.releaseOutputBuffer(slot, false)
                 if (info.flags and EOS != 0) break
             }
-            // Nothing was encoded, so the muxer never started: stopping it would throw.
             if (!frames.finish()) throw EngineException(EMPTY)
-            sink.finish()
-            muxer.stop()
-            return frames.samples
+            sink.finish(frames.sound)
+            out.close()
+            return frames.sound
         } finally {
-            // Releasing a started muxer stops it, which may throw and would hide the first error or a cancellation.
             runCatching { decoder?.release() }
             runCatching { encoder?.release() }
-            runCatching { muxer?.release() }
+            runCatching { opened?.close() }
             runCatching { extractor.release() }
         }
     }
 
-    private class OpusSink(val codec: MediaCodec, val muxer: MediaMuxer, val job: Job) {
-        var track = -1
+    private class OpusSink(val codec: MediaCodec, val out: OutputStream, val job: Job) {
+        var config: ByteArray? = null
+        var writer: OggOpusWriter? = null
         var end = 0L
         val info = MediaCodec.BufferInfo()
 
-        fun finish() {
+        /** [sound]: samples that went in, without the filling of the last frame. */
+        fun finish(sound: Long) {
+            // The encoder gives everything back later than it came: silence pushes the end of the sound out.
+            val silence = ShortArray(OpusFrames.SIZE)
+            repeat(SILENT_FRAMES) { queue(silence, end) }
             put(null, end)
             while (!drain(10000)) job.ensureActive()
-            check(track >= 0) { "no output" }
+            checkNotNull(writer) { "no output" }.finish(sound * (OggOpus.RATE / OpusFrames.RATE))
         }
 
         fun queue(frame: ShortArray, start: Long) {
@@ -146,14 +150,24 @@ class AudioPreparer(cache: File) {
             }
         }
 
+        private fun start(): OggOpusWriter {
+            val skip = OggOpus.preSkip(config, OpusFrames.RATE)
+            Log.i("KirokOpus", "pre-skip ${skip.samples} by ${skip.how}")
+            return OggOpusWriter(out, skip.samples, OpusFrames.RATE).also { writer = it }
+        }
+
         fun drain(timeout: Long): Boolean {
             val slot = codec.dequeueOutputBuffer(info, timeout)
             if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                track = muxer.addTrack(codec.outputFormat)
-                muxer.start()
+                codec.outputFormat.getByteBuffer("csd-0")?.let { b -> config = ByteArray(b.remaining()).also { b.duplicate().get(it) } }
             } else if (slot >= 0) {
-                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0)
-                    muxer.writeSampleData(track, codec.getOutputBuffer(slot)!!, info)
+                if (info.size > 0) {
+                    val bytes = ByteArray(info.size)
+                    codec.getOutputBuffer(slot)!!.duplicate().apply { clear(); position(info.offset) }.get(bytes)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) config = config ?: bytes
+                    // The time in [info] is left alone: what it means depends on the version of the encoder.
+                    else (writer ?: start()).packet(bytes)
+                }
                 codec.releaseOutputBuffer(slot, false)
                 return info.flags and EOS != 0
             }
@@ -164,7 +178,10 @@ class AudioPreparer(cache: File) {
     companion object {
         private const val EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM
         private const val LIMIT = 25_000_000L
+        /** 80 ms: more than any delay of an Opus encoder. */
+        private const val SILENT_FRAMES = 4
         internal const val FAILED = "오디오 변환에 실패했습니다. 저장 공간을 확인하거나 Gemini를 선택해 주세요."
+        internal const val BROKEN = "변환한 오디오에 문제가 있어 보내지 않았습니다. 요금은 청구되지 않았습니다. 다른 전사 엔진을 골라 주세요."
         internal const val EMPTY = "녹음에 소리 데이터가 없어 전사할 수 없습니다. 파일을 확인해 주세요."
         internal const val UNSUPPORTED = "이 오디오 형식은 변환할 수 없습니다. Gemini를 선택해 주세요."
     }
@@ -198,9 +215,13 @@ internal class OpusFrames(private val send: (frame: ShortArray, start: Long) -> 
     private var count = 0
     var samples = 0L
         private set
+    /** [samples] without the silence that fills the last frame. */
+    var sound = 0L
+        private set
 
     fun append(sample: Short) {
         frame[count++] = sample
+        sound++
         if (count == SIZE) flush()
     }
 
