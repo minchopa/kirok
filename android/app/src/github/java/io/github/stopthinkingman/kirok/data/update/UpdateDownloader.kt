@@ -8,6 +8,9 @@ import okhttp3.Request
 import okhttp3.ResponseBody
 import java.io.File
 
+/** The whole file came, and it is not the one the release names. */
+class UpdateHashException : IllegalStateException("Check failed.")
+
 class UpdateDownloader(client: OkHttpClient = updateClient, private val bridge: AppSettings? = null) {
     private val http = client.newBuilder().followRedirects(false).build()
 
@@ -59,7 +62,7 @@ class UpdateDownloader(client: OkHttpClient = updateClient, private val bridge: 
                     val entry = Regex("""([a-fA-F0-9]{64})\s+\*?(?:\./)?${Regex.escape(release.name)}""")
                     body.string().lineSequence().mapNotNull { entry.matchEntire(it)?.groupValues?.get(1) }.single()
                 }
-                check(temp.inputStream().use(Hashing::sha256Hex).equals(expected, ignoreCase = true))
+                if (!temp.inputStream().use(Hashing::sha256Hex).equals(expected, ignoreCase = true)) throw UpdateHashException()
             }
             val apk = File(dir, "kirok-${release.version}.apk")
             check(temp.renameTo(apk))

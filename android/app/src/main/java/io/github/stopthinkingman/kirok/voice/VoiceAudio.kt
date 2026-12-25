@@ -6,6 +6,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import io.github.stopthinkingman.kirok.data.model.RecordingSource
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportStage
 import io.github.stopthinkingman.kirok.util.MonoResampler
 import java.nio.ByteOrder
 import kotlin.math.roundToLong
@@ -24,7 +26,10 @@ class VoiceAudio(private val context: Context) {
             else VoiceThresholds.CHANNEL_MIC
     }
 
-    fun extract(uri: String, startMs: Long, endMs: Long, source: RecordingSource): Clip {
+    fun extract(uri: String, startMs: Long, endMs: Long, source: RecordingSource): Clip =
+        ErrorReporter.during(ReportStage.AUDIO_DECODE) { decode(uri, startMs, endMs, source) }
+
+    private fun decode(uri: String, startMs: Long, endMs: Long, source: RecordingSource): Clip {
         require(endMs > startMs) { "empty span" }
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null

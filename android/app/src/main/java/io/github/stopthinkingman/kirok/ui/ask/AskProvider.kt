@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import io.github.stopthinkingman.kirok.ui.components.GtChip
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
@@ -18,7 +19,7 @@ enum class AskProvider(val label: String, val wire: String) {
 
 @Composable
 fun AskProviderChips(selected: AskProvider, onSelect: (AskProvider) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm), verticalAlignment = Alignment.CenterVertically) {
         AskProvider.entries.forEach { option ->
             GtChip(option.label, selected == option, onClick = { onSelect(option) })
         }

@@ -2,12 +2,15 @@ package io.github.stopthinkingman.kirok.ui.settings
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -21,10 +24,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.BuildConfig
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
@@ -34,6 +39,7 @@ import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
 import io.github.stopthinkingman.kirok.network.stt.ondevice.ModelState
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttModelSpec
+import io.github.stopthinkingman.kirok.ui.components.ButtonSize
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.components.GtBadge
 import io.github.stopthinkingman.kirok.ui.components.GtButton
@@ -99,7 +105,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
         }
     }
 
-    GtCard(Modifier.fillMaxWidth(), selected = isZero) {
+    val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
             Column(Modifier.weight(1f)) {
                 Text("API 비용 0원 모드", style = Gt.type.label)
@@ -123,6 +129,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
                 },
                 Modifier.fillMaxWidth(),
                 variant = ButtonVariant.Secondary,
+                size = ButtonSize.Lg,
             )
         } else {
             Spacer(Modifier.height(GtSpace.sm))
@@ -155,6 +162,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
             }
         }
     }
+    if (onboarding) GtCard(Modifier.fillMaxWidth(), selected = isZero, content = body) else SettingsCard(content = body)
 }
 
 @Composable
@@ -182,7 +190,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
     val korean = visible.filter { it.korean }
     val english = visible.filter { it.englishOnly }
     val selectedId = catalog.resolveModelId(s.sttOnDeviceModel, flavor)
-    var showEnglish by remember { mutableStateOf(false) }
+    var showEnglish by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<SttModelSpec?>(null) }
     var speakerSheet by remember { mutableStateOf(false) }
 
@@ -258,7 +266,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
             else "처음 내려받을 때만 인터넷을 쓰고, 전사는 인터넷 없이 동작해요.",
             style = Gt.type.supporting,
         )
-        korean.forEach { card(it) }
+        Column(Modifier.settingsAnchor("이 기기의 전사 모델"), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) { korean.forEach { card(it) } }
         if (english.isNotEmpty()) {
             TextButton(onClick = { showEnglish = !showEnglish }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                 Text(if (showEnglish) "영어 전용 모델 접기" else "영어 전용 모델 ${english.size}개 보기")
@@ -269,38 +277,48 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
             }
         }
         Spacer(Modifier.height(GtSpace.xs))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        SwitchLine("화자 분리", s.diarizeEnabled, { on -> scope.launch { repo.setOnDeviceDiarize(on) } }) {
+            Column {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.xs)) {
                     Text("화자 분리", style = Gt.type.body)
                     GtBadge("베타", Tone.WARNING)
                 }
             }
-            GtSwitch(s.diarizeEnabled, { on -> scope.launch { repo.setOnDeviceDiarize(on) } })
         }
         if (s.diarizeEnabled) {
             GtListRow(
                 "화자 수",
+                Modifier.settingsAnchor("화자 수"),
                 value = if (s.diarizeSpeakers == 0) "자동" else "${s.diarizeSpeakers}명",
                 chevron = true,
                 onClick = { speakerSheet = true },
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+            SwitchLine("긴 녹음 화자 분리는 충전 중에만", s.diarizeChargeOnlyLong, { on -> scope.launch { repo.setDiarizeChargeOnlyLong(on) } }) {
+                Column {
                     Text("긴 녹음 화자 분리는 충전 중에만", style = Gt.type.body)
                     Text("30분 이상 녹음은 글자 인식을 마친 뒤 충전기를 연결하면 화자를 나눕니다", style = Gt.type.supporting)
                 }
-                GtSwitch(s.diarizeChargeOnlyLong, { on -> scope.launch { repo.setDiarizeChargeOnlyLong(on) } })
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("충전 중에만 전사", style = Gt.type.body, modifier = Modifier.weight(1f))
-            GtSwitch(s.onDeviceChargeOnly, { on -> scope.launch { repo.setOnDeviceChargeOnly(on) } })
+        SwitchLine("충전 중에만 전사", s.onDeviceChargeOnly, { on -> scope.launch { repo.setOnDeviceChargeOnly(on) } }) {
+            Text("충전 중에만 전사", style = Gt.type.body)
         }
         Text(
             "모델은 이 기기에만 저장됩니다.",
             style = Gt.type.supporting,
         )
+    }
+}
+
+/** Text and switch that toggle together; [anchor] is the name search knows it by. */
+@Composable
+private fun SwitchLine(anchor: String, checked: Boolean, onChange: (Boolean) -> Unit, text: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().settingsAnchor(anchor).heightIn(min = GtSpace.touch).toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).padding(end = GtSpace.sm)) { text() }
+        GtSwitch(checked, null)
     }
 }
 

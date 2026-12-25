@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.ui.detail
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import io.github.stopthinkingman.kirok.ui.ask.AskProvider
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
 import io.github.stopthinkingman.kirok.data.budget.WifiWait
@@ -353,6 +356,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
                 // Last-moment gate in the client: this batch was not sent; finished batches stay saved.
                 _events.tryEmit(DetailEvent.Message(WifiWait.POLISH_PAUSED))
             } catch (e: Exception) {
+                ReportCodes.bridge(e).let { ErrorReporter.report(ReportDomain.CORRECT, it.code, it.httpStatus, e) }
                 _events.tryEmit(DetailEvent.Message("정리를 멈췄습니다 · 다시 누르면 이어서 합니다 (${AskErrors.messageKo(e)})"))
             } finally {
                 polishProgress.value = null
@@ -438,6 +442,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             } catch (e: io.github.stopthinkingman.kirok.network.bridge.BridgeException.WifiOnlyHold) {
                 _events.tryEmit(DetailEvent.Message(WifiWait.CORRECT_PAUSED))
             } catch (e: Exception) {
+                ReportCodes.bridge(e).let { ErrorReporter.report(ReportDomain.CORRECT, it.code, it.httpStatus, e) }
                 _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.correct.CorrectRules.errorMessage(AskErrors.messageKo(e))))
             } finally {
                 correctProgress.value = null
@@ -698,6 +703,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ReportCodes.bridge(e).let { ErrorReporter.report(ReportDomain.ASK, it.code, it.httpStatus, e) }
                 askState.value = AskState.Failed(q, AskErrors.messageKo(e))
             }
         }

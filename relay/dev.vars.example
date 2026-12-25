@@ -1,0 +1,5 @@
+# Copy to .dev.vars, which git ignores, for `wrangler dev`. Only with a key made for trying: the key of the deployed App
+# goes to Cloudflare with `wrangler secret put` and into no file.
+GH_APP_ID=
+GH_INSTALLATION_ID=
+GH_PRIVATE_KEY=

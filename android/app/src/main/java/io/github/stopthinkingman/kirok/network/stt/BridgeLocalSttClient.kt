@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.network.stt
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.gemini.*
 import io.github.stopthinkingman.kirok.network.SendGate
@@ -31,14 +33,15 @@ class BridgeLocalSttClient(
                 if (delete && (it.isSuccessful || it.code in listOf(404, 405))) return JsonObject(emptyMap())
                 val raw = it.body!!.string()
                 if (!it.isSuccessful) {
-                    if (raw.contains("transcribe_disabled")) throw EngineException(LOCAL_DISABLED, true)
+                    if (raw.contains("transcribe_disabled")) throw EngineException(LOCAL_DISABLED, true, code = it.code, reportCode = ReportCode.TRANSCRIBE_DISABLED)
                     if (it.code in listOf(404, 405) && path.startsWith("transcribe/")) throw MissingJob()
-                    throw EngineException("PC 브리지 전사 오류 (" + it.code + ")", it.code >= 500 || it.code == 429)
+                    throw EngineException("PC 브리지 전사 오류 (" + it.code + ")", it.code >= 500 || it.code == 429,
+                        code = it.code, reportCode = ReportCodes.pcTranscribe(it.code, raw))
                 }
                 return Json.parseToJsonElement(raw).jsonObject
             }
         } catch (e: WifiOnlyHoldException) { throw e
-        } catch (_: IOException) { throw EngineException(LOCAL_DISABLED, true) }
+        } catch (e: IOException) { throw EngineException(LOCAL_DISABLED, true, cause = e, reportCode = ReportCode.OFFLINE) }
     }
 
     class MissingJob : Exception()
@@ -49,7 +52,7 @@ class BridgeLocalSttClient(
     suspend fun submit(uuid: String, audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript {
         val caps = send("health")["capabilities"]
         onHealth(caps)
-        if ((caps as? JsonObject)?.str("transcribe") != "true") throw EngineException(LOCAL_DISABLED, true)
+        if ((caps as? JsonObject)?.str("transcribe") != "true") throw EngineException(LOCAL_DISABLED, true, reportCode = ReportCode.TRANSCRIBE_DISABLED)
         val meta = buildJsonObject {
             put("idempotency_key", uuid); put("language", "ko"); put("duration_ms", options.durationMs)
         }
@@ -67,11 +70,12 @@ class BridgeLocalSttClient(
         repeat(160) {
             when (data.str("status")) {
                 "queued", "running" -> { delay(3000); data = send("transcribe/$uuid") }
-                "failed" -> throw EngineException("PC 로컬 전사에 실패했습니다. 브리지 설정을 확인해 주세요.")
+                "failed" -> throw EngineException("PC 로컬 전사에 실패했습니다. 브리지 설정을 확인해 주세요.",
+                    reportCode = ReportCodes.pcJob(data.str("error_code")))
                 else -> return parseStt(data, id)
             }
         }
-        throw EngineException("PC에서 전사 중입니다. 잠시 후 다시 확인합니다.", true)
+        throw EngineException("PC에서 전사 중입니다. 잠시 후 다시 확인합니다.", true, reportCode = ReportCode.STILL_RUNNING)
     }
 
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript {

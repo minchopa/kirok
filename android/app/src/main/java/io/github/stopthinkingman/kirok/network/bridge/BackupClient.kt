@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.network.bridge
 
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.backup.BackupFormat
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
@@ -192,7 +193,7 @@ class BackupClient(
             val tmp = File(dest.parentFile, dest.name + ".part")
             val md = MessageDigest.getInstance("SHA-256")
             resp.body!!.byteStream().use { s -> tmp.outputStream().use { out -> copyDigest(s, out, md, BackupFormat.MAX_UNIT_BYTES) } }
-            if (with(BackupFormat) { md.digest().hex() } != sha) { tmp.delete(); throw BridgeException.Protocol("hash_mismatch") }
+            if (with(BackupFormat) { md.digest().hex() } != sha) { tmp.delete(); throw BridgeException.Protocol("hash_mismatch", ReportCode.HASH_MISMATCH) }
             if (!tmp.renameTo(dest)) { dest.delete(); tmp.renameTo(dest) }
         }
     }
@@ -225,7 +226,7 @@ class BackupClient(
             java.io.FileOutputStream(part, append).use { out ->
                 resp.body!!.byteStream().use { s -> copyDigest(s, out, md, cap - (if (append) have else 0)) }
             }
-            if (with(BackupFormat) { md.digest().hex() } != sha) { part.delete(); throw BridgeException.Protocol("hash_mismatch") }
+            if (with(BackupFormat) { md.digest().hex() } != sha) { part.delete(); throw BridgeException.Protocol("hash_mismatch", ReportCode.HASH_MISMATCH) }
             if (!part.renameTo(dest)) { dest.delete(); part.renameTo(dest) }
         }
     }
@@ -241,7 +242,7 @@ class BackupClient(
         while (true) {
             val n = input.read(buf); if (n < 0) break
             total += n
-            if (total > cap) throw BridgeException.Protocol("too_large")
+            if (total > cap) throw BridgeException.Protocol("too_large", ReportCode.TOO_LARGE)
             md.update(buf, 0, n); out.write(buf, 0, n)
         }
     }

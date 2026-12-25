@@ -38,7 +38,7 @@ fun TemplatesScreen(settings: AppSettings, back: () -> Unit) {
                 if (mine.isEmpty()) GtListRow("아직 없습니다", subtitle = "새로 만들거나 내장 템플릿을 복제하세요")
                 mine.forEach { t -> GtListRow(t.name, subtitle = t.instructions.take(60), icon = GtIcons.notes, chevron = true, onClick = { editing = t }) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GtButton("새 템플릿", { creating = true }, enabled = mine.size < SummaryTemplateEntity.MAX_TEMPLATES)
                 GtButton("붙여 넣어 가져오기", { importing = true }, variant = ButtonVariant.Secondary, enabled = mine.size < SummaryTemplateEntity.MAX_TEMPLATES)
             }

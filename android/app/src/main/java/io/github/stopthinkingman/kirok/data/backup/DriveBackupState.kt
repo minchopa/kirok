@@ -47,6 +47,8 @@ data class DriveBackupState(
         val plainSize: Long = 0L,
         /** Audio folder the session was started in (dropped when it is no longer the live audio folder). */
         val parent: String? = null,
+        /** Prepared by "지금 백업" while automatic backup was off: only the next "지금 백업" goes on with it. */
+        val byHand: Boolean = false,
     ) {
         override fun toString(): String = "PendingAudio(sha=$sha, keyId=$keyId, size=$size, hasSession=${!sessionUri.isNullOrBlank()})"
     }

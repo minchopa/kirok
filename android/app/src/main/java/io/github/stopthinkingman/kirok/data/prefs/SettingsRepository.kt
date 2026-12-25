@@ -145,6 +145,10 @@ class SettingsRepository internal constructor(
         val GDRIVE_ACCOUNT = stringPreferencesKey("enc_gdrive_account")
         val SUMMARY_HOLD = stringPreferencesKey("summary_hold")
         val SEARCH_EXTRA_V1 = booleanPreferencesKey("search_extra_v1")
+        // ---- v0.12.0 error reports: the consent belongs to this phone and is never restored
+        val ERROR_REPORT = booleanPreferencesKey("error_report_enabled")
+        val ERROR_REPORT_AT = longPreferencesKey("error_report_consent_at")
+        val ERROR_REPORT_VER = intPreferencesKey("error_report_consent_ver")
     }
 
     /** Set by the app graph: a restorable setting changed → global backup mark (recordingId 0, §2.5). */
@@ -260,6 +264,9 @@ class SettingsRepository internal constructor(
             gdriveNeedsReconnect = this[K.GDRIVE_NEEDS_RECONNECT] ?: false,
             gdriveIntroShown = this[K.GDRIVE_INTRO] ?: false,
             gdriveLastFp = this[K.GDRIVE_LAST_FP].orEmpty(),
+            errorReportEnabled = this[K.ERROR_REPORT] ?: false,
+            errorReportConsentAtMs = this[K.ERROR_REPORT_AT] ?: 0L,
+            errorReportConsentVersion = this[K.ERROR_REPORT_VER] ?: 0,
             gdriveAccount = secret(K.GDRIVE_ACCOUNT),
             searchExtraV1 = this[K.SEARCH_EXTRA_V1] ?: false,
         )
@@ -289,13 +296,32 @@ class SettingsRepository internal constructor(
         store.edit { if ((it[K.INSTALL_TS] ?: 0L) == 0L) it[K.INSTALL_TS] = firstInstallMs }
     }
 
-    suspend fun setConsent(given: Boolean, nowMs: Long = System.currentTimeMillis()) =
-        store.edit {
-            it[K.CONSENT] = given
-            it[K.TARGETS] = if (given) setOf("gemini") else emptySet()
-            it[K.CONSENT_AT] = if (given) nowMs else 0
-            if (!given) it[K.ONBOARDING] = false
+    suspend fun setConsent(given: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        val save: suspend () -> Unit = {
+            store.edit {
+                it[K.CONSENT] = given
+                it[K.TARGETS] = if (given) setOf("gemini") else emptySet()
+                it[K.CONSENT_AT] = if (given) nowMs else 0
+                if (!given) { it[K.ONBOARDING] = false; it.errorReportsOff() }
+            }
         }
+        if (given) save() else onConsentWithdrawn(save)
+    }
+
+    /** Set by the app graph: error reports go with the consent. They are off before the settings are saved, which it has to do. */
+    @Volatile var onConsentWithdrawn: suspend (save: suspend () -> Unit) -> Unit = { it() }
+
+    /** Only for [io.github.stopthinkingman.kirok.report.ReportConsent]. */
+    suspend fun turnErrorReportsOn(nowMs: Long, version: Int) =
+        store.edit { it[K.ERROR_REPORT] = true; it[K.ERROR_REPORT_AT] = nowMs; it[K.ERROR_REPORT_VER] = version }
+
+    suspend fun turnErrorReportsOff() = store.edit { it.errorReportsOff() }
+
+    private fun androidx.datastore.preferences.core.MutablePreferences.errorReportsOff() {
+        this[K.ERROR_REPORT] = false
+        remove(K.ERROR_REPORT_AT)
+        remove(K.ERROR_REPORT_VER)
+    }
 
     /** v3 one-shot migrations outside Room (§9.2). Detection and auto upload stay closed until sources are migrated. */
     suspend fun setSourcesMigrated(v: Boolean) = store.edit { it[K.SOURCES_MIGRATED] = v }

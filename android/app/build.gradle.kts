@@ -9,6 +9,15 @@ plugins {
 }
 
 val shippedAbis = listOf("arm64-v8a", "armeabi-v7a")
+// Names the commit in error reports; scripts/build-github-apks.sh refuses to build a release from changed files.
+val gitSha = providers.exec {
+    commandLine("git", "rev-parse", "--short=12", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().ifEmpty { "0000000" } }.get()
+// Where error reports go. There is no relay yet: with "" the app does not offer them and sends nothing.
+val reportRelay = ""
+// The relay for tests, only in the perf build of the GitHub edition and only with -Pkirok.reportStaging=true.
+val reportStaging = "https://kirok-report-staging.minchopa.workers.dev/v1/report".takeIf { findProperty("kirok.reportStaging") == "true" }.orEmpty()
 val abiSplit = (findProperty("kirok.abiSplit") as String?)?.toBoolean() == true
 
 android {
@@ -20,11 +29,14 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.11.2"
+        versionCode = 24
+        versionName = "0.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        // Empty here; the GitHub edition gets its address by variant (androidComponents below).
+        buildConfigField("String", "ERROR_REPORT_URL", "\"\"")
         // GitHub APKs are split per ABI with -Pkirok.abiSplit=true (scripts/build-github-apks.sh); every other build
         // (debug, Play AAB) keeps one artifact with both ABIs. AGP rejects ndk.abiFilters together with ABI splits.
         if (!abiSplit) {
@@ -50,11 +62,13 @@ android {
         create("github") {
             dimension = "distribution"
             buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
+            buildConfigField("boolean", "ENABLE_ERROR_REPORT", "true")
             buildConfigField("String", "GITHUB_REPO", "\"minchopa/kirok\"")
         }
         create("play") {
             dimension = "distribution"
             buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
+            buildConfigField("boolean", "ENABLE_ERROR_REPORT", "false")
             buildConfigField("String", "GITHUB_REPO", "\"\"")
         }
     }
@@ -117,6 +131,15 @@ android {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/previous-compilation-data.bin")
         // The static-link sherpa AAR carries an x86 libonnxruntime.so too; x86 is not a shipped ABI.
         jniLibs.pickFirsts += "lib/x86/libonnxruntime.so"
+    }
+}
+
+// By variant: a field of the build type "release" would reach the Play edition too, and "perf", which is made from it.
+androidComponents {
+    for ((buildType, address) in mapOf("release" to reportRelay, "perf" to reportStaging)) {
+        onVariants(selector().withFlavor("distribution" to "github").withBuildType(buildType)) {
+            it.buildConfigFields.put("ERROR_REPORT_URL", com.android.build.api.variant.BuildConfigField("String", "\"$address\"", null))
+        }
     }
 }
 

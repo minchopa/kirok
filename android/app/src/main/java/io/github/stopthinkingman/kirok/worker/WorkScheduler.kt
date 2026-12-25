@@ -136,7 +136,7 @@ object WorkScheduler {
      * every connected network, so the Wi-Fi itself meets this whatever the VPN reports, and even when it is not the route
      * ([WifiKick.fires]). Otherwise the system's JobScheduler decides, and the 15-minute pass is the safety net.
      */
-    private fun kickConstraints(need: WifiKick.Need): Constraints = when (need) {
+    internal fun kickConstraints(need: WifiKick.Need): Constraints = when (need) {
         WifiKick.Need.UNMETERED -> Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
         WifiKick.Need.WIFI -> Constraints.Builder().setRequiredNetworkRequest(
             NetworkRequest.Builder()
@@ -152,7 +152,7 @@ object WorkScheduler {
     }
 
     /** [minDelayMs]: past the current run. REPLACE: the kick only enqueues a queue, and the needed network may have changed. */
-    private inline fun <reified W : CoroutineWorker> scheduleKick(context: Context, name: String, wifiOnly: Boolean, minDelayMs: Long = 0) {
+    internal inline fun <reified W : CoroutineWorker> scheduleKick(context: Context, name: String, wifiOnly: Boolean, minDelayMs: Long = 0) {
         val need = WifiKick.need(wifiOnly)
         val req = OneTimeWorkRequestBuilder<W>()
             .setConstraints(kickConstraints(need))
@@ -261,6 +261,10 @@ object WorkScheduler {
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(spec.name, spec.policy, req)
     }
+
+    /** Disconnected: the run that is on its way stops too. */
+    fun cancelDriveBackup(context: Context) =
+        WorkManager.getInstance(context).run { listOf(GDRIVE_BACKUP, GDRIVE_FOLLOWUP, GDRIVE_WIFI_KICK).forEach { cancelUniqueWork(it) } }
 
     /** Edits made during a run / the 8-minute continuation: a separate name so the running worker is not replaced. */
     fun scheduleDriveFollowUp(context: Context, delayMs: Long = GDRIVE_BACKUP_DELAY_MS) {

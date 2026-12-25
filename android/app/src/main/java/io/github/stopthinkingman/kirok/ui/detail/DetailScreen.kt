@@ -54,6 +54,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
@@ -288,18 +291,31 @@ fun DetailScreen(
             ExtendedFloatingActionButton({ ask("") }, containerColor = Gt.colors.accent, contentColor = Gt.colors.onAccent) { Text("✦ AI에게 질문") }
     }) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-        val cramped = maxHeight < DetailUiRules.CRAMPED_DP.dp
-        val headerMax = maxHeight * 0.4f
+        val cramped = DetailUiRules.cramped(maxHeight.value, LocalDensity.current.fontScale)
+        val page = rememberScrollState()
+        val viewport = maxHeight
+        // Up: first the header leaves, then the tab scrolls. Down: the tab first, as nested scrolling does by itself.
+        val headerFirst = remember(page) { object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (available.y < 0) Offset(0f, -page.dispatchRawDelta(-available.y)) else Offset.Zero
+        } }
+        // A line that was jumped to, a search or a running playback is about the tab, not about the header.
+        LaunchedEffect(cramped, jump, findOpen, playing) { if (cramped && (jump != null || findOpen || playing)) page.animateScrollTo(page.maxValue) }
+        val tight = maxWidth / LocalDensity.current.fontScale < 300.dp
         val stripMax = maxHeight * 0.3f
-        Column(Modifier.fillMaxSize().then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
-            Column(Modifier.then(if (cramped) Modifier.heightIn(max = headerMax).verticalScroll(rememberScrollState()) else Modifier).padding(horizontal = 16.dp)) {
-                if (edited == null) Text(title, Modifier.clickable { edited = title }, style = Gt.type.h2, maxLines = 1)
+        val tabs: @Composable () -> Unit = { GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it }, if (cramped) Modifier else Modifier.padding(horizontal = 16.dp)) }
+        Column(Modifier.fillMaxSize().then(if (cramped) Modifier.verticalScroll(page) else Modifier).then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                if (edited == null) Text(title, Modifier.clickable { edited = title }, style = Gt.type.h2, maxLines = if (tight) 3 else 1, overflow = TextOverflow.Ellipsis)
                 else OutlinedTextField(edited.orEmpty(), { edited = it }, singleLine = true, trailingIcon = {
                     GtIconButton(GtIcons.check, "제목 저장", { vm.setTitle(edited.orEmpty()); edited = null })
                 })
+                if (tab == 1 && cramped) tabs()
                 if (tab != 1) {
                     if (canAsk && askInHeader) AssistChip({ ask("") }, { Text("✦ AI에게 질문") })
                     Text(listOfNotNull(export.typeLabel, Format.date(Format.recordedMs(r)), Format.duration(r.durationMs)).joinToString(" · "), style = Gt.type.caption)
+                    // On a low screen the tabs come before what may be scrolled for.
+                    if (cramped) tabs()
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         val collections by vm.collections.collectAsState()
                         AssistChip({ sheet = "collection" }, { Text("📁 " + (collections.firstOrNull { it.id == r.collectionId }?.name ?: "미분류")) })
@@ -329,7 +345,7 @@ fun DetailScreen(
                     }
                 }
             }
-            GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it }, Modifier.padding(horizontal = 16.dp))
+            if (!cramped) tabs()
             val wifiWaiting by vm.wifiWaiting.collectAsState()
             val canRestart by vm.canRestart.collectAsState()
             // A long reason (what a server said) would push the button and the tab itself off a small screen.
@@ -343,6 +359,7 @@ fun DetailScreen(
             else if (tab != 0) Column(Modifier.heightIn(max = stripMax).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) { strip() }
             if (d.transcript != null && !settings.bridgeConfigured)
                 TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
+            Column(if (cramped) Modifier.height(viewport).nestedScroll(headerFirst) else Modifier.weight(1f)) {
             when (tab) {
                 0 -> SummaryTab(r.id, summary, DetailUiRules.noSummary(why != null, r.stateReason, d.transcript != null), r.userNote, vm, chips, selectedChip, moments, effective,
                     hasTimedTranscript = hasTimedTranscript,
@@ -367,6 +384,7 @@ fun DetailScreen(
                     guessMode = guessMode, onGuessMode = { guessMode = it },
                     polishMode = polishMode, onPolishMode = { polishMode = it },
                 ) { jump = null }
+            }
             }
         }
         }
@@ -546,8 +564,10 @@ private fun SummaryTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     GtIcon(GtIcons.edit, null, tint = Gt.colors.textSecondary, size = 20.dp)
-                    Text("직접 작성", style = Gt.type.supporting, modifier = Modifier.weight(1f))
-                    Text("메모 $memoCount · 표시 $markCount", style = Gt.type.caption, color = Gt.colors.textSecondary)
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("직접 작성", Modifier.align(Alignment.CenterVertically), style = Gt.type.supporting)
+                        Text("메모 $memoCount · 표시 $markCount", Modifier.align(Alignment.CenterVertically), style = Gt.type.caption, color = Gt.colors.textSecondary)
+                    }
                     GtIcon(if (directOpen) GtIcons.expandLess else GtIcons.expandMore, null, tint = Gt.colors.textSecondary, size = 22.dp)
                 }
             }

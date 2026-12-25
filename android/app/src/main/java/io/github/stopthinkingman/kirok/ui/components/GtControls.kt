@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.ui.theme.GtMotion
@@ -60,6 +63,7 @@ import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 enum class ButtonVariant { Primary, Secondary, Ghost, Destructive }
 enum class ButtonSize(val height: Dp) { Sm(36.dp), Md(44.dp), Lg(52.dp) }
 
+/** The button grows with a long label, a narrow pane or a large font instead of cutting the text. */
 @Composable
 fun GtButton(
     text: String,
@@ -81,18 +85,18 @@ fun GtButton(
     val active = enabled && !loading
     Row(
         modifier
-            .height(size.height)
+            .heightIn(min = size.height)
             .clip(GtShapes.element)
             .background(if (enabled) bg else if (variant == ButtonVariant.Ghost) Color.Transparent else c.bgMuted)
             .clickable(enabled = active, role = Role.Button, onClick = onClick)
-            .padding(horizontal = if (variant == ButtonVariant.Ghost) GtSpace.sm else GtSpace.lg),
+            .padding(horizontal = if (variant == ButtonVariant.Ghost) GtSpace.sm else GtSpace.lg, vertical = GtSpace.s6),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(GtSpace.sm, Alignment.CenterHorizontally),
     ) {
         val tint = if (enabled) fg else c.textDisabled
         if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = tint, strokeWidth = 2.dp)
         else leadingIcon?.let { GtIcon(it, null, tint = tint, size = 20.dp) }
-        Text(text, style = Gt.type.label, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = Gt.type.label, color = tint, textAlign = TextAlign.Center)
     }
 }
 
@@ -128,14 +132,17 @@ fun GtIconButton(
 @Composable
 fun GtSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = Gt.colors
-    BoxWithConstraints(modifier.fillMaxWidth().height(40.dp).clip(GtShapes.full).background(c.bgMuted).padding(3.dp)) {
+    // One size for all pieces: smaller only when a label would be cut off at this width and font scale.
+    val style = Gt.type.label.copy(fontSize = Gt.type.supporting.fontSize)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val sizes = remember(options, style, density) { options.map { measurer.measure(it, style, maxLines = 1, softWrap = false).size } }
+    val height = maxOf(40.dp, with(density) { (sizes.maxOfOrNull { it.height } ?: 0).toDp() } + 10.dp)
+    BoxWithConstraints(modifier.fillMaxWidth().height(height).clip(GtShapes.full).background(c.bgMuted).padding(3.dp)) {
         val segW = maxWidth / options.size.coerceAtLeast(1)
         val x by animateDpAsState(segW * selected, GtMotion.medium(), label = "segment")
-        // One size for all pieces: smaller only when a label would be cut off at this width and font scale.
-        val style = Gt.type.label.copy(fontSize = Gt.type.supporting.fontSize)
-        val measurer = rememberTextMeasurer()
-        val widest = remember(options, style, LocalDensity.current) { options.maxOfOrNull { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width } ?: 0 }
-        val room = with(LocalDensity.current) { (segW - 6.dp).toPx() }
+        val widest = sizes.maxOfOrNull { it.width } ?: 0
+        val room = with(density) { (segW - 6.dp).toPx() }
         val fitted = if (widest <= room || room <= 0) style else style.copy(fontSize = style.fontSize * (room / widest))
         Box(
             Modifier.offset(x = x).width(segW).fillMaxHeight()
@@ -173,7 +180,7 @@ fun GtChip(
     val c = Gt.colors
     val fg = if (selected) c.textAccent else c.textSecondary
     Row(
-        modifier.height(32.dp).clip(GtShapes.full)
+        modifier.heightIn(min = 32.dp).clip(GtShapes.full)
             .background(if (selected) c.accentMuted else c.bgMuted)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .semantics { this.selected = selected }
@@ -202,7 +209,7 @@ fun GtSearchField(
 ) {
     val c = Gt.colors
     Row(
-        modifier.fillMaxWidth().height(48.dp).clip(GtShapes.full).background(c.bgMuted).padding(start = 14.dp, end = 4.dp),
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(GtShapes.full).background(c.bgMuted).padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GtIcon(GtIcons.search, null, tint = c.textSecondary, size = 22.dp)
@@ -214,7 +221,7 @@ fun GtSearchField(
                 textStyle = Gt.type.body.copy(color = c.textPrimary),
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth().then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder }.then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
             )
         }
         if (value.isNotEmpty()) GtIconButton(GtIcons.close, "검색어 지우기", { onValueChange("") }, tint = c.textSecondary, iconSize = 20.dp)
@@ -244,7 +251,7 @@ fun GtTextField(
         label?.let { Text(it, style = Gt.type.supporting.copy(fontWeight = io.github.stopthinkingman.kirok.ui.theme.GtType.W500), color = c.textSecondary) }
         val borderColor = when { isError -> c.error; focused -> c.accent; else -> c.borderControl }
         Box(
-            Modifier.fillMaxWidth().then(if (singleLine) Modifier.height(GtSpace.controlLg) else Modifier)
+            Modifier.fillMaxWidth().then(if (singleLine) Modifier.heightIn(min = GtSpace.controlLg) else Modifier)
                 .clip(GtShapes.element).background(c.bgCard)
                 .border(if (focused || isError) 2.dp else 1.dp, borderColor, GtShapes.element)
                 .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 12.dp),
@@ -266,12 +273,19 @@ fun GtTextField(
     }
 }
 
+/** The title of the row around a switch: a screen reader stops at the switch by itself and must say what it is for. */
+val LocalRowTitle = compositionLocalOf<String?> { null }
+
+/** Names a check box after the row it stands in. */
+@Composable
+fun Modifier.namedByRow(): Modifier = LocalRowTitle.current?.let { name -> semantics { contentDescription = name } } ?: this
+
 @Composable
 fun GtSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
     val c = Gt.colors
     val on = io.github.stopthinkingman.kirok.ui.theme.LocalSwitchOnColor.current ?: c.accent
     Switch(
-        checked, onCheckedChange, enabled = enabled,
+        checked, onCheckedChange, if (onCheckedChange != null) Modifier.namedByRow() else Modifier, enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = c.onAccent, checkedTrackColor = on, checkedBorderColor = on,
             uncheckedThumbColor = c.bgSurface, uncheckedTrackColor = c.borderEmphasized, uncheckedBorderColor = c.borderEmphasized,

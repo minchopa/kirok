@@ -8,6 +8,8 @@ import android.provider.DocumentsContract
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,8 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -55,18 +55,17 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveException
 import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.theme.Gt
-import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBanner
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtButton
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
-import io.github.stopthinkingman.kirok.ui.components.GtListGroup
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
-import io.github.stopthinkingman.kirok.ui.components.GtScaffold
-import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.ui.components.GtTextField
 import io.github.stopthinkingman.kirok.ui.components.Tone
-import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
+import io.github.stopthinkingman.kirok.ui.settings.SettingsGroup
+import io.github.stopthinkingman.kirok.ui.settings.SettingsPage
+import io.github.stopthinkingman.kirok.ui.settings.SettingsRow
+import io.github.stopthinkingman.kirok.ui.settings.SettingsSwitchRow
 import io.github.stopthinkingman.kirok.worker.BackupWorker
 import io.github.stopthinkingman.kirok.worker.DriveBackupWorker
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
@@ -76,9 +75,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Settings > 백업 및 복원 (BACKUP_PLAN §6.2). Numbers and states only; no internal terms. */
+/** Settings > 백업 및 복원 (BACKUP_PLAN §6.2). Numbers and states only; no internal terms. [onBack] is null in the right pane. */
 @Composable
-fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
+fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     val context = LocalContext.current
     val g = context.graph
     val repo = g.settings
@@ -292,7 +291,9 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
             scope.launch {
                 runCatching { g.driveAuth.disconnect() }
                 repo.clearGdriveState()
-                withContext(Dispatchers.IO) { java.io.File(context.filesDir, "gdrive").deleteRecursively() }
+                WorkScheduler.cancelDriveBackup(context)
+                // Not of this screen: it waits until an upload that is on its way has stopped.
+                (context.applicationContext as io.github.stopthinkingman.kirok.KirokApp).appScope.launch { runCatching { g.backup.forgetDrive() } }
                 say("Google Drive 연결을 해제했습니다")
             }
         }, { driveDisconnectConfirm = false },
@@ -462,174 +463,161 @@ fun BackupScreen(settings: AppSettings, onBack: () -> Unit) {
         }
     }
 
-    GtScaffold("백업 및 복원", snackbarHostState = messages, navigationIcon = { GtBackButton(onBack) }) { padding ->
-        Column(Modifier.padding(padding).gtContentWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            if (interrupted) {
-                GtBanner("복원이 중단되었습니다. 다시 시도해 주세요", tone = Tone.WARNING)
-                LaunchedEffect(Unit) { (context.applicationContext as KirokApp).restoreInterrupted = false }
+    SettingsPage("백업 및 복원", onBack, messages) {
+        if (interrupted) {
+            GtBanner("복원이 중단되었습니다. 다시 시도해 주세요", tone = Tone.WARNING)
+            LaunchedEffect(Unit) { (context.applicationContext as KirokApp).restoreInterrupted = false }
+        }
+        val caps = settings.bridgeCapabilities
+        val pcAvailable = settings.bridgeConfigured && caps.backup
+        SettingsGroup(
+            header = "PC 백업",
+            footer = when {
+                !settings.bridgeConfigured -> "PC 브리지를 먼저 연결해 주세요."
+                !caps.backup -> "PC 브리지에서 백업을 켜 주세요(config.yaml의 backup.enabled). kirok-bridge 0.5.0 이상이 필요합니다."
+                else -> "녹음이 끝나거나 바뀌면 몇 분 안에 PC로 백업합니다. Wi‑Fi 전용 설정을 따릅니다."
+            },
+        ) {
+            SettingsSwitchRow("PC 백업", settings.backupPcEnabled && pcAvailable, { on ->
+                if (on && !settings.backupPcIntroShown) intro = true
+                else scope.launch { repo.setBackupPcEnabled(on); if (on) WorkScheduler.enqueueBackup(context) }
+            }, subtitle = lastBackupText(context, settings), enabled = pcAvailable)
+            if (settings.backupPcEnabled && pcAvailable) {
+                SettingsSwitchRow("원본 오디오도 백업", settings.backupAudio && caps.backupAudio,
+                    { scope.launch { repo.setBackupAudio(it); if (it) WorkScheduler.enqueueBackup(context) } }, enabled = caps.backupAudio,
+                    subtitle = if (caps.backupAudio) audioEstimate?.let { "예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "계산 중…" else "PC 브리지에서 오디오 백업이 꺼져 있습니다")
+                if (settings.backupAudio && caps.backupAudio) SettingsSwitchRow("오디오는 Wi‑Fi에서만", settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
+                SettingsRow("지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
             }
-            val caps = settings.bridgeCapabilities
-            val pcAvailable = settings.bridgeConfigured && caps.backup
-            GtListGroup(
-                title = "PC 백업",
-                footer = when {
-                    !settings.bridgeConfigured -> "PC 브리지를 먼저 연결해 주세요."
-                    !caps.backup -> "PC 브리지에서 백업을 켜 주세요(config.yaml의 backup.enabled). kirok-bridge 0.5.0 이상이 필요합니다."
-                    else -> "녹음이 끝나거나 바뀌면 몇 분 안에 PC로 백업합니다. Wi‑Fi 전용 설정을 따릅니다."
-                },
-            ) {
-                GtListRow("PC 백업", subtitle = lastBackupText(context, settings)) {
-                    GtSwitch(settings.backupPcEnabled && pcAvailable, { on ->
-                        if (on && !settings.backupPcIntroShown) intro = true
-                        else scope.launch { repo.setBackupPcEnabled(on); if (on) WorkScheduler.enqueueBackup(context) }
-                    }, enabled = pcAvailable)
-                }
-                if (settings.backupPcEnabled && pcAvailable) {
-                    GtListRow("원본 오디오도 백업", subtitle = if (caps.backupAudio) audioEstimate?.let { "예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "계산 중…" else "PC 브리지에서 오디오 백업이 꺼져 있습니다") {
-                        GtSwitch(settings.backupAudio && caps.backupAudio, { scope.launch { repo.setBackupAudio(it); if (it) WorkScheduler.enqueueBackup(context) } }, enabled = caps.backupAudio)
-                    }
-                    if (settings.backupAudio && caps.backupAudio) GtListRow("오디오는 Wi‑Fi에서만") {
-                        GtSwitch(settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
-                    }
-                    GtListRow("지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
-                }
-            }
-            GtListGroup(title = "백업 내용", footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
-                GtListRow("첨부 사진도 백업") {
-                    GtSwitch(settings.backupPhotos, { on ->
-                        scope.launch { repo.setBackupPhotos(on); if (settings.pcBackupActive) WorkScheduler.enqueueBackup(context) }
-                    })
-                }
-            }
-            if (!gmsAvailable) {
-                GtListGroup(title = "Google Drive 백업") {
-                    GtListRow(
-                        "Google Drive 백업",
-                        subtitle = "이 기기에는 Google Play 서비스가 없어 Drive 백업을 쓸 수 없습니다. 파일 백업을 사용해 주세요",
-                        enabled = false,
-                    )
-                }
-            } else GtListGroup(
-                title = "Google Drive 백업",
-                footer = "녹음이 바뀌면 1시간에 한 번까지 Google Drive의 'Kirok 백업' 폴더로 백업합니다.",
-            ) {
-                val driveReconnect = settings.gdriveConnected && settings.gdriveNeedsReconnect
-                GtListRow(
+        }
+        SettingsGroup(header = "백업 내용", footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
+            SettingsSwitchRow("첨부 사진도 백업", settings.backupPhotos, { on ->
+                scope.launch { repo.setBackupPhotos(on); if (settings.pcBackupActive) WorkScheduler.enqueueBackup(context) }
+            })
+        }
+        if (!gmsAvailable) {
+            SettingsGroup(header = "Google Drive 백업") {
+                SettingsRow(
                     "Google Drive 백업",
+                    subtitle = "이 기기에는 Google Play 서비스가 없어 Drive 백업을 쓸 수 없습니다. 파일 백업을 사용해 주세요",
+                    enabled = false,
+                )
+            }
+        } else SettingsGroup(
+            header = "Google Drive 백업",
+            footer = "녹음이 바뀌면 1시간에 한 번까지 Google Drive의 'Kirok 백업' 폴더로 백업합니다.",
+        ) {
+            val driveReconnect = settings.gdriveConnected && settings.gdriveNeedsReconnect
+            SettingsRow(
+                "Google Drive 백업",
+                subtitle = when {
+                    driveReconnect -> "다시 연결이 필요합니다 · ${maskEmail(settings.gdriveAccount)}"
+                    settings.gdriveConnected -> "연결됨 · ${maskEmail(settings.gdriveAccount)}"
+                    else -> "연결 후 자동 백업과 복원을 쓸 수 있습니다"
+                },
+                value = when {
+                    !settings.gdriveConnected -> "연결"
+                    driveReconnect -> "다시 연결"
+                    else -> null
+                },
+                chevron = !settings.gdriveConnected || driveReconnect,
+                onClick = if (!settings.gdriveConnected || driveReconnect) {
+                    {
+                        if (!settings.gdriveConnected && !settings.gdriveIntroShown) { driveIntroAction = "connect"; driveIntro = true }
+                        else scope.launch { authorizeDrive() }
+                    }
+                } else null,
+            )
+            if (settings.gdriveConnected) {
+                SettingsSwitchRow("자동 백업", settings.gdriveEnabled, { on ->
+                    if (!on) scope.launch { repo.setGdriveEnabled(false) }
+                    else if (!settings.gdriveIntroShown) { driveIntroAction = "enable"; driveIntro = true }
+                    else requestEnableDrive()
+                }, subtitle = lastDriveBackupText(settings))
+                SettingsSwitchRow(
+                    "원본 오디오도 백업", settings.gdriveAudio,
+                    { scope.launch { repo.setGdriveAudio(it); if (it && settings.gdriveBackupActive) WorkScheduler.enqueueDriveBackup(context) } },
+                    subtitle = "Wi‑Fi에서만" + (audioEstimate?.let { " · 예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "") + " (Drive 용량을 사용합니다)",
+                )
+                SettingsSwitchRow("음성 지문 포함", settings.gdriveVoice, { scope.launch { repo.setGdriveVoice(it) } })
+                SettingsRow(
+                    "백업 암호",
                     subtitle = when {
-                        driveReconnect -> "다시 연결이 필요합니다 · ${maskEmail(settings.gdriveAccount)}"
-                        settings.gdriveConnected -> "연결됨 · ${maskEmail(settings.gdriveAccount)}"
-                        else -> "연결 후 자동 백업과 복원을 쓸 수 있습니다"
+                        !settings.backupKeyStored -> "설정 권장"
+                        settings.backupKey.isEmpty() -> "암호를 다시 입력해 주세요"
+                        else -> "설정됨"
                     },
-                    value = when {
-                        !settings.gdriveConnected -> "연결"
-                        driveReconnect -> "다시 연결"
-                        else -> null
-                    },
-                    chevron = !settings.gdriveConnected || driveReconnect,
-                    onClick = if (!settings.gdriveConnected || driveReconnect) {
-                        {
-                            if (!settings.gdriveConnected && !settings.gdriveIntroShown) { driveIntroAction = "connect"; driveIntro = true }
-                            else scope.launch { authorizeDrive() }
-                        }
-                    } else null,
+                    chevron = true,
+                    onClick = { drivePasswordAction = "set" },
                 )
-                if (settings.gdriveConnected) {
-                    GtListRow("자동 백업", subtitle = lastDriveBackupText(settings)) {
-                        GtSwitch(settings.gdriveEnabled, { on ->
-                            if (!on) scope.launch { repo.setGdriveEnabled(false) }
-                            else if (!settings.gdriveIntroShown) { driveIntroAction = "enable"; driveIntro = true }
-                            else requestEnableDrive()
-                        })
+                SettingsRow("지금 백업", onClick = {
+                    WorkScheduler.enqueueDriveBackup(context, manual = true)
+                    say("Google Drive 백업을 시작합니다")
+                })
+                SettingsRow("Google Drive에서 복원", subtitle = "기기·시점 선택", chevron = true, onClick = {
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { DriveClient(g.http, g.driveAuth).list(DriveBackup.ARCHIVE_Q) } }
+                            .onSuccess { driveArchives = it }
+                            .onFailure { say(DriveErrors.messageKo(it)) }
                     }
-                    GtListRow(
-                        "원본 오디오도 백업",
-                        subtitle = "Wi‑Fi에서만" + (audioEstimate?.let { " · 예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "") + " (Drive 용량을 사용합니다)",
-                    ) {
-                        GtSwitch(settings.gdriveAudio, { scope.launch { repo.setGdriveAudio(it); if (it && settings.gdriveBackupActive) WorkScheduler.enqueueDriveBackup(context) } })
-                    }
-                    GtListRow("음성 지문 포함") {
-                        GtSwitch(settings.gdriveVoice, { scope.launch { repo.setGdriveVoice(it) } })
-                    }
-                    GtListRow(
-                        "백업 암호",
-                        subtitle = when {
-                            !settings.backupKeyStored -> "설정 권장"
-                            settings.backupKey.isEmpty() -> "암호를 다시 입력해 주세요"
-                            else -> "설정됨"
-                        },
-                        chevron = true,
-                        onClick = { drivePasswordAction = "set" },
-                    )
-                    GtListRow("지금 백업", onClick = {
-                        WorkScheduler.enqueueDriveBackup(context, manual = true)
-                        say("Google Drive 백업을 시작합니다")
-                    })
-                    GtListRow("Google Drive에서 복원", subtitle = "기기·시점 선택", chevron = true, onClick = {
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { DriveClient(g.http, g.driveAuth).list(DriveBackup.ARCHIVE_Q) } }
-                                .onSuccess { driveArchives = it }
-                                .onFailure { say(DriveErrors.messageKo(it)) }
-                        }
-                    })
-                    GtListRow("Drive 백업 삭제", subtitle = "이 기기의 백업 / 전체", chevron = true, onClick = { driveDeleteSheet = true })
-                    GtListRow("연결 해제", titleColor = Gt.colors.error, onClick = { driveDisconnectConfirm = true })
+                })
+                SettingsRow("Drive 백업 삭제", subtitle = "이 기기의 백업 / 전체", chevron = true, onClick = { driveDeleteSheet = true })
+                SettingsRow("연결 해제", titleColor = Gt.colors.error, onClick = { driveDisconnectConfirm = true })
+            }
+        }
+        driveArchives?.let { list ->
+            DriveArchiveListSheet(list, settings.backupDeviceId, onPick = { restore.fromDriveArchive(it) }, onDismiss = { driveArchives = null })
+        }
+        if (driveDeleteSheet) GtBottomSheet({ driveDeleteSheet = false }, "Drive 백업 삭제") {
+            GtListRow(
+                "이 기기의 백업 삭제",
+                subtitle = "이 기기의 기록 백업만 지웁니다. 원본 오디오는 남습니다",
+                chevron = true,
+                onClick = { driveDeleteSheet = false; driveDeleteKind = "own" },
+            )
+            GtListRow(
+                "Google Drive 백업 전체 삭제",
+                subtitle = "모든 기기의 기록 백업과 원본 오디오를 지웁니다",
+                titleColor = Gt.colors.error,
+                chevron = true,
+                onClick = { driveDeleteSheet = false; driveDeleteKind = "all" },
+            )
+        }
+        SettingsGroup(header = "파일·폴더 백업", footer = "클라우드 앱이 파일을 올릴 때는 모바일 데이터를 쓸 수 있습니다.") {
+            SettingsRow("백업 파일 만들기", subtitle = "암호 설정 권장", enabled = !busy, onClick = { fileSheet = true })
+            SettingsRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let {
+                "지정됨" + when {
+                    !settings.backupKeyStored -> ""
+                    settings.backupKey.isEmpty() -> " · 암호를 다시 입력해 주세요"
+                    else -> " · 암호"
                 }
-            }
-            driveArchives?.let { list ->
-                DriveArchiveListSheet(list, settings.backupDeviceId, onPick = { restore.fromDriveArchive(it) }, onDismiss = { driveArchives = null })
-            }
-            if (driveDeleteSheet) GtBottomSheet({ driveDeleteSheet = false }, "Drive 백업 삭제") {
-                GtListRow(
-                    "이 기기의 백업 삭제",
-                    subtitle = "이 기기의 기록 백업만 지웁니다. 원본 오디오는 남습니다",
-                    chevron = true,
-                    onClick = { driveDeleteSheet = false; driveDeleteKind = "own" },
-                )
-                GtListRow(
-                    "Google Drive 백업 전체 삭제",
-                    subtitle = "모든 기기의 기록 백업과 원본 오디오를 지웁니다",
-                    titleColor = Gt.colors.error,
-                    chevron = true,
-                    onClick = { driveDeleteSheet = false; driveDeleteKind = "all" },
-                )
-            }
-            GtListGroup(title = "파일·폴더 백업", footer = "클라우드 앱이 파일을 올릴 때는 모바일 데이터를 쓸 수 있습니다.") {
-                GtListRow("백업 파일 만들기", subtitle = "암호 설정 권장", enabled = !busy, onClick = { fileSheet = true })
-                GtListRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let {
-                    "지정됨" + when {
-                        !settings.backupKeyStored -> ""
-                        settings.backupKey.isEmpty() -> " · 암호를 다시 입력해 주세요"
-                        else -> " · 암호"
-                    }
-                } ?: "한 번 지정하면 원탭으로 백업",
-                    chevron = true, onClick = { tree.launch(null) })
-                if (settings.backupSafTree != null) GtListRow("폴더에 지금 백업", enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        runCatching { g.backup.backupToFolder(includeAudio = false) }
-                            .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
-                            .onFailure {
-                                say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
-                                // The saved key no longer decrypts: ask for the password again (nothing was written).
-                                if (it is BackupException.KeyLost) settings.backupSafTree?.let { t -> folderPassword = Uri.parse(t) }
-                            }
-                        busy = false
-                    }
-                })
-            }
-            GtListGroup(title = "복원", footer = "복원해도 이 기기의 기록은 지워지지 않습니다. 복원한 녹음은 자동으로 전사·요약하지 않습니다.") {
-                GtListRow("PC에서 복원", subtitle = "기기·시점 선택", enabled = pcAvailable, chevron = true, onClick = {
-                    scope.launch {
-                        runCatching { g.backup.client(repo.current()).list() }
-                            .onSuccess { pcSets = it }.onFailure { say(BackupClient.messageKo(it)) }
-                    }
-                })
-                GtListRow("파일에서 복원", chevron = true, onClick = { open.launch(arrayOf("*/*")) })
-            }
-            if (pcAvailable && settings.backupDeviceId != null) GtListGroup(title = "PC 백업 삭제") {
-                GtListRow("이 기기의 백업 삭제", titleColor = Gt.colors.error, onClick = { deleteOwn = true })
-            }
+            } ?: "한 번 지정하면 원탭으로 백업",
+                chevron = true, onClick = { tree.launch(null) })
+            if (settings.backupSafTree != null) SettingsRow("폴더에 지금 백업", enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    runCatching { g.backup.backupToFolder(includeAudio = false) }
+                        .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
+                        .onFailure {
+                            say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
+                            // The saved key no longer decrypts: ask for the password again (nothing was written).
+                            if (it is BackupException.KeyLost) settings.backupSafTree?.let { t -> folderPassword = Uri.parse(t) }
+                        }
+                    busy = false
+                }
+            })
+        }
+        SettingsGroup(header = "복원", footer = "복원해도 이 기기의 기록은 지워지지 않습니다. 복원한 녹음은 자동으로 전사·요약하지 않습니다.") {
+            SettingsRow("PC에서 복원", subtitle = "기기·시점 선택", enabled = pcAvailable, chevron = true, onClick = {
+                scope.launch {
+                    runCatching { g.backup.client(repo.current()).list() }
+                        .onSuccess { pcSets = it }.onFailure { say(BackupClient.messageKo(it)) }
+                }
+            })
+            SettingsRow("파일에서 복원", chevron = true, onClick = { open.launch(arrayOf("*/*")) })
+        }
+        if (pcAvailable && settings.backupDeviceId != null) SettingsGroup(header = "PC 백업 삭제") {
+            SettingsRow("이 기기의 백업 삭제", titleColor = Gt.colors.error, onClick = { deleteOwn = true })
         }
     }
 }
@@ -677,16 +665,16 @@ private fun PasswordSheet(
                 supporting = if (pw.isNotEmpty()) strength(pw) else null)
             GtTextField(pw2, { pw2 = it }, label = "암호 확인", visualTransformation = PasswordVisualTransformation(),
                 isError = pw2.isNotEmpty() && pw2 != pw)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(understood, { understood = it })
+            Row(Modifier.toggleable(understood, role = Role.Checkbox, onValueChange = { understood = it }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(understood, null, Modifier.padding(12.dp))
                 Text("암호를 잊으면 복원할 수 없다는 것을 이해했습니다")
             }
-            if (audioToggle) Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(includeAudio, onAudio)
+            if (audioToggle) Row(Modifier.toggleable(includeAudio, role = Role.Checkbox, onValueChange = onAudio), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(includeAudio, null, Modifier.padding(12.dp))
                 Text("원본 오디오 포함 · 약 ${Formatter.formatShortFileSize(context, audioBytes)}")
             }
-            if (voiceToggle) Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(includeVoice, onVoice)
+            if (voiceToggle) Row(Modifier.toggleable(includeVoice, role = Role.Checkbox, onValueChange = onVoice), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(includeVoice, null, Modifier.padding(12.dp))
                 Text("음성 지문 포함 (화자 프로필·음성 샘플)")
             }
             val valid = pw.length >= BackupCrypto.MIN_PASSWORD && pw == pw2 && understood

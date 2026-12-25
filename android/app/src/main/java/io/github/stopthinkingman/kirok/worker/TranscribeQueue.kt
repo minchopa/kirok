@@ -6,8 +6,10 @@ import io.github.stopthinkingman.kirok.data.budget.WifiWait
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.gemini.GeminiException
 import io.github.stopthinkingman.kirok.network.stt.AutoSend
+import io.github.stopthinkingman.kirok.network.stt.EngineException
 import io.github.stopthinkingman.kirok.network.stt.EngineRef
 import io.github.stopthinkingman.kirok.network.stt.SttEngineId
+import io.github.stopthinkingman.kirok.report.ReportCode
 
 /**
  * Pure rules of the single, serial transcription queue (`kirok_queue`).
@@ -23,6 +25,9 @@ object TranscribeQueue {
     const val MAX_ATTEMPTS = 6
     const val BASE_BACKOFF_MS = 60_000L
     const val MAX_BACKOFF_MS = 30 * 60_000L
+
+    /** Deleting a recording also takes what was written down of its requests: that the file is gone then is no failure to report. */
+    fun isFailure(e: EngineException, now: RecordingEntity?): Boolean = e.reportCode != ReportCode.STORE || now != null && now.deletedAtMs == null
 
     val RUNNABLE: Set<RecordingState> = setOf(
         RecordingState.QUEUED, RecordingState.UPLOADING, RecordingState.TRANSCRIBING, RecordingState.RETRYING,

@@ -16,6 +16,8 @@ import io.github.stopthinkingman.kirok.network.gemini.AudioSource
 import io.github.stopthinkingman.kirok.network.gemini.TranscribeListener
 import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.stt.*
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import java.io.File
 
@@ -51,7 +53,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
     var elsewhere = 0
 
     var now = 1_765_000_000_000L
-    val store get() = SendStore(File(dir, "sends")) { now }
+    val store get() = SendStore(File(dir, "sends"), { now }, { room })
     var row = RecordingEntity(
         id = 1, mediaUri = "content://media/1", displayName = "a.m4a", source = RecordingSource.VOICE,
         sizeBytes = 1000, durationMs = durationMs, dateAddedSec = 1, state = RecordingState.QUEUED,
@@ -63,6 +65,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
     var terms = listOf("키록")
     var model = "mai-transcribe-2.5"
     var bytes = 1000L
+    var room = Long.MAX_VALUE
     var samples = durationMs * 16
     var silent = setOf<Int>()
     var speakers: PieceSpeakers = PieceSpeakers.NONE
@@ -77,6 +80,8 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
     val said = mutableListOf<String?>()
     val turns = mutableListOf<Long>()
     val pauses = mutableListOf<Long>()
+    /** What the user was told in the end: what the worker hands to the error reports. */
+    val finals = mutableListOf<EngineException>()
     var plans = 0
     var transcript: Transcript? = null
     /** Called at every step that is on the disk or on the wire. */
@@ -114,9 +119,9 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
         override fun estimate(audioMs: Long) = BudgetGuard(rate).estimateMicros(audioMs)
         override suspend fun turn(leftMs: Long, say: String?) {
             turns += leftMs
-            if (provider != running || engine != SttEngineId.MAI_2_5) throw EngineException(TranscribeQueue.ENGINE_CHANGED)
+            if (provider != running || engine != SttEngineId.MAI_2_5) throw EngineException(TranscribeQueue.ENGINE_CHANGED, reportCode = ReportCode.ENGINE_CHANGED)
             val d = books.claimUpload(1, ledger, budget, now, rate, leftMs, say) ?: throw SendRun.TakenAwayException()
-            if (d is BudgetDecision.Exceeded) throw EngineException(d.messageKo)
+            if (d is BudgetDecision.Exceeded) throw EngineException(d.messageKo, reportCode = ReportCode.BUDGET_EXCEEDED)
             step("claimed")
         }
         override suspend fun book(ref: String, audioMs: Long, say: String?): Boolean {
@@ -141,7 +146,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
             listener.onInteractionCreated("mai:theirs")
             step("recorded")
             val r = replies.removeFirstOrNull() ?: otherwise
-            if (r == Reply.NoConnection) throw EngineException("MAI 서버에 연결할 수 없습니다.", true)
+            if (r == Reply.NoConnection) throw EngineException("MAI 서버에 연결할 수 없습니다.", true, reportCode = ReportCode.OFFLINE)
             sent += Sent(from, to, options, now, running)
             step("left")
             return when (r) {
@@ -150,14 +155,16 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
                     Transcript(words.joinToString(" ") { it.text }, words, r.speakers, "mai", estimate(to - from) / 2)
                 }
                 Reply.Empty -> if (options.mayBeEmpty) Transcript("", emptyList(), false, "mai", 0) else unreadable()
-                is Reply.Code -> throw EngineException(MaiErrors.message(r.code, null, "k"), r.code == 429, MaiErrors.billing(r.code), r.code)
-                Reply.Lost -> throw EngineException(MaiErrors.LOST, billing = Billing.UNKNOWN)
+                is Reply.Code -> throw EngineException(MaiErrors.message(r.code, null, "k"), r.code == 429, MaiErrors.billing(r.code), r.code,
+                    reportCode = ReportCodes.mai(r.code, provider == MaiProvider.AZURE, badAudio = false))
+                Reply.Lost -> throw EngineException(MaiErrors.LOST, billing = Billing.UNKNOWN, cause = java.io.IOException("x"), reportCode = ReportCode.LOST_RESPONSE)
                 Reply.Unreadable -> unreadable()
                 else -> error("no")
             }
         }
 
-        private fun unreadable(): Nothing = throw EngineException(MaiErrors.badResponse("{}", "k"), billing = Billing.UNKNOWN, code = 200)
+        private fun unreadable(): Nothing = throw EngineException(MaiErrors.badResponse("{}", "k"), billing = Billing.UNKNOWN, code = 200,
+            cause = IllegalStateException("x"), reportCode = ReportCode.BAD_RESPONSE)
     }
 
     /** One word every second, none of them on the edge of a second. */
@@ -196,7 +203,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
         } catch (e: EngineException) {
             if (e.retryable && row.attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
                 row = row.copy(state = RecordingState.RETRYING, stateReason = e.messageKo, attempts = row.attempts + 1, updatedAtMs = now)
-            } else stop(e.messageKo)
+            } else { if (TranscribeQueue.isFailure(e, row)) finals += e; stop(e.messageKo) }
         }
     }
 

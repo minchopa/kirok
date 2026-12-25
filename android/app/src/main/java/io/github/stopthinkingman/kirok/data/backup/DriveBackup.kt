@@ -12,6 +12,10 @@ import io.github.stopthinkingman.kirok.network.gdrive.UploadMeta
 import io.github.stopthinkingman.kirok.network.gdrive.UploadOutcome
 import io.github.stopthinkingman.kirok.network.gdrive.UploadStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -20,6 +24,9 @@ import java.security.MessageDigest
 data class DriveConfig(
     val device: DeviceInfo,
     val restoreInProgress: Boolean = false,
+    val connected: Boolean = true,
+    /** Automatic backup is on. A run by hand goes without it. */
+    val autoOn: Boolean = true,
     val backupKeyStored: Boolean = false,
     val backupKey: String = "",
     val plainOk: Boolean = false,
@@ -67,6 +74,8 @@ class DriveBackup(
     private val freeSpace: () -> Long = { workDir.let { if (it.exists()) it.usableSpace else it.absoluteFile.parentFile?.usableSpace ?: Long.MAX_VALUE } },
     private val audioRows: () -> List<AudioCandidate> = { emptyList() },
     private val onAudioStage: suspend () -> Unit = {},
+    /** Held for a whole run and by [tidy] and [forget]: one for everything that uses the same [workDir]. */
+    private val lock: Mutex = Mutex(),
 ) {
     data class Options(
         val manual: Boolean = false,
@@ -103,12 +112,64 @@ class DriveBackup(
     private sealed class AudioUp {
         object Done : AudioUp()
         object Incomplete : AudioUp()
+        /** Not wanted any more: see [wanted]. */
+        object Dropped : AudioUp()
     }
 
     private var rootId: String? = null
     private var audioFolderId: String? = null
 
-    suspend fun run(options: Options = Options()): Outcome = try {
+    suspend fun run(options: Options = Options()): Outcome = lock.withLock {
+        try {
+            runCaught(options)
+        } finally {
+            // Whatever was turned off or deleted meanwhile; also after an error or a stop.
+            withContext(NonCancellable) { runCatching { dropUnwantedAudio(config()) } }
+        }
+    }
+
+    /** After a change of the settings, a deletion, and when the app starts. A run that is on its way stops by itself first. */
+    suspend fun tidy() = lock.withLock { dropUnwantedAudio(config()) }
+
+    /** Disconnected: nothing of it stays. The run that is on its way would write its files again, so its end is waited for. */
+    suspend fun forget() = lock.withLock { workDir.deleteRecursively() }
+
+    private fun audioOn(cfg: DriveConfig, byHand: Boolean): Boolean =
+        audio != null && cfg.connected && cfg.includeAudio && (cfg.autoOn || byHand)
+
+    /** [unreadable]: when the stored key cannot be read now, which says nothing about the copy. */
+    private fun keyIdOf(cfg: DriveConfig, unreadable: String): String =
+        try { BackupCrypto.keyId(BackupEncryption.folderKey(cfg.backupKeyStored, cfg.backupKey)) } catch (_: BackupException.KeyLost) { unreadable }
+
+    private fun candidates(state: DriveBackupState): List<AudioCandidate> = audioRows()
+        .filter { BackupFormat.isHash(it.sha256) && !RestoredAudio.isPlaceholder(it.mediaUri) && it.sha256 !in state.skip }
+        .distinctBy { it.sha256 }
+
+    /** Whether the copy [p] is still to be sent. */
+    private fun wanted(p: DriveBackupState.PendingAudio, state: DriveBackupState, cfg: DriveConfig): Boolean =
+        audioOn(cfg, p.byHand) && keyIdOf(cfg, p.keyId) == p.keyId && candidates(state).any { it.sha256 == p.sha }
+
+    /**
+     * The one place that removes a copy of a recording nobody will send. A copy without its entry in the state is a leftover
+     * too, so one that could not be deleted is tried again the next time. While a restore writes the recordings, none is judged.
+     */
+    private fun dropUnwantedAudio(cfg: DriveConfig) {
+        if (cfg.restoreInProgress) return
+        val part = File(workDir, AUDIO_PART)
+        val state = DriveBackupState.load(stateFile)
+        val p = state.audioPending
+        if (p != null && part.isFile && part.length() == p.size && wanted(p, state, cfg)) {
+            if (cfg.autoOn && p.byHand) DriveBackupState.save(stateFile, state.copy(audioPending = p.copy(byHand = false)))
+            return
+        }
+        try {
+            if (p != null) DriveBackupState.save(stateFile, state.copy(audioPending = null))
+        } finally {
+            part.delete()
+        }
+    }
+
+    private suspend fun runCaught(options: Options): Outcome = try {
         runInner(options)
     } catch (e: DriveException.QuotaFull) {
         Outcome.QuotaFull
@@ -243,16 +304,11 @@ class DriveBackup(
         var audioUploaded = 0
         var audioPending = 0
         val cfg = config()
-        if (cfg.includeAudio && audio != null) {
+        dropUnwantedAudio(cfg)
+        if (audioOn(cfg, options.manual)) {
             state = DriveBackupState.load(stateFile)
             val part = File(workDir, AUDIO_PART)
-            if (state.audioPending != null && (!part.isFile || part.length() != state.audioPending.size)) {
-                state = state.copy(audioPending = null)
-                DriveBackupState.save(stateFile, state)
-            }
-            val rows = audioRows()
-                .filter { BackupFormat.isHash(it.sha256) && !RestoredAudio.isPlaceholder(it.mediaUri) && it.sha256 !in state.skip }
-                .distinctBy { it.sha256 }
+            val rows = candidates(state)
             // Files not finished yet, for a hold in the middle of the stage.
             var left = rows.size
             if (rows.isNotEmpty()) try {
@@ -262,6 +318,12 @@ class DriveBackup(
                 val root = resolveRoot(cfg)
                 val currentAudioFolder = liveAudioFolder(store.list(AUDIO_ROOT_Q, SPACE), root)?.also { audioFolderId = it }
                 val have = uploadedAudio(store.list(AUDIO_Q, SPACE), currentAudioFolder)
+                // All of it arrived, but the process ended or the last answer was lost before that was noted: nothing is left
+                // to send. A copy that cannot be deleted is a leftover then, tried again by [dropUnwantedAudio].
+                state.audioPending?.takeIf { (it.sha to it.keyId) in have }?.let {
+                    state = state.copy(audioPending = null)
+                    try { DriveBackupState.save(stateFile, state) } finally { part.delete() }
+                }
                 // A half-sent file first: preparing any other file would throw its part and session away.
                 val started = state.audioPending?.sha
                 val todo = rows.filter { (it.sha256 to keyId) !in have }.sortedByDescending { it.sha256 == started }
@@ -272,7 +334,11 @@ class DriveBackup(
                         left = todo.size - i
                         if (clock() > options.deadlineMs) { audioPending += todo.size - i; break }
                         if (!UploadPolicy.unmeteredAllowed(route(), cfg.wifiOnly)) { audioPending += todo.size - i; break }
-                        if (config().restoreInProgress) return Outcome.Restoring
+                        val now = config()
+                        if (now.restoreInProgress) return Outcome.Restoring
+                        if (!audioOn(now, options.manual)) break
+                        // The rest goes with the new key, in another run.
+                        if (keyIdOf(now, keyId) != keyId) { audioPending += todo.size - i; break }
                         workDir.mkdirs()
                         var ap = state.audioPending?.takeIf {
                             it.sha == a.sha256 && it.keyId == keyId && it.size == part.length() && part.isFile
@@ -306,7 +372,7 @@ class DriveBackup(
                                 continue
                             }
                             // Saved before its session exists (uploadAudio starts it): a hold in between keeps the file.
-                            ap = DriveBackupState.PendingAudio(a.sha256, keyId, part.length(), null, written.plainSize, null)
+                            ap = DriveBackupState.PendingAudio(a.sha256, keyId, part.length(), null, written.plainSize, null, byHand = !now.autoOn)
                             state = state.copy(audioPending = ap)
                             DriveBackupState.save(stateFile, state)
                         }
@@ -316,6 +382,10 @@ class DriveBackup(
                                 state = state.copy(audioPending = null)
                                 DriveBackupState.save(stateFile, state)
                                 audioUploaded++
+                            }
+                            AudioUp.Dropped -> {
+                                dropUnwantedAudio(config())
+                                state = DriveBackupState.load(stateFile)
                             }
                             AudioUp.Incomplete -> {
                                 audioPending += todo.size - i
@@ -376,7 +446,7 @@ class DriveBackup(
             }
             val cur = session!!
             val out = try {
-                store.uploadFrom(cur, file, offset, deadlineMs) { !config().restoreInProgress }
+                store.uploadFrom(cur, file, offset, deadlineMs) { config().let { it.connected && !it.restoreInProgress } }
             } catch (e: DriveException.Expired) {
                 UploadOutcome.Expired
             }
@@ -412,8 +482,9 @@ class DriveBackup(
         var ap = initial
         var state = DriveBackupState.load(stateFile)
         var done = false
-        var incomplete = false
+        suspend fun goesOn() = config().let { !it.restoreInProgress && wanted(ap, state, it) }
         while (true) {
+            if (!goesOn()) return stopped(ap, state)
             var session = ap.sessionUri
             var offset = 0L
             if (session != null && ap.parent != ensureAudioFolder(cfg)) {
@@ -446,13 +517,13 @@ class DriveBackup(
             }
             val cur = ap.sessionUri!!
             val out = try {
-                store.uploadFrom(cur, part, offset, deadlineMs) { !config().restoreInProgress }
+                store.uploadFrom(cur, part, offset, deadlineMs) { goesOn() }
             } catch (e: DriveException.Expired) {
                 UploadOutcome.Expired
             }
             when (out) {
                 is UploadOutcome.Done -> { done = true }
-                is UploadOutcome.Incomplete -> { incomplete = true }
+                is UploadOutcome.Incomplete -> return stopped(ap, state)
                 UploadOutcome.Expired -> {
                     ap = ap.copy(sessionUri = null)
                     state = state.copy(audioPending = ap)
@@ -462,8 +533,12 @@ class DriveBackup(
             }
             break
         }
-        return if (done) AudioUp.Done else AudioUp.Incomplete
+        return AudioUp.Done
     }
+
+    /** The time limit or a restore: it goes on later. Otherwise it is not wanted any more. */
+    private suspend fun stopped(ap: DriveBackupState.PendingAudio, state: DriveBackupState): AudioUp =
+        config().let { if (it.restoreInProgress || wanted(ap, state, it)) AudioUp.Incomplete else AudioUp.Dropped }
 
     private data class Written(val sha: String, val plainSize: Long)
 

@@ -1,3 +1,6 @@
+# Error reports carry class and method names; the names of an open-source app are no secret. Lines still need mapping.txt.
+-dontobfuscate
+
 # ---- kotlinx.serialization ----
 -keepattributes *Annotation*, InnerClasses, Signature, Exceptions
 -dontnote kotlinx.serialization.**

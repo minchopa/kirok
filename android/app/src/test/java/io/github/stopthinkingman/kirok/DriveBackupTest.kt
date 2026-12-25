@@ -36,7 +36,14 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveStore
 import io.github.stopthinkingman.kirok.network.gdrive.UploadMeta
 import io.github.stopthinkingman.kirok.network.gdrive.UploadOutcome
 import io.github.stopthinkingman.kirok.network.gdrive.UploadStatus
+import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -72,6 +79,8 @@ class DriveBackupTest {
         val getFileCalls = ArrayList<String>()
         val listQueries = ArrayList<String>()
         var uploadHandler: (suspend (String, UploadMeta, File, Long) -> UploadOutcome?)? = null
+        /** Something happens while an audio file is on its way; then the sender asks whether it goes on, as after every chunk. */
+        var meanwhile: (suspend () -> Unit)? = null
         var statusHandler: ((String, Long) -> UploadStatus)? = null
         private var ids = 0
 
@@ -134,6 +143,7 @@ class DriveBackupTest {
         ): UploadOutcome {
             val meta = sessionMetas.getValue(sessionUri)
             uploadHandler?.invoke(sessionUri, meta, file, offset)?.let { return it }
+            if (meta.appProperties["kirokKind"] == "audio") meanwhile?.let { it(); if (!canContinue()) return UploadOutcome.Incomplete(100) }
             return complete(meta, file)
         }
 
@@ -166,6 +176,9 @@ class DriveBackupTest {
         var clockNow = 1_000L
         var rows: List<AudioCandidate> = emptyList()
         var needsReconnect = false
+        val lock = Mutex()
+        val part = File(workDir, DriveBackup.AUDIO_PART)
+        val waiting get() = DriveBackupState.load(stateFile).audioPending
 
         val updates = object : DriveUpdates {
             override suspend fun onTry(nowMs: Long) {}
@@ -218,6 +231,7 @@ class DriveBackupTest {
             route = route,
             freeSpace = freeSpace,
             audioRows = { rows },
+            lock = lock,
         )
 
         fun close() = db.close()
@@ -579,6 +593,238 @@ class DriveBackupTest {
         assertFalse(File(h.workDir, DriveBackup.AUDIO_PART).exists())
         assertNull(DriveBackupState.load(h.stateFile).audioPending)
         h.close()
+    }
+
+    // ---- the copy of a recording that waits for Google Drive
+
+    private val one = ByteArray(333) { 9 }
+    private val two = ByteArray(444) { 8 }
+    private val both = audioPort(mapOf("content://media/external/audio/media/1" to one, "content://media/external/audio/media/2" to two))
+
+    /** An upload of the first recording that stopped in the middle. */
+    private suspend fun halfSent(manual: Boolean = false, change: DriveConfig.() -> DriveConfig = { this }): Harness {
+        val d = db(one)
+        val h = Harness(TemporaryFolder(tmp.root).apply { create() }, d)
+        h.cfg = h.cfg.copy(includeAudio = true).change()
+        h.rows = audioRows(d)
+        h.store.uploadHandler = { _, meta, _, _ -> if (meta.appProperties["kirokKind"] == "audio") UploadOutcome.Incomplete(100) else null }
+        assertEquals(1, (h.engine(both).run(DriveBackup.Options(manual = manual)) as DriveBackup.Outcome.Done).audioPending)
+        assertTrue(h.part.isFile); assertNotNull(h.waiting)
+        h.store.uploadHandler = null
+        return h
+    }
+
+    private fun Harness.nothingLeft(what: String) {
+        assertFalse("$what: the copy", part.exists()); assertNull("$what: its session", waiting)
+        assertEquals(what, 0, store.audioUploads); close()
+    }
+
+    private val unwanted: Map<String, (Harness) -> Unit> = mapOf(
+        "audio off" to { h -> h.cfg = h.cfg.copy(includeAudio = false) },
+        "automatic off" to { h -> h.cfg = h.cfg.copy(autoOn = false) },
+        "disconnected" to { h -> h.cfg = h.cfg.copy(connected = false) },
+        "recording deleted" to { h -> h.rows = emptyList() },
+        "deleted while off" to { h -> h.cfg = h.cfg.copy(includeAudio = false, autoOn = false); h.rows = emptyList() },
+    )
+
+    @Test
+    fun aCopyNobodyWillSendIsRemovedByTheNextRun() = runBlocking {
+        for ((what, change) in unwanted) { val h = halfSent(); change(h); h.engine(both).run(); h.nothingLeft(what) }
+    }
+
+    /** Without a run: automatic backup may be off for good. */
+    @Test
+    fun aCopyNobodyWillSendIsRemovedAtOnce() = runBlocking {
+        for ((what, change) in unwanted) { val h = halfSent(); change(h); h.engine(both).tidy(); h.nothingLeft(what) }
+    }
+
+    @Test
+    fun aCopyNobodyWillSendIsRemovedAlsoWhenTheRunFails() = runBlocking {
+        val h = halfSent()
+        h.rows = emptyList(); h.store.token = TokenResult.NeedsUser(null)
+        assertEquals(DriveBackup.Outcome.NeedsReconnect, h.engine(both).run())
+        h.nothingLeft("reconnect")
+    }
+
+    @Test
+    fun aChangeWhileItIsSentStopsItAndLeavesNothing() = runBlocking {
+        for ((what, change) in unwanted) {
+            val h = Harness(TemporaryFolder(tmp.root).apply { create() }, db(one))
+            h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+            h.store.meanwhile = { change(h) }
+            assertEquals(what, 0, (h.engine(both).run() as DriveBackup.Outcome.Done).audioPending)
+            h.nothingLeft(what)
+        }
+    }
+
+    @Test
+    fun theOthersGoOnWhenOneIsDeletedMeanwhile() = runBlocking {
+        val h = Harness(tmp, db(one, two))
+        h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+        val first = h.rows.first().sha256
+        h.store.meanwhile = { h.rows = h.rows.filter { it.sha256 != first } }
+        val r = h.engine(both).run() as DriveBackup.Outcome.Done
+        assertEquals(1 to 0, r.audioUploaded to r.audioPending)
+        assertEquals(listOf(BackupFormat.sha256(two)), h.store.files.values.filter { it.props["kirokKind"] == "audio" }.map { it.props["sha"] })
+        assertFalse(h.part.exists()); assertNull(h.waiting)
+        h.close()
+    }
+
+    @Test
+    fun aCopyMadeWithAnotherPasswordIsRemovedAndMadeAgain() = runBlocking {
+        val h = halfSent()
+        val key = BackupCrypto.newKey("FAKE-password".toCharArray())
+        h.cfg = h.cfg.copy(backupKeyStored = true, backupKey = key.encode())
+        h.engine(both).tidy()
+        assertFalse(h.part.exists()); assertNull(h.waiting)
+        assertEquals(1, (h.engine(both).run() as DriveBackup.Outcome.Done).audioUploaded)
+        assertEquals(listOf(BackupCrypto.keyId(key)), h.store.files.values.filter { it.props["kirokKind"] == "audio" }.map { it.props["keyId"] })
+        h.close()
+    }
+
+    /** Set while a file is sent: the rest is not sent with the old one, and still waits. */
+    @Test
+    fun aNewPasswordWhileItIsSentStopsTheOldOne() = runBlocking {
+        val h = Harness(tmp, db(one, two))
+        h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+        h.store.meanwhile = { h.cfg = h.cfg.copy(backupKeyStored = true, backupKey = BackupCrypto.newKey("FAKE-password".toCharArray()).encode()) }
+        val r = h.engine(both).run() as DriveBackup.Outcome.Done
+        assertEquals(0 to 1, r.audioUploaded to r.audioPending)
+        h.nothingLeft("password")
+    }
+
+    @Test
+    fun aKeyThatCannotBeReadNowSaysNothingAboutTheCopy() = runBlocking {
+        val h = halfSent()
+        h.cfg = h.cfg.copy(backupKeyStored = true, backupKey = "")
+        h.engine(both).tidy()
+        assertTrue(h.part.isFile); assertNotNull(h.waiting); h.close()
+    }
+
+    @Test
+    fun aCopyThatCannotBeDeletedIsTriedAgain() = runBlocking {
+        val h = halfSent()
+        // Something in its place that delete() refuses.
+        assertTrue(h.part.delete()); assertTrue(File(h.part, "x").mkdirs())
+        h.rows = emptyList()
+        h.engine(both).tidy()
+        assertTrue(h.part.exists()); assertNull("its session is forgotten all the same", h.waiting)
+        assertTrue(h.engine(both).run() is DriveBackup.Outcome.Done)
+        assertTrue(h.part.exists())
+        File(h.part, "x").delete()
+        h.engine(both).tidy()
+        h.nothingLeft("the second time")
+    }
+
+    /** All of it arrived, but the last answer or the note about it was lost: the copy must not wait for ever. */
+    @Test
+    fun aCopyThatArrivedWithoutBeingNotedIsForgotten() = runBlocking {
+        val h = halfSent()
+        val p = h.waiting!!
+        val folder = h.store.files.values.single { it.props["kirokKind"] == "audio-root" }.id
+        h.store.seedAudio(p.sha, p.keyId, parents = listOf(folder))
+        val started = h.store.startUploads
+        val out = h.engine(both).run() as DriveBackup.Outcome.Done
+        assertEquals(0 to 0, out.audioUploaded to out.audioPending)
+        assertEquals("nothing is sent again", started, h.store.startUploads)
+        h.nothingLeft("arrived")
+    }
+
+    /** The process ended while the copy was written, before anything was noted down. */
+    @Test
+    fun aCopyWithoutAnEntryIsALeftover() = runBlocking {
+        val h = Harness(tmp, db(one))
+        h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+        h.workDir.mkdirs(); h.part.writeBytes(one)
+        h.engine(both).tidy()
+        h.nothingLeft("no entry")
+    }
+
+    @Test
+    fun aRecordingThatIsStillThereGoesOnWhereItStopped() = runBlocking {
+        val h = halfSent()
+        val session = h.waiting!!.sessionUri
+        val started = h.store.startUploads
+        val bytes = h.part.readBytes()
+        h.engine(both).tidy()
+        assertTrue(bytes.contentEquals(h.part.readBytes())); assertEquals(session, h.waiting!!.sessionUri)
+        h.cfg = h.cfg.copy(restoreInProgress = true); h.rows = emptyList()
+        h.engine(both).tidy(); h.engine(both).run()
+        assertNotNull("a restore is writing the recordings", h.waiting)
+        h.cfg = h.cfg.copy(restoreInProgress = false); h.rows = audioRows(h.db)
+        assertEquals(1, (h.engine(both).run() as DriveBackup.Outcome.Done).audioUploaded)
+        assertEquals(started, h.store.startUploads); assertFalse(h.part.exists())
+        h.close()
+    }
+
+    /** "지금 백업" with automatic backup off goes on at the next one; it ends when automatic backup is turned on and off. */
+    @Test
+    fun aRunByHandGoesOnWithoutAutomaticBackup() = runBlocking {
+        val h = halfSent(manual = true) { copy(autoOn = false) }
+        val started = h.store.startUploads
+        h.engine(both).tidy()
+        assertNotNull(h.waiting)
+        assertEquals(1, (h.engine(both).run(DriveBackup.Options(manual = true)) as DriveBackup.Outcome.Done).audioUploaded)
+        assertEquals("the same session", started, h.store.startUploads)
+        h.close()
+        val off = halfSent(manual = true) { copy(autoOn = false) }
+        off.cfg = off.cfg.copy(autoOn = true); off.engine(both).tidy(); assertNotNull(off.waiting)
+        off.cfg = off.cfg.copy(autoOn = false); off.engine(both).tidy()
+        off.nothingLeft("on and off")
+    }
+
+    /** From another engine, as in the app: it waits until the upload has stopped, and nothing is written again afterwards. */
+    @Test
+    fun cleaningUpWhileItIsSentWaitsForTheEnd() = runBlocking {
+        for (forget in listOf(false, true)) {
+            val h = Harness(TemporaryFolder(tmp.root).apply { create() }, db(one, two))
+            h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+            val order = ArrayList<String>()
+            var cleaning: Job? = null
+            h.store.meanwhile = {
+                h.cfg = if (forget) h.cfg.copy(connected = false) else h.cfg.copy(autoOn = false)
+                cleaning = launch { with(h.engine(both)) { if (forget) forget() else tidy() }; order += "cleaned" }
+                repeat(5) { yield() }
+                assertTrue("not under its hands", h.part.isFile)
+                order += "sent"
+            }
+            h.engine(both).run()
+            cleaning!!.join()
+            assertEquals(listOf("sent", "cleaned"), order)
+            if (forget) assertFalse("nothing of the connection", h.workDir.exists())
+            h.nothingLeft("forget $forget")
+        }
+    }
+
+    /** Stopped by the system: the copy waits for the next run, unless it is not wanted any more. */
+    @Test
+    fun aStoppedRunKeepsWhatIsWanted() = runBlocking {
+        for (deleted in listOf(false, true)) {
+            val h = Harness(TemporaryFolder(tmp.root).apply { create() }, db(one))
+            h.cfg = h.cfg.copy(includeAudio = true); h.rows = audioRows(h.db)
+            val there = CompletableDeferred<Unit>()
+            h.store.meanwhile = { there.complete(Unit); CompletableDeferred<Unit>().await() }
+            val run = launch { h.engine(both).run() }
+            there.await()
+            if (deleted) h.rows = emptyList()
+            run.cancelAndJoin()
+            assertEquals(!deleted, h.part.exists()); assertEquals(!deleted, h.waiting != null)
+            h.close()
+        }
+    }
+
+    @Test
+    fun everySwitchThatDecidesIsWatched() {
+        val on = AppSettings(consentGiven = true, gdriveAccount = "FAKE@example.com", gdriveEnabled = true, gdriveAudio = true)
+        for (s in listOf(
+            on.copy(gdriveEnabled = false), on.copy(gdriveAudio = false), on.copy(gdriveAccount = ""), on.copy(consentGiven = false),
+            on.copy(backupKeyStored = true), on.copy(backupKey = "FAKE"), on.copy(restoreInProgress = true),
+        )) assertFalse(on.gdriveCopyRules == s.gdriveCopyRules)
+        assertEquals(on.gdriveCopyRules, on.copy(gdriveLastTryMs = 5, gdriveFolderId = "FAKE").gdriveCopyRules)
+        val main = File("src/main/java/io/github/stopthinkingman/kirok")
+        assertTrue("distinctUntilChangedBy { it.gdriveCopyRules }.collect { runCatching { graph.backup.tidyDrive() } }" in File(main, "KirokApp.kt").readText())
+        assertTrue("backup.tidyDrive()" in File(main, "data/repo/DeleteCoordinator.kt").readText())
+        assertTrue("backup.forgetDrive()" in File(main, "ui/backup/BackupScreen.kt").readText())
     }
 
     @Test

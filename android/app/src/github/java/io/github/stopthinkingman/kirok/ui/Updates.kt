@@ -1,5 +1,9 @@
 package io.github.stopthinkingman.kirok.ui
 
+import io.github.stopthinkingman.kirok.data.update.UpdateHashException
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -80,7 +84,8 @@ class Updates(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                ErrorReporter.report(ReportDomain.UPDATE, if (e is UpdateHashException) ReportCode.HASH_MISMATCH else ReportCode.DOWNLOAD_FAILED, throwable = e)
                 notifyUser("다운로드 또는 무결성 확인에 실패했습니다.")
             } finally {
                 progress = null
@@ -118,7 +123,8 @@ fun StartUpdates() {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 model.ready = null
             }
-        } catch (_: RuntimeException) {
+        } catch (e: RuntimeException) {
+            ErrorReporter.report(ReportDomain.UPDATE, ReportCode.INSTALL_FAILED, throwable = e)
             model.ready = null
             model.awaitingPermission = false
             Toast.makeText(context, "설치 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show()

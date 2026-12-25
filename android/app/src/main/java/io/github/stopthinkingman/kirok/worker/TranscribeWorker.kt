@@ -1,5 +1,9 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import io.github.stopthinkingman.kirok.network.stt.*
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizeStep
 import io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceJobSteps
@@ -219,12 +223,12 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
                 if (engine != SttEngineId.GEMINI) {
                     if (!latest.consentGiven || engine.key !in latest.consentedEngines)
-                        throw EngineException("데이터 전송 동의가 필요합니다.")
+                        throw EngineException("데이터 전송 동의가 필요합니다.", reportCode = ReportCode.NO_CONSENT)
                     if (engine == SttEngineId.LOCAL_COHERE && !latest.sameBridge(s))
-                        throw EngineException("PC 브리지 연결이 변경됐습니다. 다시 시도해 주세요.")
+                        throw EngineException("PC 브리지 연결이 변경됐습니다. 다시 시도해 주세요.", reportCode = ReportCode.BRIDGE_CHANGED)
                     if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext),
                             latest.cellularLimitBytes, latest.wifiOnly) is UploadDecision.WaitForUnmetered)
-                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true)
+                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
                 }
                 if (engine == SttEngineId.GEMINI) checkNotNull(g.recordings.transition(id, RecordingState.TRANSCRIBING))
             }
@@ -267,7 +271,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
                     if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
                         is UploadDecision.WaitForUnmetered) {
-                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true)
+                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
                     }
                     (client as BridgeLocalSttClient).submit(rec.interactionId!!.removePrefix("br:"), audio, options, listener)
                 }
@@ -302,7 +306,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             if (e.retryable && rec.attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
                 retry(rec, s, e.messageKo)
                 Outcome.RETRY
-            } else needsAction(rec, s, e.messageKo)
+            } else {
+                reportFailure(engine, s, e)
+                needsAction(rec, s, e.messageKo)
+            }
         } catch (e: GeminiException) {
             handleGeminiError(rec, s, e)
         } catch (e: java.io.FileNotFoundException) {
@@ -340,10 +347,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val env = object : SendRun.Env, SendRun.Books by books(id, s) {
             override suspend fun turn(leftMs: Long, say: String?) {
                 val now = g.settings.current()
-                if (now.maiProvider != s.maiProvider || now.resolveEngine(rec.durationMs) != SttEngineId.MAI_2_5) throw EngineException(TranscribeQueue.ENGINE_CHANGED)
+                if (now.maiProvider != s.maiProvider || now.resolveEngine(rec.durationMs) != SttEngineId.MAI_2_5) throw EngineException(TranscribeQueue.ENGINE_CHANGED, reportCode = ReportCode.ENGINE_CHANGED)
                 val row = g.recordings.get(id) ?: throw SendRun.TakenAwayException()
                 if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(row)) {
-                    throw EngineException(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)
+                    throw EngineException(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON, reportCode = ReportCode.AUDIO_MISSING)
                 }
                 if (!NetworkGate.isConnected(applicationContext)) throw PutOff(holdForNetwork(row))
                 if (!uploadAllowed(row, now)) throw FolderDisabled()
@@ -353,7 +360,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     throw PutOff(Outcome.DEFERRED)
                 }
                 val decision = g.recordings.claimRest(id, now.monthlyBudgetMicros, rate, leftMs, say) ?: throw SendRun.TakenAwayException()
-                if (decision is BudgetDecision.Exceeded) throw EngineException(decision.messageKo)
+                if (decision is BudgetDecision.Exceeded) throw EngineException(decision.messageKo, reportCode = ReportCode.BUDGET_EXCEEDED)
                 notice.transcribing(listOfNotNull(rec.displayName, say).joinToString(" · "), false)
             }
 
@@ -366,9 +373,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 val latest = g.settings.current()
                 if (!uploadAllowed(g.recordings.get(id) ?: rec, latest)) throw FolderDisabled()
                 if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
-                if (!latest.consentGiven || SttEngineId.MAI_2_5.key !in latest.consentedEngines) throw EngineException("데이터 전송 동의가 필요합니다.")
+                if (!latest.consentGiven || SttEngineId.MAI_2_5.key !in latest.consentedEngines) throw EngineException("데이터 전송 동의가 필요합니다.", reportCode = ReportCode.NO_CONSENT)
                 if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), latest.cellularLimitBytes, latest.wifiOnly) is UploadDecision.WaitForUnmetered)
-                    throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true)
+                    throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
             }
 
             override suspend fun pause(ms: Long) = kotlinx.coroutines.delay(ms)
@@ -418,7 +425,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             if (e.retryable && attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
                 retry(rec, s, e.messageKo)
                 Outcome.RETRY
-            } else needsAction(rec, s, e.messageKo)
+            } else {
+                // Once for the recording, however many pieces it went in; what goes out again by itself does not come here.
+                if (TranscribeQueue.isFailure(e, g.recordings.get(id))) reportFailure(SttEngineId.MAI_2_5, s, e)
+                needsAction(rec, s, e.messageKo)
+            }
         } catch (e: java.io.FileNotFoundException) {
             needsAction(rec, s, "원본 녹음 파일을 찾을 수 없습니다(삭제 또는 이동됨).")
         } catch (e: SecurityException) {
@@ -513,14 +524,33 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
     }
 
+    /** For an error report, where a recording has failed for good. [code]: when the exception alone does not tell. */
+    private fun reportFailure(engine: SttEngineId?, s: AppSettings, e: Exception, code: ReportCode? = null) {
+        val (domain, model) = when (engine) {
+            SttEngineId.GEMINI -> ReportDomain.TRANSCRIBE_GEMINI to s.resolvedGeminiModel.id
+            SttEngineId.MAI_2_5 -> ReportDomain.TRANSCRIBE_MAI to s.resolvedMaiModel.id
+            SttEngineId.LOCAL_COHERE -> ReportDomain.TRANSCRIBE_PC to null
+            SttEngineId.ON_DEVICE -> ReportDomain.TRANSCRIBE_ONDEVICE to
+                runCatching { g.engine(SttEngineId.ON_DEVICE, s).modelWire.removePrefix("ondevice:") }.getOrNull()
+            SttEngineId.AUTO, null -> return
+        }
+        val f = ReportCodes.transcribe(e)
+        ErrorReporter.report(domain, code ?: f.code, f.httpStatus, e, model?.let(ReportCodes::model))
+    }
+
     private suspend fun handleUnexpected(rec: RecordingEntity, s: AppSettings, e: Exception): Outcome {
         val current = g.recordings.get(rec.id) ?: return Outcome.DONE
-        if (TranscribeQueue.submissionUnknown(current)) return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
+        val engine = current.interactionId?.let(EngineRef::engineOf) ?: s.resolveEngine(current.durationMs)
+        if (TranscribeQueue.submissionUnknown(current)) {
+            reportFailure(engine, s, e, ReportCode.LOST_RESPONSE)
+            return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
+        }
         val attempts = current.attempts
         return if (attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
             retry(rec, s, "일시적 오류: ${e.javaClass.simpleName}")
             Outcome.RETRY
         } else {
+            reportFailure(engine, s, e)
             needsAction(rec, s, "처리 중 오류가 반복되었습니다 (${e.javaClass.simpleName}). 다시 시도해 주세요.")
         }
     }
@@ -529,6 +559,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val current = g.recordings.get(rec.id) ?: return Outcome.DONE
         val rejected = e is GeminiException.Auth || (e is GeminiException.Http && e.code in 400..499 && e.code != 408)
         if (!rejected && TranscribeQueue.submissionUnknown(current)) {
+            reportFailure(SttEngineId.GEMINI, s, e, ReportCode.LOST_RESPONSE)
             return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
         }
         // The connection broke because Wi-Fi went away: the same wait, not a failed attempt.
@@ -541,6 +572,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         // A failed interaction must not be resumed again; keep the transcript-less record for a manual retry.
         // The same goes for one Gemini no longer has.
         if (e.interactionGone) g.recordings.update(rec.id) { it.copy(interactionId = null) }
+        reportFailure(SttEngineId.GEMINI, s, e)
         return needsAction(rec, s, e.messageKo)
     }
 

@@ -1,10 +1,10 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package io.github.stopthinkingman.kirok.ui.organize
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,6 +34,7 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
+import io.github.stopthinkingman.kirok.ui.components.namedByRow
 import kotlinx.coroutines.launch
 
 /** 설정 > 태그 (§6.8): usage counts, rename, merge, delete — one transaction over `recordings.tags`. */
@@ -51,7 +52,7 @@ fun TagsScreen(back: () -> Unit) {
         LazyColumn(Modifier.fillMaxSize().padding(padding).gtContentWidth(), contentPadding = PaddingValues(16.dp)) {
             item {
                 Text("태그를 골라 이름을 바꾸거나 합치거나 지울 수 있어요. 녹음은 지워지지 않습니다.", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton({ action = "rename" }, enabled = selected.size == 1) { Text("이름 바꾸기") }
                     TextButton({ action = "merge" }, enabled = selected.size >= 2) { Text("합치기") }
                     TextButton({ action = "delete" }, enabled = selected.isNotEmpty()) { Text("삭제", color = MaterialTheme.colorScheme.error) }
@@ -59,7 +60,7 @@ fun TagsScreen(back: () -> Unit) {
             }
             items(counts, key = { it.first }) { (tag, n) ->
                 GtListRow("#$tag", value = "${n}개", onClick = { selected = if (tag in selected) selected - tag else selected + tag }, trailing = {
-                    Checkbox(tag in selected, { on -> selected = if (on) selected + tag else selected - tag })
+                    Checkbox(tag in selected, { on -> selected = if (on) selected + tag else selected - tag }, Modifier.namedByRow())
                 })
             }
             if (counts.isEmpty()) item { Text("아직 태그가 없어요. 녹음 상세에서 태그를 붙일 수 있습니다.") }

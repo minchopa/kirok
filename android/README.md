@@ -1,6 +1,6 @@
 # Kirok (키록) — Android 앱
 
-Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 설정에서 선택한 엔진으로 전사한다. 요약을 사용하면 전사문을 사용자가 연결한 PC 브리지로 보낸다. 개발자 서버는 없다.
+Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 설정에서 선택한 엔진으로 전사한다. 요약을 사용하면 전사문을 사용자가 연결한 PC 브리지로 보낸다. 이 버전은 개발자에게 아무것도 보내지 않는다.
 
 | 엔진 | 오디오 전송 대상 | 예상 비용 | 사용 조건 |
 |---|---|---|---|
@@ -13,7 +13,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 23` / `versionName 0.11.2`
+- 현재 버전: `versionCode 24` / `versionName 0.12.0`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -129,7 +129,10 @@ adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
    ./gradlew bundlePlayRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2g"
    "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/github/release/app-github-release.apk
    "$JAVA_HOME/bin/jarsigner" -verify app/build/outputs/bundle/playRelease/app-play-release.aab
+   ../scripts/check-report-address.py none app/build/outputs/apk/github/release/app-github-release.apk
+   ../scripts/check-report-address.py none app/build/outputs/bundle/playRelease/app-play-release.aab
    ```
+   마지막 두 줄은 산출물에 `relay/` 서버의 주소가 없는지 확인한다. 이 버전은 GitHub release와 Play 모두 주소가 없어야 한다. 시험용 서버로 보내는 빌드는 `assembleGithubPerf -Pkirok.reportStaging=true`뿐이고 `staging`으로 확인한다.
 
 GitHub 배포판은 앱 시작 시 24시간 간격으로 최신 릴리스를 확인한다. 릴리스 태그는 `v1.2.3` 형식으로 지정한다. GitHub용 APK는 ABI별로 나눠 만든다: `scripts/build-github-apks.sh`가 `-Pkirok.abiSplit=true`로 빌드해 `dist/github/<버전>/`에 `kirok-<버전>-github-release.apk`(arm64-v8a), `kirok-<버전>-github-release-armeabi-v7a.apk`(32비트), 두 파일의 `SHA256SUMS`를 만들고 `apksigner verify`까지 실행한다. 세 파일을 함께 게시한다. arm64 APK가 예전 이름을 그대로 쓰므로 분할 전 버전의 앱도 arm64 APK를 받는다. 분할 전 버전을 쓰는 32비트 전용 기기는 앱 안 업데이트로 받은 arm64 APK를 설치하지 못하므로 32비트 APK를 한 번 직접 내려받아야 한다. 이 속성 없이 빌드하면(디버그, Play AAB) 지금처럼 두 ABI를 담은 파일 하나가 나온다. Play 배포판은 자체 업데이트 코드와 패키지 설치 권한을 포함하지 않는다.
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- src/main speaks of the Play edition. Without a relay (reportRelay in build.gradle.kts) this one sends the developer nothing either. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="ob_consent_summary">녹음 오디오는 \'이 기기에서 전사(무료)\'를 고르면 기기 밖으로 나가지 않고, 다른 엔진을 고르면 그 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송됩니다. 전사 텍스트는 정리를 위해 본인 PC 브리지(연결 시)로만 전송됩니다. 이 버전은 개발자에게 아무것도 보내지 않습니다.</string>
+    <string name="ob_consent_developer">이 버전은 개발자에게 아무것도 보내지 않습니다.</string>
+</resources>

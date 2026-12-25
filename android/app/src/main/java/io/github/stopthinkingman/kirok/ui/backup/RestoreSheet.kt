@@ -4,6 +4,8 @@ package io.github.stopthinkingman.kirok.ui.backup
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -259,8 +261,8 @@ private fun PreviewSheet(c: RestoreController, s: RestoreState.Preview) {
 
 @Composable
 private fun CheckRow(text: String, checked: Boolean, note: String? = null, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onChange)
+    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, null, Modifier.padding(12.dp))
         Column {
             Text(text)
             note?.let { Text(it, style = Gt.type.caption) }

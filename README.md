@@ -1,9 +1,9 @@
 # Kirok (키록)
 
 휴대폰 녹음을 알아서 글로 바꾸고 정리해 주는 오픈소스 Android 앱입니다.
-녹음이나 통화가 끝나면 Kirok이 새 파일을 찾아 내가 고른 전사 엔진(이 기기 무료 온디바이스 모델 · Google Gemini · MAI-Transcribe 2.5 · 자동 선택 · PC 로컬 전사)으로 전사하고, 원하면 내 PC의 구독 AI로 요약·마인드맵까지 만듭니다. 개발자 서버는 없습니다.
+녹음이나 통화가 끝나면 Kirok이 새 파일을 찾아 내가 고른 전사 엔진(이 기기 무료 온디바이스 모델 · Google Gemini · MAI-Transcribe 2.5 · 자동 선택 · PC 로컬 전사)으로 전사하고, 원하면 내 PC의 구독 AI로 요약·마인드맵까지 만듭니다. 이 버전은 개발자에게 아무것도 보내지 않습니다.
 
-> Kirok is an open-source Android app that auto-transcribes your phone's voice and call recordings using your choice of STT engine (free on-device models via `sherpa-onnx`, Google Gemini, MAI-Transcribe 2.5, Gemini+MAI auto mode, or local PC bridge) and, optionally, summarizes them with the AI subscriptions already signed in on your own PC (via `kirok-bridge`). There is no developer server. Korean UI only for now.
+> Kirok is an open-source Android app that auto-transcribes your phone's voice and call recordings using your choice of STT engine (free on-device models via `sherpa-onnx`, Google Gemini, MAI-Transcribe 2.5, Gemini+MAI auto mode, or local PC bridge) and, optionally, summarizes them with the AI subscriptions already signed in on your own PC (via `kirok-bridge`). This version sends nothing to the developer. Korean UI only for now.
 
 ## 기능
 
@@ -26,7 +26,7 @@
 ## 동작 구조
 
 ```
- 휴대폰 (Kirok)                                    개발자 서버: 없음
+ 휴대폰 (Kirok)                                    개발자에게 가는 것: 없음
  ├─ 녹음 오디오 ──(선택 1)──▶ 이 기기의 온디바이스 전사 (무료, 오디오가 기기를 떠나지 않음)
  ├─ 녹음 오디오 ──(선택 2)──▶ 클라우드 STT API (본인 키: Gemini · MAI-Transcribe 2.5 · 자동 선택)
  ├─ 녹음 오디오 ──(선택 3)──▶ 내 PC의 kirok-bridge 로컬 전사 (Cohere Transcribe 2.0 Nano 등, 선택)
@@ -54,6 +54,7 @@ Kirok 자체는 무료입니다. 전사는 이 기기에서 무료(온디바이�
 |---|---|
 | [`android/`](android/) | Kotlin + Jetpack Compose 앱 (minSdk 33, targetSdk 36) |
 | [`bridge/`](bridge/) | `kirok-bridge` — PC에서 전사문을 받아 로그인된 AI CLI(`claude`, `codex`, `agy`)로 요약하는 Go 단일 바이너리 |
+| [`relay/`](relay/) | 준비 중이며 아직 쓰지 않습니다 |
 
 ## 설치
 

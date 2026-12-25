@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
+import io.github.stopthinkingman.kirok.ui.components.GtFit
 import io.github.stopthinkingman.kirok.ui.components.GtIconButton
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
@@ -130,15 +132,18 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
                     Text("직접 고친 말에서 찾은 단어입니다. 등록을 누른 것만 용어집에 들어갑니다.", style = MaterialTheme.typography.bodySmall)
                 }
                 items(suggestions, key = { "s" + it.id }) { sg ->
-                    GtListRow(
-                        "${sg.misheard} → ${sg.term}",
-                        trailing = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton({ if (appSettings?.termNoticeShown == true) register(sg.id) else noticeFor = sg.id }) { Text("등록") }
-                                TextButton({ scope.launch { suggestStore.reject(sg.id) } }) { Text("거절") }
-                            }
-                        },
-                    )
+                    val answers: @Composable () -> Unit = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton({ if (appSettings?.termNoticeShown == true) register(sg.id) else noticeFor = sg.id }) { Text("등록") }
+                            TextButton({ scope.launch { suggestStore.reject(sg.id) } }) { Text("거절") }
+                        }
+                    }
+                    GtFit(260.dp) { stacked ->
+                        Column {
+                            GtListRow("${sg.misheard} → ${sg.term}", trailing = answers.takeUnless { stacked })
+                            if (stacked) answers()
+                        }
+                    }
                 }
             }
             items(shown, key = { it.id }) { t ->

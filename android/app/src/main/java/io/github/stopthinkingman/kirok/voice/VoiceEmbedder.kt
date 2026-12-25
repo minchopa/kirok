@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.voice
 
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportStage
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import java.nio.file.Files
@@ -31,7 +33,7 @@ class VoiceEmbedder private constructor(
             stream.acceptWaveform(samples, sampleRate)
             stream.inputFinished()
             require(extractor.isReady(stream)) { "audio too short for an embedding (${samples.size} samples)" }
-            val out = extractor.compute(stream)
+            val out = ErrorReporter.during(ReportStage.VOICE_EMBED) { extractor.compute(stream) }
             require(out.size == dim) { "expected embedding dim $dim, got ${out.size}" }
             return out
         } finally {

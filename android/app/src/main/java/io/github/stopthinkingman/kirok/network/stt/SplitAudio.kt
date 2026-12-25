@@ -1,6 +1,9 @@
 package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,7 +35,11 @@ internal class SplitAudio(
     private val decode: suspend (File, (Short) -> Unit) -> Unit,
     private val encode: suspend (File, suspend ((Short) -> Unit) -> Unit) -> Long,
 ) : SplitPieces {
-    constructor(cache: File, preparer: AudioPreparer) : this(cache, preparer::decode, preparer::encode)
+    constructor(cache: File, preparer: AudioPreparer) : this(
+        cache,
+        { input, emit -> ErrorReporter.during(ReportStage.AUDIO_DECODE) { preparer.decode(input, emit) } },
+        { output, feed -> ErrorReporter.during(ReportStage.AUDIO_DECODE) { preparer.encode(output, feed) } },
+    )
 
     private val temp = UploadTemp(cache)
     private val dir = File(cache, DIR)
@@ -82,13 +89,13 @@ internal class SplitAudio(
                 }
             }
             check(written == count) { "samples" }
-            check(part, count)?.let { throw EngineException("${AudioPreparer.BROKEN} ($it)") }
+            check(part, count)?.let { throw EngineException("${AudioPreparer.BROKEN} ($it)", reportCode = ReportCode.CONVERT_INVALID) }
             if (!part.renameTo(file(id, piece))) throw IOException("not renamed")
         } finally { part.delete() }
     }
 
     private suspend fun <T> made(id: Long, source: AudioSource, use: suspend (File, FloatArray, Long) -> T): T = withContext(Dispatchers.IO) {
-        if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE)
+        if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE, reportCode = ReportCode.AUDIO_TOO_LARGE)
         dir.mkdirs()
         val pcm = temp.create(".pcm")
         try {
@@ -99,14 +106,14 @@ internal class SplitAudio(
                 pcm.outputStream().buffered(BLOCK).use { out ->
                     decode(input) { s ->
                         // Two hours are 230 MB. The phone must not run full over it.
-                        if (levels.samples % CHECK_SAMPLES == 0L && temp.usableSpace < AudioCopy.MIN_FREE_BYTES) throw EngineException(AudioCopy.NO_SPACE)
+                        if (levels.samples % CHECK_SAMPLES == 0L && temp.usableSpace < AudioCopy.MIN_FREE_BYTES) throw EngineException(AudioCopy.NO_SPACE, reportCode = ReportCode.NO_SPACE)
                         out.write(s.toInt())
                         out.write(s.toInt() shr 8)
                         levels.add(s)
                     }
                 }
             } finally { input.delete() }
-            if (levels.samples == 0L) throw EngineException(AudioPreparer.EMPTY)
+            if (levels.samples == 0L) throw EngineException(AudioPreparer.EMPTY, reportCode = ReportCode.EMPTY_AUDIO)
             use(pcm, levels.finish(), levels.samples)
         } catch (e: CancellationException) { throw e }
         catch (e: EngineException) { throw e }
@@ -114,7 +121,7 @@ internal class SplitAudio(
         // The recording itself is gone or closed to us: the worker has its own words for both.
         catch (e: java.io.FileNotFoundException) { throw e }
         catch (e: SecurityException) { throw e }
-        catch (e: Exception) { throw EngineException("${AudioPreparer.FAILED} (${e.javaClass.simpleName})").apply { initCause(e) } }
+        catch (e: Exception) { throw EngineException("${AudioPreparer.FAILED} (${e.javaClass.simpleName})", cause = e, reportCode = ReportCode.CONVERT_FAILED) }
         finally { pcm.delete() }
     }
 

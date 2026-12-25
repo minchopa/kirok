@@ -30,6 +30,9 @@ internal object MaiErrors {
      */
     fun billing(code: Int): Billing = if (code in 400..499 && code != 408) Billing.NOT_BILLED else Billing.UNKNOWN
 
+    /** The audio was refused, not the request. */
+    fun badAudio(code: Int, body: String?): Boolean = code == 400 && body != null && BAD_AUDIO in body
+
     /** The provider or its gateway gave up on it while working. */
     fun unanswered(code: Int): String = "MAI 서버가 처리 중에 응답하지 못했습니다 ($code). $MAYBE_BILLED $OTHER_TOO"
 
@@ -48,7 +51,7 @@ internal object MaiErrors {
             413 -> "오디오 파일이 너무 큽니다 ($code). $OTHER_ENGINE"
             429 -> "MAI가 요청이 많아 거절했습니다 ($code). $NOT_BILLED 잠시 뒤 다시 시도해 주세요."
             408, in 500..599 -> unanswered(code)
-            400 -> if (body == null || BAD_AUDIO !in body) refused(code) else
+            400 -> if (!badAudio(code, body)) refused(code) else
                 "MAI가 이 녹음의 오디오 형식을 읽지 못했습니다 ($code). $NOT_BILLED 다시 보내도 같을 수 있으니 $OTHER_ENGINE"
             in 400..499 -> refused(code)
             else -> "MAI 서버 오류 ($code). $BILLED"

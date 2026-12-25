@@ -110,6 +110,10 @@ data class AppSettings(
     val checklistHidden: Boolean = false,
     // ---- v0.4 backup (BACKUP_PLAN §2.4: device-bound, never exported)
     val backupDeviceId: String = "",
+    /** v0.12.0: the user agreed to send error reports ([io.github.stopthinkingman.kirok.report.ReportConsent]). */
+    val errorReportEnabled: Boolean = false,
+    val errorReportConsentAtMs: Long = 0,
+    val errorReportConsentVersion: Int = 0,
     val backupPcEnabled: Boolean = false,
     val backupAudio: Boolean = false,
     val backupAudioWifiOnly: Boolean = true,
@@ -170,6 +174,8 @@ data class AppSettings(
     val gdriveConnected: Boolean get() = consentGiven && gdriveAccount.isNotBlank()
     /** Automatic Drive backup is on (connected + enabled). Restore-only devices are connected but not active. */
     val gdriveBackupActive: Boolean get() = gdriveConnected && gdriveEnabled
+    /** What decides whether a copy of a recording still waits for Google Drive. */
+    val gdriveCopyRules: List<Any> get() = listOf(gdriveConnected, gdriveEnabled, gdriveAudio, backupKeyStored, backupKey, restoreInProgress)
 
     private val maiConfigured get() = when (maiProvider) {
         MaiProvider.OPENROUTER -> openRouterKey.isNotBlank()

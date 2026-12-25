@@ -70,6 +70,8 @@ class DeleteCoordinator(
     suspend fun purgePending() = cleanup(repo.deleter.purgePending())
 
     private suspend fun cleanup(purged: List<RecordingEntity>) {
+        // A copy of it that waited for Google Drive. On its own: it may have to wait for an upload to stop.
+        if (purged.isNotEmpty()) scope.launch { runCatching { context.graph.backup.tidyDrive() } }
         val checks = context.getSharedPreferences("todo_checks", Context.MODE_PRIVATE).edit()
         purged.forEach { checks.remove("rec-${it.id}") }
         checks.apply()

@@ -1,0 +1,66 @@
+# The relay of Kirok's error reports. Production is the top level, the trial environment is [env.staging].
+# No account id here: wrangler takes it from CLOUDFLARE_ACCOUNT_ID. The three secrets are put in with
+# `wrangler secret put`, see README.md.
+
+name = "kirok-report"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+send_metrics = false
+
+# No Workers Logs: they would hold the address of everybody who sends a report.
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "Ledger"
+
+[exports.Ledger]
+type = "durable-object"
+storage = "sqlite"
+
+[vars]
+# Kill switch: anything but "1" answers 410, and the app stops sending until its next version. "0" for the first deployment,
+# "1" once the secrets are in. Commit the "1": whoever deploys a "0" later switches off every app out there.
+ACCEPTING = "0"
+# Reports of older versions are taken and dropped.
+MIN_VERSION_CODE = "24"
+REPORT_REPO = "minchopa/kirok-reports"
+# "us" or "" (none). Do not change it after the first deployment: the ledger would start anew somewhere else.
+DO_JURISDICTION = "us"
+MAX_PER_MINUTE = "5"
+MAX_ACCEPTED_PER_DAY = "10000"
+# From the rows a day may write, see test/worker/budget.test.ts.
+MAX_COUNTED_PER_DAY = "19000"
+MAX_NEW_ISSUES_PER_DAY = "10"
+MAX_GITHUB_WRITES_PER_DAY = "50"
+
+# Bindings and variables are not inherited, so they are all repeated.
+[env.staging]
+name = "kirok-report-staging"
+workers_dev = true
+
+[env.staging.observability]
+enabled = false
+
+[[env.staging.durable_objects.bindings]]
+name = "LEDGER"
+class_name = "Ledger"
+
+[env.staging.exports.Ledger]
+type = "durable-object"
+storage = "sqlite"
+
+[env.staging.vars]
+ACCEPTING = "0"
+MIN_VERSION_CODE = "24"
+REPORT_REPO = "minchopa/kirok-reports-test"
+DO_JURISDICTION = "us"
+MAX_PER_MINUTE = "5"
+# Both environments write to one account, whose rows a day are limited. Production needs up to 80,000 of the 100,000 under attack.
+MAX_ACCEPTED_PER_DAY = "500"
+MAX_COUNTED_PER_DAY = "1000"
+MAX_NEW_ISSUES_PER_DAY = "10"
+MAX_GITHUB_WRITES_PER_DAY = "50"

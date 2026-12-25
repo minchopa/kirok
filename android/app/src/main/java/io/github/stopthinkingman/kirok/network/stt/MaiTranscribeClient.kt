@@ -2,9 +2,11 @@ package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.gemini.*
+import io.github.stopthinkingman.kirok.network.ReportCodes
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.network.oneShot
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -37,8 +39,8 @@ class MaiTranscribeClient(
 
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript {
         val maxAudioMs = modelSpec.maxAudioMs
-        if (maxAudioMs != null && options.durationMs > maxAudioMs) throw EngineException(MAI_TOO_LONG)
-        if (azure && !validAzureEndpoint(endpoint)) throw EngineException("Azure 리소스 엔드포인트를 확인해 주세요.")
+        if (maxAudioMs != null && options.durationMs > maxAudioMs) throw EngineException(MAI_TOO_LONG, reportCode = ReportCode.TOO_LONG)
+        if (azure && !validAzureEndpoint(endpoint)) throw EngineException("Azure 리소스 엔드포인트를 확인해 주세요.", reportCode = ReportCode.BAD_ENDPOINT)
         return preparer.withAudio(audio) { source ->
             val terms = options.customVocabulary.take(1000)
             val body = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -86,14 +88,14 @@ class MaiTranscribeClient(
                         // Everything else (408, 5xx, OpenRouter's 502 and 504 included) may already have been billed: the
                         // charge stays (Billing.UNKNOWN), and whether it goes out again is for [AutoSend] to say.
                         throw EngineException(MaiErrors.message(code, said, key), code == 429,
-                            MaiErrors.billing(code), code)
+                            MaiErrors.billing(code), code, reportCode = ReportCodes.mai(code, azure, MaiErrors.badAudio(code, said)))
                     }
                     val answer = it.body!!.string() // broken off here: a lost response
                     try {
                         parseStt(Json.parseToJsonElement(answer).jsonObject, id, azure, modelSpec.id, options.mayBeEmpty)
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         // It did arrive and was paid for, so it is neither lost nor worth sending again unasked ([AutoSend]).
-                        throw EngineException(MaiErrors.badResponse(answer, key), billing = Billing.UNKNOWN, code = code)
+                        throw EngineException(MaiErrors.badResponse(answer, key), billing = Billing.UNKNOWN, code = code, cause = e, reportCode = ReportCode.BAD_RESPONSE)
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -101,8 +103,8 @@ class MaiTranscribeClient(
             catch (e: WifiOnlyHoldException) { throw e } // refused at the wire: not sent, not billed
             catch (e: Exception) {
                 // No name, no connection, no handshake, or too late for one of them: whatever it is called, nothing has left.
-                if (wire.untouched) throw EngineException("MAI 서버에 연결할 수 없습니다.", true)
-                lost()
+                if (wire.untouched) throw EngineException("MAI 서버에 연결할 수 없습니다.", true, cause = e, reportCode = ReportCode.OFFLINE)
+                lost(e)
             }
         }
     }
@@ -117,7 +119,8 @@ class MaiTranscribeClient(
         override fun requestHeadersStart(call: Call) { leaving = true }
     }
 
-    private fun lost(): Nothing = throw EngineException(MaiErrors.LOST, billing = Billing.UNKNOWN)
+    private fun lost(e: Exception? = null): Nothing =
+        throw EngineException(MaiErrors.LOST, billing = Billing.UNKNOWN, cause = e, reportCode = ReportCode.LOST_RESPONSE)
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?): Transcript = lost()
     override suspend fun deleteRemote(remoteRef: String) = Unit
 

@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,8 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.github.stopthinkingman.kirok.ui.theme.Gt
@@ -82,7 +88,7 @@ fun GtScaffold(
                 navigationIcon = { navigationIcon?.invoke() },
                 actions = actions, colors = colors, scrollBehavior = behavior,
             ) else TopAppBar(
-                title = { Text(title, style = Gt.type.h3, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { BarTitle(title) },
                 navigationIcon = { navigationIcon?.invoke() },
                 actions = actions, colors = colors, scrollBehavior = behavior,
             )
@@ -92,6 +98,25 @@ fun GtScaffold(
         snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
         content = content,
     )
+}
+
+/** One line as always; where that would be cut off (a narrow window, a large font) two lines of a size that fits. */
+@Composable
+private fun BarTitle(title: String) = BoxWithConstraints {
+    val base = Gt.type.h3
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val width = constraints.maxWidth
+    val (style, lines) = remember(title, base, density, width) {
+        val high = with(density) { 60.dp.roundToPx() }
+        fun fits(s: TextStyle, lines: Int) = measurer.measure(title, s, maxLines = lines, constraints = Constraints(maxWidth = width))
+            .let { !it.hasVisualOverflow && it.size.height <= high }
+        if (fits(base, 1)) base to 1
+        else generateSequence(1f) { it - 0.05f }.takeWhile { it >= 0.4f }
+            .map { base.copy(fontSize = base.fontSize * it, lineHeight = base.fontSize * it * 1.2f) }
+            .firstOrNull { fits(it, 2) }?.let { it to 2 } ?: (base to 1)
+    }
+    Text(title, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -113,6 +138,10 @@ fun GtBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = Gt.colors
+    // Too low for a title, buttons and a readable text at once (a split window, a phone on its side, a large font):
+    // all of it scrolls together. Only the modifiers differ, so an open sheet keeps its state when the window changes.
+    val low = scrollable && LocalConfiguration.current.let { it.screenHeightDp / it.fontScale } < LOW_WINDOW_DP
+    val scroll = rememberScrollState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -127,7 +156,7 @@ fun GtBottomSheet(
         },
         contentWindowInsets = { WindowInsets(0) },
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().then(if (low) Modifier.verticalScroll(scroll) else Modifier)) {
             if (title != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = GtSpace.xl, end = GtSpace.sm, top = GtSpace.xs, bottom = GtSpace.sm),
@@ -139,8 +168,9 @@ fun GtBottomSheet(
                 }
             }
             Column(
-                Modifier.weight(1f, fill = false)
-                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                // Without a limit of height a weight means no height at all, so there is none while the whole sheet scrolls.
+                (if (low) Modifier else Modifier.weight(1f, fill = false))
+                    .then(if (scrollable && !low) Modifier.verticalScroll(scroll) else Modifier)
                     .padding(horizontal = GtSpace.xl),
                 verticalArrangement = Arrangement.spacedBy(GtSpace.md),
                 content = content,
@@ -155,6 +185,8 @@ fun GtBottomSheet(
         }
     }
 }
+
+private const val LOW_WINDOW_DP = 480
 
 /** Destructive confirmation: icon + title + body + two stacked buttons (primary on top). */
 @Composable
@@ -171,7 +203,7 @@ fun GtConfirmDialog(
     val c = Gt.colors
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.widthIn(max = 400.dp).fillMaxWidth().clip(GtShapes.container).background(c.bgPopover).padding(GtSpace.xxl),
+            Modifier.widthIn(max = 400.dp).fillMaxWidth().clip(GtShapes.container).background(c.bgPopover).verticalScroll(rememberScrollState()).padding(GtSpace.xxl),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(GtSpace.md),
         ) {

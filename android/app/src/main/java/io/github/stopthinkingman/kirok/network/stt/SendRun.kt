@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.Transcript
+import io.github.stopthinkingman.kirok.network.ReportCodes
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
 import io.github.stopthinkingman.kirok.network.gemini.TranscribeListener
@@ -8,6 +9,7 @@ import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.stt.SendProgress.Event
 import io.github.stopthinkingman.kirok.network.stt.SendProgress.Kind
 import io.github.stopthinkingman.kirok.network.stt.SendProgress.State
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -91,12 +93,14 @@ internal class SendRun(
     private fun open(): SendProgress {
         val found = when (val l = store.open(id)) {
             SendStore.Loaded.Missing -> return begin(head())
-            SendStore.Loaded.Broken -> throw EngineException(MaiSplit.UNREADABLE)
+            is SendStore.Loaded.Broken -> throw EngineException(MaiSplit.UNREADABLE, cause = l.cause, reportCode = ReportCode.STORE)
             is SendStore.Loaded.Found -> l.progress
         }
         // It died before the row could say so. Whatever has changed since, it is for the user to send it again.
-        found.next?.let { found.pieces[it].refused }?.let { throw EngineException(MaiErrors.message(it, null, ""), code = it) }
-        if (found.next != null && found.sentTo != null && found.sentTo != job.provider.name) throw EngineException(TranscribeQueue.ENGINE_CHANGED)
+        found.next?.let { found.pieces[it].refused }?.let {
+            throw EngineException(MaiErrors.message(it, null, ""), code = it, reportCode = reportCode(it, found.sentTo?.takeIf(String::isNotEmpty) ?: job.provider.name))
+        }
+        if (found.next != null && found.sentTo != null && found.sentTo != job.provider.name) throw EngineException(TranscribeQueue.ENGINE_CHANGED, reportCode = ReportCode.ENGINE_CHANGED)
         val h = found.head
         val sound = h.bytes == job.source.sizeBytes && h.durationMs == job.options.durationMs
         return when {
@@ -113,9 +117,13 @@ internal class SendRun(
 
     private fun head() = SendHead(bytes = job.source.sizeBytes, durationMs = job.options.durationMs, model = job.model, terms = job.options.customVocabulary)
 
-    /** Only while no piece of it is done. How often it has left stays with it. */
-    private fun startOver(p: SendProgress): SendProgress {
-        if (p.done > 0) throw EngineException(MaiSplit.changed(p.done))
+    /**
+     * Only while no piece of it is done. How often it has left stays with it. [e]: the same file gave other samples this time;
+     * without it the user has changed the model or the recording.
+     */
+    private fun startOver(p: SendProgress, e: SplitPieces.ChangedException? = null): SendProgress {
+        if (p.done > 0) throw EngineException(MaiSplit.changed(p.done), cause = e,
+            reportCode = if (e == null) ReportCode.ENGINE_CHANGED else ReportCode.CONVERT_FAILED)
         return begin(head().copy(sent = p.pieces.maxOf { it.sent }, inPieces = p.head.inPieces || p.plan != null || p.pieces.any { it.last != null }), p)
     }
 
@@ -133,10 +141,10 @@ internal class SendRun(
         env.turn(p.pieces.indices.sumOf { if (p.pieces[it].state == State.DONE) 0L else p.ms(it) }, said)
         val source = if (plan == null) job.source else try {
             audio.piece(id, plan, i, p.pieces.indices.filter { p.pieces[it].state != State.DONE }, job.source)
-        } catch (_: SplitPieces.ChangedException) {
-            startOver(p)
+        } catch (e: SplitPieces.ChangedException) {
+            startOver(p, e)
             // Nothing was done: the file says so now, and the queue takes it up again.
-            throw EngineException(AudioPreparer.FAILED, retryable = true)
+            throw EngineException(AudioPreparer.FAILED, retryable = true, cause = e, reportCode = ReportCode.CONVERT_FAILED)
         }
         // The whole recording decides whether speakers are asked for, not the length of a piece.
         val options = job.options.copy(customVocabulary = p.head.terms).let {
@@ -200,7 +208,7 @@ internal class SendRun(
                 write(p, Event(Kind.DONE, i, ref, code = 200, ms = took(), text = t.text, words = t.words, costMicros = t.usageMicros))
             } catch (e: EngineException) {
                 env.close(ref, ms, t.usageMicros ?: estimate, charge = true)
-                throw EngineException(MaiSplit.NOT_SAVED, billing = Billing.UNKNOWN, code = 200)
+                throw EngineException(MaiSplit.NOT_SAVED, billing = Billing.UNKNOWN, code = 200, cause = e, reportCode = e.reportCode)
             }
             env.close(ref, ms, t.usageMicros ?: estimate, charge = true, done = true)
         }
@@ -208,12 +216,12 @@ internal class SendRun(
     }
 
     private fun write(p: SendProgress, e: Event, failed: String = MaiSplit.NOT_SAVED) = try { store.append(id, p, e) } catch (x: IOException) {
-        throw EngineException(failed).apply { initCause(x) }
+        throw EngineException(failed, cause = x, reportCode = store.reportCode())
     }
 
     /** Always before a request. [from]: what the new file takes the place of. */
     private fun begin(head: SendHead, from: SendProgress? = null): SendProgress = try { store.start(id, head.copy(to = from?.sentTo)) } catch (x: IOException) {
-        throw EngineException(MaiSplit.NOT_SENT, retryable = true).apply { initCause(x) }
+        throw EngineException(MaiSplit.NOT_SENT, retryable = true, cause = x, reportCode = store.reportCode())
     }
 
     private suspend fun unanswered(p: SendProgress, i: Int, ref: String) = withContext(NonCancellable) {
@@ -231,7 +239,15 @@ internal class SendRun(
         }
         val next = p.plan?.let { MaiSplit.onlyTheRest(i, it.count) }
             ?: MaiSplit.IN_PIECES_NEXT.takeIf { MaiSplit.applies(job.provider, job.options.durationMs, failed = true, splitMs) }
-        return EngineException(if (next == null) text else MaiErrors.withNext(text, next), billing = Billing.UNKNOWN, code = code)
+        return EngineException(if (next == null) text else MaiErrors.withNext(text, next), billing = Billing.UNKNOWN, code = code,
+            cause = e, reportCode = e?.reportCode ?: reportCode(code))
+    }
+
+    /** For what only the log still knows: the process ended before it could be said. [to]: the service that answered. */
+    private fun reportCode(code: Int?, to: String = job.provider.name): ReportCode = when (code) {
+        null -> ReportCode.LOST_RESPONSE
+        in 200..299 -> ReportCode.BAD_RESPONSE
+        else -> ReportCodes.mai(code, to == MaiProvider.AZURE.name, badAudio = false)
     }
 
     private suspend fun joined(p: SendProgress): Transcript {
@@ -254,7 +270,8 @@ internal class SendRun(
                 } else null
             }
         }
-        val t = SplitJoin.join(parts, found, job.engine, cost) ?: throw EngineException(MaiSplit.ALL_EMPTY, billing = Billing.UNKNOWN)
+        val t = SplitJoin.join(parts, found, job.engine, cost) ?: throw EngineException(MaiSplit.ALL_EMPTY, billing = Billing.UNKNOWN,
+            reportCode = if (plan.sound.any { it }) ReportCode.EMPTY_AUDIO else ReportCode.NO_AUDIO)
         return if (spoken && !t.diarized) t.copy(diarizeNote = MaiSplit.NOT_MATCHED) else t
     }
 

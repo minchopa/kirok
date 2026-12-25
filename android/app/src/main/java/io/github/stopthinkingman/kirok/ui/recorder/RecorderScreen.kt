@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -231,6 +233,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
                 "녹음 파일은 이 기기에 저장됩니다. '이 기기에서 전사(무료)'는 기기 안에서 전사하고, 다른 엔진은 전사할 때만 선택한 엔진(Google, OpenRouter·Azure 또는 내 PC)으로 전송합니다.\n\n" +
                     "대화에 참여하지 않은 다른 사람들 사이의 대화를 녹음하는 것은 법으로 금지될 수 있습니다.\n\n" +
                     "녹음 중에는 알림과 시스템 마이크 표시가 항상 보입니다.",
+                modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = { TextButton({ notice = false; vm.ackNotice(); scope.launch { kotlinx.coroutines.delay(150); requestStartAfterNotice(context, micPermission::launch, ::tryStart) } }) { Text("확인") } },
@@ -252,7 +255,7 @@ fun RecorderScreen(onBack: () -> Unit, openDetail: (Long) -> Unit, vm: RecorderV
         AlertDialog(
             onDismissRequest = { photoAt = null },
             title = { Text("사진 · ${TranscriptFormatter.timestamp(t)}") },
-            text = { Text("사진은 위치 정보(EXIF)를 지우고 앱 안에만 저장합니다. 촬영하는 동안에도 녹음은 계속됩니다.") },
+            text = { Text("사진은 위치 정보(EXIF)를 지우고 앱 안에만 저장합니다. 촬영하는 동안에도 녹음은 계속됩니다.", Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = {
                 TextButton({
                     vm.prepareCapture(t)?.let { uri -> runCatching { camera.launch(uri) } }

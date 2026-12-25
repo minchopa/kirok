@@ -1,5 +1,9 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
+import io.github.stopthinkingman.kirok.report.ReportStage
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
@@ -135,7 +139,7 @@ class Separation(private val g: AppGraph) {
 
         override suspend fun decode(id: Long, out: PcmSpool.Writer): Boolean {
             val uri = g.recordings.get(id)?.mediaUri ?: return false
-            return AudioStreamDecoder(context).decodeFast(uri, CHUNK) { out.write(it) }
+            return ErrorReporter.during(ReportStage.AUDIO_DECODE) { AudioStreamDecoder(context).decodeFast(uri, CHUNK) { out.write(it) } }
         }
 
         override suspend fun people() = g.settings.current().diarizeSpeakers
@@ -170,8 +174,8 @@ class Separation(private val g: AppGraph) {
             withTimeoutOrNull(30_000L) { g.voiceIdentifier.run(id) } ?: VoiceDiag.note(VoiceFail.TIMEOUT)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            VoiceDiag.note(VoiceFail.DB)
+        } catch (e: Exception) {
+            VoiceDiag.note(VoiceFail.DB, e)
         }
     }
 
@@ -188,6 +192,7 @@ class Separation(private val g: AppGraph) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ErrorReporter.report(ReportDomain.DIARIZE, ReportCode.FAILED, throwable = e)
             android.util.Log.w("KirokSeparate", "queue stopped: ${e.javaClass.simpleName}")
         }
     }

@@ -55,6 +55,9 @@ dist/
 # Rust decode core build output
 android/rust/*/target/
 
+# Wrangler, wherever it is started
+.wrangler/
+
 # Python bytecode; it holds the paths of the PC it was made on
 __pycache__/
 *.pyc

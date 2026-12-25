@@ -1,0 +1,1227 @@
+{
+ "about": "Error reports, schema 1. Read by the tests of the app and of the relay. A case is `base` with `set` put in: a path of keys, null removes. {\"join\": [..]} stands for the parts put together, so that no file here holds a text of the shape of a key. A report is compact JSON with the fields in the order of `base` (stage and exit after engineModel). Fingerprint: the first 16 hex digits of SHA-256 over e1|domain|code|httpStatus or 0|exceptions[0] or -|place of the first frame of the app or - for an error, c1|exceptions[0] or -|places of the first five frames of the app (without any, of all), joined with | for a crash, x1|kind|stage|versionCode for native_exit and anr. A place is c#m with every run of digits as #. exceptions[0] is the innermost cause.",
+ "base": {
+  "schema": 1,
+  "reportId": "00000000-0000-4000-8000-000000000001",
+  "kind": "error",
+  "app": {
+   "versionName": "0.12.0",
+   "versionCode": 24,
+   "flavor": "github",
+   "buildId": "0123abc"
+  },
+  "device": {
+   "sdk": 36,
+   "abi": "arm64-v8a",
+   "maker": "samsung",
+   "model": "SM-X000"
+  },
+  "domain": "transcribe_mai",
+  "code": "http_5xx",
+  "httpStatus": 503,
+  "engineModel": "mai-transcribe-2.5",
+  "exceptions": [
+   "java.lang.IllegalStateException",
+   "io.github.stopthinkingman.kirok.network.stt.EngineException"
+  ],
+  "frames": [
+   {
+    "c": "io.github.stopthinkingman.kirok.network.stt.Made",
+    "m": "transcribe",
+    "l": 12
+   }
+  ],
+  "count": 1,
+  "day": "2026-12-24"
+ },
+ "accept": [
+  {
+   "name": "error with everything",
+   "fingerprint": "c1c21bfeb34a0f1a",
+   "set": {}
+  },
+  {
+   "name": "error: a cause in its wrapping",
+   "fingerprint": "3e39f1391828394c",
+   "set": {
+    "code": "convert_failed",
+    "httpStatus": null,
+    "exceptions": [
+     "java.io.EOFException",
+     "java.lang.IllegalStateException",
+     "io.github.stopthinkingman.kirok.network.stt.EngineException"
+    ],
+    "frames": [
+     {
+      "c": "java.io.DataInputStream",
+      "m": "readFully",
+      "l": 203
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Made$$ExternalSyntheticLambda3",
+      "m": "access$read$7",
+      "l": 5
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Made",
+      "m": "convert",
+      "l": 6
+     }
+    ]
+   }
+  },
+  {
+   "name": "error: the same in the next build",
+   "fingerprint": "3e39f1391828394c",
+   "set": {
+    "code": "convert_failed",
+    "httpStatus": null,
+    "exceptions": [
+     "java.io.EOFException",
+     "java.lang.IllegalStateException",
+     "io.github.stopthinkingman.kirok.network.stt.EngineException"
+    ],
+    "frames": [
+     {
+      "c": "java.io.DataInputStream",
+      "m": "readFully",
+      "l": 203
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Made$$ExternalSyntheticLambda12",
+      "m": "access$read$10",
+      "l": 5
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Other",
+      "m": "convert",
+      "l": 6
+     }
+    ]
+   }
+  },
+  {
+   "name": "error: the same code and exceptions in another place of the app",
+   "fingerprint": "5bb21b434a298611",
+   "set": {
+    "code": "convert_failed",
+    "httpStatus": null,
+    "exceptions": [
+     "java.io.EOFException",
+     "java.lang.IllegalStateException",
+     "io.github.stopthinkingman.kirok.network.stt.EngineException"
+    ],
+    "frames": [
+     {
+      "c": "java.io.DataInputStream",
+      "m": "readFully",
+      "l": 203
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Made",
+      "m": "finish",
+      "l": 5
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.network.stt.Made",
+      "m": "convert",
+      "l": 6
+     }
+    ]
+   }
+  },
+  {
+   "name": "error: the same code and exceptions without a frame of the app",
+   "fingerprint": "e16e5eeaefd81944",
+   "set": {
+    "code": "convert_failed",
+    "httpStatus": null,
+    "exceptions": [
+     "java.io.EOFException",
+     "java.lang.IllegalStateException",
+     "io.github.stopthinkingman.kirok.network.stt.EngineException"
+    ],
+    "frames": [
+     {
+      "c": "java.io.DataInputStream",
+      "m": "readFully",
+      "l": 203
+     }
+    ]
+   }
+  },
+  {
+   "name": "a model with seven digits in a row",
+   "fingerprint": "c1c21bfeb34a0f1a",
+   "set": {
+    "device.model": "2201116SG"
+   }
+  },
+  {
+   "name": "a model with eight digits in a row",
+   "fingerprint": "c1c21bfeb34a0f1a",
+   "set": {
+    "device.model": "A12345678"
+   }
+  },
+  {
+   "name": "error without a status, a model, an exception or a frame",
+   "fingerprint": "6e2de21857f69e02",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "exceptions": [],
+    "frames": [],
+    "domain": "diarize",
+    "code": "failed"
+   }
+  },
+  {
+   "name": "play, a typed model, highest numbers",
+   "fingerprint": "c1d0bce1ffff3329",
+   "set": {
+    "app.flavor": "play",
+    "app.versionCode": 99999,
+    "engineModel": "custom",
+    "count": 999,
+    "httpStatus": 599,
+    "device.sdk": 45
+   }
+  },
+  {
+   "name": "status 199",
+   "fingerprint": "bee5e072f4aa7d7f",
+   "set": {
+    "code": "other",
+    "httpStatus": 199
+   }
+  },
+  {
+   "name": "status 300",
+   "fingerprint": "970301c63291792a",
+   "set": {
+    "code": "other",
+    "httpStatus": 300
+   }
+  },
+  {
+   "name": "maker and model unknown",
+   "fingerprint": "c1c21bfeb34a0f1a",
+   "set": {
+    "device.maker": "other",
+    "device.model": "other",
+    "device.abi": "x86"
+   }
+  },
+  {
+   "name": "crash: the first five frames of the app, numbers do not count",
+   "fingerprint": "7a4b983732562172",
+   "set": {
+    "kind": "crash",
+    "domain": "crash",
+    "code": "uncaught",
+    "httpStatus": null,
+    "engineModel": null,
+    "exceptions": [
+     "java.lang.NullPointerException"
+    ],
+    "frames": [
+     {
+      "c": "java.lang.Thread",
+      "m": "run",
+      "l": -2
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.ComposableSingletons$HomeKt$lambda-1$1",
+      "m": "invoke",
+      "l": 77
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda0",
+      "m": "access$getX$p$s1462993660",
+      "l": 0
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda1",
+      "m": "access$getX$p$s1462993661",
+      "l": 1
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda2",
+      "m": "access$getX$p$s1462993662",
+      "l": 2
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda3",
+      "m": "access$getX$p$s1462993663",
+      "l": 3
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda4",
+      "m": "access$getX$p$s1462993664",
+      "l": 4
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda5",
+      "m": "access$getX$p$s1462993665",
+      "l": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "crash: the same in the next build",
+   "fingerprint": "7a4b983732562172",
+   "set": {
+    "kind": "crash",
+    "domain": "crash",
+    "code": "uncaught",
+    "httpStatus": null,
+    "engineModel": null,
+    "exceptions": [
+     "java.lang.NullPointerException"
+    ],
+    "frames": [
+     {
+      "c": "java.lang.Thread",
+      "m": "run",
+      "l": -2
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.ComposableSingletons$HomeKt$lambda-12$1",
+      "m": "invoke",
+      "l": 78
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda40",
+      "m": "access$getX$p$s990",
+      "l": 0
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda41",
+      "m": "access$getX$p$s991",
+      "l": 1
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda42",
+      "m": "access$getX$p$s992",
+      "l": 2
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda43",
+      "m": "access$getX$p$s993",
+      "l": 3
+     },
+     {
+      "c": "io.github.stopthinkingman.kirok.ui.Home$$ExternalSyntheticLambda44",
+      "m": "access$getX$p$s994",
+      "l": 4
+     }
+    ]
+   }
+  },
+  {
+   "name": "crash without a frame of the app",
+   "fingerprint": "75ffb5f1549bad0d",
+   "set": {
+    "kind": "crash",
+    "domain": "crash",
+    "code": "uncaught",
+    "httpStatus": null,
+    "engineModel": null,
+    "exceptions": [
+     "other"
+    ],
+    "frames": [
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loopa",
+      "l": 1
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loopb",
+      "l": 1
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loopc",
+      "l": 1
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loopd",
+      "l": 1
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loope",
+      "l": 1
+     },
+     {
+      "c": "android.os.Looper",
+      "m": "loopf",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "crash: names that look like something else",
+   "fingerprint": "3feb50ff1b3b6c7c",
+   "set": {
+    "kind": "crash",
+    "domain": "crash",
+    "code": "uncaught",
+    "httpStatus": null,
+    "engineModel": null,
+    "frames": [
+     {
+      "c": "androidx.media3.extractor.mp3.Mp3Extractor",
+      "m": "<init>",
+      "l": -1
+     },
+     {
+      "c": "okio.-Base64",
+      "m": "get-ask-1",
+      "l": 1
+     },
+     {
+      "c": "java.task-1",
+      "m": "m",
+      "l": 1
+     },
+     {
+      "c": "android.view.View",
+      "m": "access$getModCount$p$s1462993667",
+      "l": 99999
+     }
+    ]
+   }
+  },
+  {
+   "name": "native exit, signal 11",
+   "fingerprint": "71a53966dc4d1ccf",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "domain": "crash",
+    "exceptions": [],
+    "frames": [],
+    "kind": "native_exit",
+    "code": "native_exit",
+    "stage": "diarize",
+    "exit": {
+     "reason": 5,
+     "status": 11
+    }
+   }
+  },
+  {
+   "name": "native exit, recorded as a crash: the same error",
+   "fingerprint": "71a53966dc4d1ccf",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "domain": "crash",
+    "exceptions": [],
+    "frames": [],
+    "kind": "native_exit",
+    "code": "native_exit",
+    "stage": "diarize",
+    "exit": {
+     "reason": 4,
+     "status": 0
+    }
+   }
+  },
+  {
+   "name": "anr",
+   "fingerprint": "39bd571182638b75",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "domain": "crash",
+    "exceptions": [],
+    "frames": [],
+    "kind": "anr",
+    "code": "anr",
+    "stage": "idle",
+    "exit": {
+     "reason": 6,
+     "status": -1
+    }
+   }
+  }
+ ],
+ "reject": [
+  {
+   "name": "unknown field",
+   "set": {
+    "note": "x"
+   }
+  },
+  {
+   "name": "unknown field inside",
+   "set": {
+    "device.name": "x"
+   }
+  },
+  {
+   "name": "schema 2",
+   "set": {
+    "schema": 2
+   }
+  },
+  {
+   "name": "no schema",
+   "set": {
+    "schema": null
+   }
+  },
+  {
+   "name": "number as text",
+   "set": {
+    "count": "1"
+   }
+  },
+  {
+   "name": "reportId of another version",
+   "set": {
+    "reportId": "00000000-0000-1000-8000-000000000001"
+   }
+  },
+  {
+   "name": "reportId in capitals",
+   "set": {
+    "reportId": "0000000A-0000-4000-8000-000000000001"
+   }
+  },
+  {
+   "name": "kind",
+   "set": {
+    "kind": "info"
+   }
+  },
+  {
+   "name": "versionName with a suffix",
+   "set": {
+    "app.versionName": "0.12.0-debug"
+   }
+  },
+  {
+   "name": "versionCode 0",
+   "set": {
+    "app.versionCode": 0
+   }
+  },
+  {
+   "name": "flavor",
+   "set": {
+    "app.flavor": "fork"
+   }
+  },
+  {
+   "name": "buildId",
+   "set": {
+    "app.buildId": "xyz1234"
+   }
+  },
+  {
+   "name": "sdk 32",
+   "set": {
+    "device.sdk": 32
+   }
+  },
+  {
+   "name": "abi",
+   "set": {
+    "device.abi": "mips"
+   }
+  },
+  {
+   "name": "maker in capitals",
+   "set": {
+    "device.maker": "Samsung"
+   }
+  },
+  {
+   "name": "model with a bracket",
+   "set": {
+    "device.model": "SM (1)"
+   }
+  },
+  {
+   "name": "model that is Korean",
+   "set": {
+    "device.model": "홍길동의 탭"
+   }
+  },
+  {
+   "name": "model like a phone number",
+   "set": {
+    "device.model": "0100000000"
+   }
+  },
+  {
+   "name": "nine digits in a model",
+   "set": {
+    "device.model": "SM-010000000"
+   }
+  },
+  {
+   "name": "seven digits in a maker",
+   "set": {
+    "device.maker": "x0100000"
+   }
+  },
+  {
+   "name": "domain",
+   "set": {
+    "domain": "chat"
+   }
+  },
+  {
+   "name": "code",
+   "set": {
+    "code": "what the server said"
+   }
+  },
+  {
+   "name": "status 200",
+   "set": {
+    "httpStatus": 200
+   }
+  },
+  {
+   "name": "status 201",
+   "set": {
+    "httpStatus": 201
+   }
+  },
+  {
+   "name": "status 299",
+   "set": {
+    "httpStatus": 299
+   }
+  },
+  {
+   "name": "status 99",
+   "set": {
+    "httpStatus": 99
+   }
+  },
+  {
+   "name": "engineModel",
+   "set": {
+    "engineModel": "my-model"
+   }
+  },
+  {
+   "name": "stage in an error",
+   "set": {
+    "stage": "idle"
+   }
+  },
+  {
+   "name": "exit in an error",
+   "set": {
+    "exit": {
+     "reason": 5,
+     "status": 11
+    }
+   }
+  },
+  {
+   "name": "native exit without a stage",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "domain": "crash",
+    "exceptions": [],
+    "frames": [],
+    "kind": "native_exit",
+    "code": "native_exit",
+    "exit": {
+     "reason": 5,
+     "status": 11
+    }
+   }
+  },
+  {
+   "name": "exit reason 21",
+   "set": {
+    "httpStatus": null,
+    "engineModel": null,
+    "domain": "crash",
+    "exceptions": [],
+    "frames": [],
+    "kind": "native_exit",
+    "code": "native_exit",
+    "stage": "idle",
+    "exit": {
+     "reason": 21,
+     "status": 0
+    }
+   }
+  },
+  {
+   "name": "four exceptions",
+   "set": {
+    "exceptions": [
+     "other",
+     "other",
+     "other",
+     "other"
+    ]
+   }
+  },
+  {
+   "name": "exception of an unknown package",
+   "set": {
+    "exceptions": [
+     "www.x.com"
+    ]
+   }
+  },
+  {
+   "name": "an address behind an allowed prefix",
+   "set": {
+    "exceptions": [
+     "java.www.x.com"
+    ]
+   }
+  },
+  {
+   "name": "an exception that is a sentence",
+   "set": {
+    "exceptions": [
+     "java.lang.Error: what was said"
+    ]
+   }
+  },
+  {
+   "name": "31 frames",
+   "set": {
+    "frames": [
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     },
+     {
+      "c": "other",
+      "m": "other",
+      "l": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "class of an unknown package",
+   "set": {
+    "frames": [
+     {
+      "c": "com.evil.X",
+      "m": "m",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "class of 201 characters",
+   "set": {
+    "frames": [
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "m",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "method of 161 characters",
+   "set": {
+    "frames": [
+     {
+      "c": "java.X",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "method with markup",
+   "set": {
+    "frames": [
+     {
+      "c": "java.X",
+      "m": "<b>x</b>",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "frame with a file name",
+   "set": {
+    "frames": [
+     {
+      "c": "java.X",
+      "m": "m",
+      "l": 1,
+      "f": "X.kt"
+     }
+    ]
+   }
+  },
+  {
+   "name": "line -3",
+   "set": {
+    "frames": [
+     {
+      "c": "java.X",
+      "m": "m",
+      "l": -3
+     }
+    ]
+   }
+  },
+  {
+   "name": "count 0",
+   "set": {
+    "count": 0
+   }
+  },
+  {
+   "name": "count 1000",
+   "set": {
+    "count": 1000
+   }
+  },
+  {
+   "name": "day with a time",
+   "set": {
+    "day": "2026-12-24T01:02"
+   }
+  },
+  {
+   "name": "more than 8192 bytes",
+   "set": {
+    "frames": [
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     },
+     {
+      "c": "java.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a key of Google",
+   "set": {
+    "exceptions": [
+     {
+      "join": [
+       "java.AI",
+       "za",
+       "x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a key of a model provider",
+   "set": {
+    "device.model": {
+     "join": [
+      "s",
+      "k-x"
+     ]
+    }
+   }
+  },
+  {
+   "name": "a key after a dot",
+   "set": {
+    "frames": [
+     {
+      "c": {"join": ["java.s", "k-x"]},
+      "m": "m",
+      "l": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a token of GitHub",
+   "set": {
+    "exceptions": [
+     {
+      "join": [
+       "java.gh",
+       "p_x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a token of GitHub, new form",
+   "set": {
+    "exceptions": [
+     {
+      "join": [
+       "java.github",
+       "_pat_x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a token of Google",
+   "set": {
+    "exceptions": [
+     {
+      "join": [
+       "java.ya",
+       "29.x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a name of a private network",
+   "set": {
+    "exceptions": [
+     "java.x.ts.net"
+    ]
+   }
+  },
+  {
+   "name": "an IPv4 address",
+   "set": {
+    "exceptions": [
+     "java.10.0.0.1"
+    ]
+   }
+  },
+  {
+   "name": "a recording",
+   "set": {
+    "exceptions": [
+     "java.call.m4a"
+    ]
+   }
+  },
+  {
+   "name": "seven digits in an exception",
+   "set": {
+    "exceptions": [
+     "java.x0100000"
+    ]
+   }
+  }
+ ]
+}

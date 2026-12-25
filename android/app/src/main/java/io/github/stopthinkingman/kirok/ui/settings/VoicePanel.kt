@@ -41,7 +41,6 @@ import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
-import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.voice.VoiceLearnRules
 import io.github.stopthinkingman.kirok.voice.VoiceLearner
 import io.github.stopthinkingman.kirok.voice.VoiceStore
@@ -103,15 +102,12 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         io.github.stopthinkingman.kirok.ui.theme.GtIcons.recordVoiceOver,
         if (settings.voiceIdEnabled) "음성 지문 인식 켜짐" else "음성 지문 인식 꺼짐",
         listOf(SummaryLine(io.github.stopthinkingman.kirok.ui.theme.GtIcons.groups, "등록된 목소리 ${profiles.size}명", profiles.isNotEmpty())),
-        titleLines = 3,
     )
     SettingsGroup(header = "음성 지문", footer = VoiceMessages.settingsFooter(settings.voiceIdEnabled, settings.voiceAutoLearn)) {
-        SettingsRow("이름 자동 표시", subtitle = "끄면 등록된 목소리가 지워집니다") {
-            GtSwitch(settings.voiceIdEnabled, { on ->
-                if (on) notice = true
-                else offConfirm = true
-            })
-        }
+        SettingsSwitchRow("이름 자동 표시", settings.voiceIdEnabled, { on ->
+            if (on) notice = true
+            else offConfirm = true
+        }, subtitle = "끄면 등록된 목소리가 지워집니다")
         if (settings.voiceIdEnabled) {
             val m = model
             when {
@@ -126,26 +122,23 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
                 else -> SettingsRow(m.voiceLabel(), value = if (m is ModelState.Failed) "다시 시도" else "$mb MB",
                     titleColor = if (m is ModelState.Failed) Gt.colors.error else null, chevron = true, onClick = { g.voiceModels.install(spec) })
             }
-            SettingsRow("자동으로 목소리 보강", titleLines = 3, subtitle = VoiceMessages.autoOffer(settings)) {
-                GtSwitch(settings.voiceAutoLearn, { on -> if (on && !settings.voiceAutoAgreed) autoNotice = true else scope.launch { repo.setVoiceAutoLearn(on) } })
-            }
+            SettingsSwitchRow("자동으로 목소리 보강", settings.voiceAutoLearn,
+                { on -> if (on && !settings.voiceAutoAgreed) autoNotice = true else scope.launch { repo.setVoiceAutoLearn(on) } },
+                subtitle = VoiceMessages.autoOffer(settings))
         }
-        SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open("voices") })
-        SettingsRow("다른 사람 목소리 등록", titleLines = 3, chevron = true, onClick = { open("voices/add") })
+        SettingsRow("등록된 목소리", value = "${profiles.size}명", chevron = true, onClick = { open(SettingsSub.VOICES.route) })
+        SettingsRow("다른 사람 목소리 등록", chevron = true, onClick = { open(SettingsSub.VOICE_ADD.route) })
         SettingsRow("내 목소리 등록", chevron = true, onClick = { enroll = true })
     }
     if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "전사에 화자가 없으면 이 기기에서 나눕니다. 녹음은 밖으로 보내지 않고, 요약은 이를 기다리지 않습니다.") {
-        SettingsRow(io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH, titleLines = 4) {
-            GtSwitch(settings.postDiarize, { on -> scope.launch { repo.setPostDiarize(on); g.separation.settingChanged() } })
-        }
+        SettingsSwitchRow(io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH, settings.postDiarize,
+            { on -> scope.launch { repo.setPostDiarize(on); g.separation.settingChanged() } })
         io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow()
     }
     SettingsGroup(header = "백업") {
-        SettingsRow("PC 백업에 음성 지문 포함", titleLines = 4) {
-            GtSwitch(settings.voiceBackupPc, { on -> scope.launch { repo.setVoiceBackupPc(on) } })
-        }
+        SettingsSwitchRow("PC 백업에 음성 지문 포함", settings.voiceBackupPc, { on -> scope.launch { repo.setVoiceBackupPc(on) } })
     }
-    var advanced by remember { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     SettingsGroup(header = "고급") {
         SettingsRow("모델 설정", value = if (advanced) "접기" else "펼치기", onClick = { advanced = !advanced })
         if (advanced) {

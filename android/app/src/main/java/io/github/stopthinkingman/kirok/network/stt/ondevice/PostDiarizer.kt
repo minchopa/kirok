@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import io.github.stopthinkingman.kirok.data.db.DiarizeJobEntity
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeApply
 import io.github.stopthinkingman.kirok.data.diarize.DiarizeJobs
@@ -184,6 +187,7 @@ internal class PostDiarizer(
         } catch (e: Exception) {
             // The recording may have been deleted, or its permission withdrawn, while it was read.
             val gone = env.source(id)?.hasAudio != true
+            ErrorReporter.report(ReportDomain.DIARIZE, if (gone) ReportCode.NO_AUDIO else ReportCode.FAILED, throwable = e)
             jobs.settle(run, if (gone) DiarizeState.SKIPPED else DiarizeState.FAILED, if (gone) DiarizeReason.NO_AUDIO else DiarizeReason.FAILED)
             null
         }

@@ -7,7 +7,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -34,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +70,7 @@ private object MemoColors {
  * Voice Memos style recorder: `< 닫기` · 새 녹음 · status pill on top, a live red waveform with a center playhead,
  * a large tabular timer with one secondary line, and a rounded control dock (pause · record/stop · 완료).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RecorderLayout(
     ui: RecorderService.Ui,
@@ -97,15 +104,21 @@ internal fun RecorderLayout(
         SimpleDateFormat(pattern, Locale.KOREAN).format(Date(if (ui.status == Status.IDLE) System.currentTimeMillis() else startMs))
     }
 
-    Box(Modifier.fillMaxSize().background(page)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(page)) {
+        // A split window or a phone on its side: a smaller dock and wave, and what still does not fit scrolls.
+        val low = maxHeight < 560.dp
         Column(Modifier.fillMaxSize()) {
             TopBar(ui.status, ink, muted, onClose)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val room = maxHeight
+            // Hardly room for the text: the wave gives way, and the buttons for marks come before the line about the date.
+            val small = room / LocalDensity.current.fontScale < 240.dp
             Column(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = room),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly,
             ) {
-                Waveform(bars, ui.status, ink, Modifier.fillMaxWidth().height(220.dp))
+                Waveform(bars, ui.status, ink, Modifier.fillMaxWidth().height(if (room >= 440.dp) 220.dp else if (small) (room * 0.25f).coerceAtLeast(40.dp) else room * 0.45f))
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 20.dp)) {
                     Text(
                         RecorderUiRules.timer(ui.positionMs),
@@ -113,6 +126,15 @@ internal fun RecorderLayout(
                         color = ink,
                         modifier = Modifier.semantics { contentDescription = "녹음 시간 ${RecorderUiRules.timer(ui.positionMs)}" },
                     )
+                    val marks: @Composable () -> Unit = {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                            SmallAction("⚑ 표시", g.link, onMark)
+                            SmallAction("메모", g.link, onNote)
+                            SmallAction("사진", g.link, onPhoto)
+                            if (momentCount > 0) SmallAction("표시 ${momentCount}개", g.link, onMoments)
+                        }
+                    }
+                    if (small && RecorderUiRules.active(ui.status)) marks()
                     Spacer(Modifier.height(8.dp))
                     Text(
                         RecorderUiRules.subtitle(ui.status, date, autoTranscribe),
@@ -123,13 +145,7 @@ internal fun RecorderLayout(
                         Text(it, style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp), color = MemoColors.red, textAlign = TextAlign.Center)
                     }
                     if (RecorderUiRules.active(ui.status)) {
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SmallAction("⚑ 표시", g.link, onMark)
-                            SmallAction("메모", g.link, onNote)
-                            SmallAction("사진", g.link, onPhoto)
-                            if (momentCount > 0) SmallAction("표시 ${momentCount}개", g.link, onMoments)
-                        }
+                        if (!small) { Spacer(Modifier.height(14.dp)); marks() }
                         recentMoment?.let { label ->
                             Spacer(Modifier.height(8.dp))
                             Box(
@@ -148,24 +164,28 @@ internal fun RecorderLayout(
                     }
                 }
             }
-            Dock(ui.status, dock, page, ink, g.link, onPauseResume, onCenter, onTrailing)
+            }
+            Dock(ui.status, low, dock, page, ink, g.link, onPauseResume, onCenter, onTrailing)
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 180.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (low) 116.dp else 180.dp))
     }
 }
 
 @Composable
 private fun TopBar(status: Status, ink: Color, muted: Color, onClose: () -> Unit) {
-    Box(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 8.dp)) {
+        // Where the three do not fit beside each other, the state goes before the title and the word on the button.
+        val room = maxWidth / LocalDensity.current.fontScale
         Row(
             Modifier.align(Alignment.CenterStart).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClose)
+                .then(if (room < CLOSE_WORD_DP.dp) Modifier.semantics { contentDescription = "닫기" } else Modifier)
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GtIcon(GtIcons.chevronLeft, null, tint = muted, size = 30.dp)
-            Text("닫기", style = TextStyle(fontSize = 17.sp), color = muted)
+            if (room >= CLOSE_WORD_DP.dp) Text("닫기", style = TextStyle(fontSize = 17.sp), color = muted)
         }
-        Text("새 녹음", Modifier.align(Alignment.Center), style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = ink)
+        if (room >= TITLE_DP.dp) Text("새 녹음", Modifier.align(Alignment.Center), style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = ink)
         RecorderUiRules.pill(status)?.let { p ->
             val tone = when (p.tone) {
                 RecorderUiRules.Tone.RED -> MemoColors.red
@@ -173,17 +193,20 @@ private fun TopBar(status: Status, ink: Color, muted: Color, onClose: () -> Unit
                 RecorderUiRules.Tone.GRAY -> muted
             }
             Row(
-                Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).clip(CircleShape).background(tone.copy(alpha = 0.14f))
+                Modifier.align(Alignment.CenterEnd).padding(start = 40.dp, end = 8.dp).clip(CircleShape).background(tone.copy(alpha = 0.14f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(tone))
                 Spacer(Modifier.size(6.dp))
-                Text(p.label, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = tone)
+                Text(p.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = tone)
             }
         }
     }
 }
+
+private const val CLOSE_WORD_DP = 210
+private const val TITLE_DP = 270
 
 /** Bars scroll left from the red playhead (newest at the center); the right half is the not-yet-recorded baseline. */
 @Composable
@@ -237,7 +260,7 @@ private fun SmallAction(label: String, color: Color, onClick: () -> Unit) {
 /** Rounded control dock: left pause/resume (52 dp), center record/stop (88 dp ring), right 완료/취소. */
 @Composable
 private fun Dock(
-    status: Status, dock: Color, page: Color, ink: Color, link: Color,
+    status: Status, low: Boolean, dock: Color, page: Color, ink: Color, link: Color,
     onPauseResume: () -> Unit, onCenter: () -> Unit, onTrailing: () -> Unit,
 ) {
     val center = RecorderUiRules.center(status)
@@ -245,7 +268,7 @@ private fun Dock(
     val paused = status == Status.PAUSED
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(dock)
-            .navigationBarsPadding().padding(horizontal = 20.dp).padding(top = 36.dp, bottom = 42.dp),
+            .navigationBarsPadding().padding(horizontal = if (low) 8.dp else 20.dp).padding(top = if (low) 10.dp else 36.dp, bottom = if (low) 10.dp else 42.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(Modifier.widthIn(max = 520.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -260,12 +283,17 @@ private fun Dock(
             RecordButton(center, onCenter)
             Box(Modifier.weight(1f).heightIn(min = 52.dp), contentAlignment = Alignment.Center) {
                 RecorderUiRules.trailing(status)?.let { label ->
-                    Text(
-                        label,
-                        Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onTrailing)
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = link,
-                    )
+                    // Two syllables in what is left beside the round button: the font stops growing before they break.
+                    BoxWithConstraints {
+                        val side = if (maxWidth < 90.dp) 4.dp else 14.dp
+                        val fit = with(LocalDensity.current) { minOf(18.sp.toPx(), (maxWidth - side * 2).toPx() / 2.1f).toSp() }
+                        Text(
+                            label,
+                            Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onTrailing)
+                                .padding(horizontal = side, vertical = 13.dp),
+                            style = TextStyle(fontSize = fit, fontWeight = FontWeight.SemiBold), color = link, maxLines = 1, softWrap = false,
+                        )
+                    }
                 }
             }
         }

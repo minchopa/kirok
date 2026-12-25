@@ -10,6 +10,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.stopthinkingman.kirok.R
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.report.ReportSending
 import io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.components.GtBanner
@@ -55,27 +56,48 @@ import io.github.stopthinkingman.kirok.ui.components.GtCard
 import io.github.stopthinkingman.kirok.ui.components.GtTextField
 import io.github.stopthinkingman.kirok.ui.components.Tone
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
+import io.github.stopthinkingman.kirok.ui.report.ReportConsentButton
+import io.github.stopthinkingman.kirok.ui.report.ReportConsentDetails
+import io.github.stopthinkingman.kirok.ui.report.ReportConsentText
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.launch
 
-const val CONSENT_TEXT =
+/** [developer]: what the developer receives, which differs between the editions. */
+fun consentText(developer: String) =
     "Kirok은 휴대폰의 녹음 파일을 자동으로 전사·정리합니다.\n\n" +
         "• '이 기기에서 전사(무료)' 선택 시 녹음 오디오는 이 기기 안에서만 전사되며 밖으로 전송되지 않습니다. 전사 모델 파일만 처음 한 번 내려받습니다.\n" +
         "• Gemini 선택 시 녹음 오디오는 전사를 위해 사용자 본인의 Google Gemini API 키로 Google에 전송됩니다. 전사가 끝나면 업로드한 원격 파일은 즉시 삭제를 요청합니다.\n" +
         "• MAI 선택 시 오디오와 용어는 OpenRouter와 Microsoft Azure 또는 Azure로 직접 전송되며 보관은 제공자 정책을 따릅니다.\n" +
         "• Cohere Transcribe 2.0 Nano (PC 로컬) 선택 시 오디오는 본인 PC 브리지로 전송됩니다.\n" +
         "• 전사 텍스트는 정리(요약)를 위해 사용자가 직접 연결한 본인 PC 브리지로 전송됩니다. PC 브리지를 연결하지 않으면 전송되지 않습니다.\n" +
-        "• 원본 녹음·전사문·요약은 이 기기에만 저장됩니다. 개발자 서버는 없으며 어떤 데이터도 수집하지 않습니다.\n" +
+        "• 원본 녹음·전사문·요약은 이 기기에만 저장됩니다. $developer\n" +
         "• 통화 녹음에는 상대방의 음성이 포함됩니다. 관련 법령과 상대방의 동의 여부를 확인해 주세요.\n" +
         "• Gemini 무료 등급은 입력 데이터가 Google 제품 개선에 사용될 수 있으므로 유료 등급 키 사용을 권장합니다.\n\n" +
         "동의는 설정에서 언제든 철회할 수 있으며, 철회하면 자동 처리가 중단됩니다."
 
-/** Pages of the onboarding flow (RELEASE_PLAN §2.2). The key tutorial is three pages under one progress step. */
-private enum class Page(val step: Int) { CONSENT(0), PERMISSIONS(1), ENGINE(2), KEY_WHY(2), KEY_GET(2), KEY_PASTE(2), VOICE(3), BRIDGE(4), RESTORE(4) }
+internal enum class OnboardingStep {
+    CONSENT, REPORTS, PERMISSIONS, ENGINE, VOICE, BRIDGE;
 
-private const val STEP_COUNT = 5
+    companion object {
+        /** [reports]: this build can send error reports. */
+        fun shown(reports: Boolean) = entries.filter { it != REPORTS || reports }
+    }
+}
+
+/** Pages of the onboarding flow (RELEASE_PLAN §2.2). The key tutorial is three pages under one progress step. */
+internal enum class OnboardingPage(val step: OnboardingStep) {
+    CONSENT(OnboardingStep.CONSENT), REPORTS(OnboardingStep.REPORTS), PERMISSIONS(OnboardingStep.PERMISSIONS),
+    ENGINE(OnboardingStep.ENGINE), KEY_WHY(OnboardingStep.ENGINE), KEY_GET(OnboardingStep.ENGINE), KEY_PASTE(OnboardingStep.ENGINE),
+    VOICE(OnboardingStep.VOICE), BRIDGE(OnboardingStep.BRIDGE), RESTORE(OnboardingStep.BRIDGE);
+
+    fun back(gemini: Boolean, reports: Boolean): OnboardingPage = when {
+        this == VOICE && !gemini -> ENGINE
+        this == PERMISSIONS && !reports -> CONSENT
+        else -> entries[ordinal - 1]
+    }
+}
 
 /** Opens a URL in the browser; false when no app can handle it. */
 fun openUrl(context: Context, url: String): Boolean = runCatching {
@@ -86,39 +108,48 @@ fun openUrl(context: Context, url: String): Boolean = runCatching {
 fun OnboardingScreen(settings: AppSettings) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by rememberSaveable { mutableStateOf(if (settings.consentGiven) Page.PERMISSIONS else Page.CONSENT) }
-    val stepTitles = listOf(
-        stringResource(R.string.ob_step_consent), stringResource(R.string.ob_step_permissions),
-        stringResource(R.string.ob_step_key), stringResource(R.string.ob_step_voice), stringResource(R.string.ob_step_bridge),
-    )
+    var page by rememberSaveable { mutableStateOf(if (settings.consentGiven) OnboardingPage.PERMISSIONS else OnboardingPage.CONSENT) }
+    val steps = OnboardingStep.shown(ReportSending.offered)
+    val at = steps.indexOf(page.step) + 1
+    val title = when (page.step) {
+        OnboardingStep.CONSENT -> stringResource(R.string.ob_step_consent)
+        OnboardingStep.REPORTS -> ReportConsentText.STEP
+        OnboardingStep.PERMISSIONS -> stringResource(R.string.ob_step_permissions)
+        OnboardingStep.ENGINE -> stringResource(R.string.ob_step_key)
+        OnboardingStep.VOICE -> stringResource(R.string.ob_step_voice)
+        OnboardingStep.BRIDGE -> stringResource(R.string.ob_step_bridge)
+    }
 
+    // One for each page: the next one starts at its top, and the same one stays where it was after folding or turning.
+    val scroll = rememberSaveable(page, saver = ScrollState.Saver) { ScrollState(0) }
     Surface(Modifier.fillMaxSize()) {
         Column(
-            Modifier.safeDrawingPadding().gtContentWidth().padding(16.dp).verticalScroll(rememberScrollState()),
+            Modifier.safeDrawingPadding().gtContentWidth().padding(16.dp).verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(stringResource(R.string.ob_progress, page.step + 1, STEP_COUNT), style = MaterialTheme.typography.labelLarge)
-            LinearProgressIndicator(progress = { (page.step + 1f) / STEP_COUNT }, modifier = Modifier.fillMaxWidth())
-            Text(stepTitles[page.step], style = Gt.type.h2)
+            Text(stringResource(R.string.ob_progress, at, steps.size), style = MaterialTheme.typography.labelLarge)
+            LinearProgressIndicator(progress = { at.toFloat() / steps.size }, modifier = Modifier.fillMaxWidth())
+            Text(title, style = Gt.type.h2)
             Spacer(Modifier.padding(4.dp))
             when (page) {
-                Page.CONSENT -> ConsentStep(onAgree = { scope.launch { context.graph.settings.setConsent(true); page = Page.PERMISSIONS } })
-                Page.PERMISSIONS -> PermissionStep(onNext = { page = Page.ENGINE })
-                Page.ENGINE -> {
+                OnboardingPage.CONSENT -> ConsentStep(onAgree = { scope.launch { context.graph.settings.setConsent(true); page = if (ReportSending.offered) OnboardingPage.REPORTS else OnboardingPage.PERMISSIONS } })
+                OnboardingPage.REPORTS -> ReportStep(settings.errorReportEnabled, onNext = { page = OnboardingPage.PERMISSIONS })
+                OnboardingPage.PERMISSIONS -> PermissionStep(onNext = { page = OnboardingPage.ENGINE })
+                OnboardingPage.ENGINE -> {
                     EnginePanel(settings, onboarding = true)
                     GtButton("다음", {
-                        page = if (settings.sttEngine == SttEngineId.GEMINI) Page.KEY_WHY else Page.VOICE
+                        page = if (settings.sttEngine == SttEngineId.GEMINI) OnboardingPage.KEY_WHY else OnboardingPage.VOICE
                     }, Modifier.fillMaxWidth(), enabled = settings.engineConsented(settings.sttEngine) &&
                         (settings.sttEngine !in setOf(SttEngineId.MAI_2_5, SttEngineId.AUTO) || settings.transcribeNotReadyReason == null))
                 }
-                Page.KEY_WHY -> KeyWhyStep(onHowTo = { page = Page.KEY_GET }, onHaveKey = { page = Page.KEY_PASTE })
-                Page.KEY_GET -> KeyGetStep(onNext = { page = Page.KEY_PASTE })
-                Page.KEY_PASTE -> KeyPasteStep(settings.geminiApiKey, onSaved = { key ->
-                    scope.launch { context.graph.settings.setGeminiApiKey(key); page = Page.VOICE }
+                OnboardingPage.KEY_WHY -> KeyWhyStep(onHowTo = { page = OnboardingPage.KEY_GET }, onHaveKey = { page = OnboardingPage.KEY_PASTE })
+                OnboardingPage.KEY_GET -> KeyGetStep(onNext = { page = OnboardingPage.KEY_PASTE })
+                OnboardingPage.KEY_PASTE -> KeyPasteStep(settings.geminiApiKey, onSaved = { key ->
+                    scope.launch { context.graph.settings.setGeminiApiKey(key); page = OnboardingPage.VOICE }
                 })
-                Page.VOICE -> VoiceStep(settings.voiceIdEnabled, onNext = { page = Page.BRIDGE })
-                Page.BRIDGE -> BridgeStep(settings, onFinish = { page = Page.RESTORE })
-                Page.RESTORE -> io.github.stopthinkingman.kirok.ui.backup.OnboardingRestoreStep(settings, onFinish = {
+                OnboardingPage.VOICE -> VoiceStep(settings.voiceIdEnabled, onNext = { page = OnboardingPage.BRIDGE })
+                OnboardingPage.BRIDGE -> BridgeStep(settings, onFinish = { page = OnboardingPage.RESTORE })
+                OnboardingPage.RESTORE -> io.github.stopthinkingman.kirok.ui.backup.OnboardingRestoreStep(settings, onFinish = {
                     scope.launch {
                         context.graph.settings.setOnboardingDone(true)
                         WorkScheduler.scheduleBackground(context)
@@ -126,7 +157,7 @@ fun OnboardingScreen(settings: AppSettings) {
                     }
                 })
             }
-            if (page != Page.CONSENT) TextButton(onClick = { page = if (page == Page.VOICE && settings.sttEngine != SttEngineId.GEMINI) Page.ENGINE else Page.entries[page.ordinal - 1] }) { Text(stringResource(R.string.ob_back)) }
+            if (page != OnboardingPage.CONSENT) TextButton(onClick = { page = page.back(gemini = settings.sttEngine == SttEngineId.GEMINI, reports = ReportSending.offered) }) { Text(stringResource(R.string.ob_back)) }
         }
     }
 }
@@ -135,7 +166,7 @@ fun OnboardingScreen(settings: AppSettings) {
 private fun ConsentStep(onAgree: () -> Unit) {
     var checked by remember { mutableStateOf(false) }
     GtBanner(stringResource(R.string.ob_consent_summary), tone = Tone.INFO, icon = GtIcons.shield)
-    GtCard { Text(CONSENT_TEXT) }
+    GtCard { Text(consentText(stringResource(R.string.ob_consent_developer))) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, { checked = it })
         Text(stringResource(R.string.ob_consent_check))
@@ -252,6 +283,21 @@ private fun VoiceStep(enabled: Boolean, onNext: () -> Unit) {
     io.github.stopthinkingman.kirok.ui.voice.VoiceConsentButton(onNext)
     GtButton(stringResource(R.string.ob_voice_later), onNext, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
     Text(stringResource(R.string.ob_voice_later_note), style = MaterialTheme.typography.bodySmall)
+}
+
+/** Optional and apart from the consent the app needs: nothing is chosen beforehand, and going on without it is the main button. */
+@Composable
+private fun ReportStep(enabled: Boolean, onNext: () -> Unit) {
+    Text(ReportConsentText.STEP_TITLE, style = MaterialTheme.typography.titleMedium)
+    if (enabled) {
+        GtBanner(stringResource(R.string.ob_voice_on), tone = Tone.SUCCESS, icon = GtIcons.checkCircle)
+        GtButton(stringResource(R.string.ob_next), onNext, Modifier.fillMaxWidth())
+        return
+    }
+    GtCard { ReportConsentDetails() }
+    GtButton(ReportConsentText.STEP_SKIP, onNext, Modifier.fillMaxWidth())
+    ReportConsentButton(ButtonVariant.Secondary, onNext)
+    Text(ReportConsentText.STEP_NOTE, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

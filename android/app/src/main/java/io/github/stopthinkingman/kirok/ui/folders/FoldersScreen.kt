@@ -414,7 +414,7 @@ private fun BlockedFilesSheet(list: List<Pair<IngestCandidate, IngestGate.BlockR
                 c.displayName,
                 subtitle = listOfNotNull(time?.let { Format.date(it) }, c.durationMs.takeIf { it > 0 }?.let { Format.duration(it) }, reason.labelKo).joinToString(" · "),
                 onClick = { picked = if (c.uri in picked) picked - c.uri else picked + c.uri },
-                trailing = { Checkbox(c.uri in picked, { on -> picked = if (on) picked + c.uri else picked - c.uri }) },
+                trailing = { Checkbox(c.uri in picked, { on -> picked = if (on) picked + c.uri else picked - c.uri }, Modifier.namedByRow()) },
             )
         }
         GtButton("선택한 ${picked.size}개 가져오기", enabled = picked.isNotEmpty(), onClick = { confirm = true }, modifier = Modifier.fillMaxWidth())

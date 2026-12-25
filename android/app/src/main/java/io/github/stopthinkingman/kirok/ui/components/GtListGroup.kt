@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +24,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
@@ -79,6 +83,11 @@ fun GtListGroup(
     }
 }
 
+/** Tells [content] whether less than [enough] is left at a font of normal size: things beside each other go below each other then. */
+@Composable
+fun GtFit(enough: Dp, content: @Composable (tight: Boolean) -> Unit) =
+    BoxWithConstraints { content(maxWidth / LocalDensity.current.fontScale < enough) }
+
 /** Leading 40dp muted circle icon + title + supporting text + trailing (switch / value / chevron). Min 56dp. */
 @Composable
 fun GtListRow(
@@ -112,7 +121,7 @@ fun GtListRow(
             subtitle?.let { Text(it, style = Gt.type.supporting, color = if (enabled) c.textSecondary else c.textDisabled) }
         }
         value?.let { Text(it, style = Gt.type.supporting, color = c.textSecondary) }
-        trailing?.invoke()
+        trailing?.let { CompositionLocalProvider(LocalRowTitle provides title, content = it) }
         if (chevron) GtIcon(GtIcons.chevronRight, null, tint = c.textDisabled, size = 22.dp)
     }
 }

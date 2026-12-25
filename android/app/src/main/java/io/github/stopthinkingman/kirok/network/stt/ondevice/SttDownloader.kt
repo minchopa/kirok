@@ -15,7 +15,10 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
-class SttDownloadException(message: String) : IOException(message)
+open class SttDownloadException(message: String) : IOException(message)
+
+/** All bytes came, and they are not the ones this app was built for. */
+class SttHashException : SttDownloadException("모델 무결성 검사(SHA-256)에 실패했습니다")
 
 enum class SttDownloadPhase { DOWNLOADING, VERIFYING, EXTRACTING }
 
@@ -74,7 +77,7 @@ class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
         val digest = sha256Hex(part)
         if (!digest.equals(sha256, ignoreCase = true)) {
             part.delete()
-            throw SttDownloadException("모델 무결성 검사(SHA-256)에 실패했습니다")
+            throw SttHashException()
         }
         val staging = File(baseDir, "$id.tmp")
         try {

@@ -4,11 +4,18 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import io.github.stopthinkingman.kirok.data.export.ExportFiles
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ExitInfoReader
+import io.github.stopthinkingman.kirok.report.PreviousRun
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
+import io.github.stopthinkingman.kirok.report.ReportSending
 import io.github.stopthinkingman.kirok.worker.Notifications
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 
 class KirokApp : Application() {
@@ -22,7 +29,12 @@ class KirokApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Before anything that can crash.
+        val previousRun = ErrorReporter.install(this)
         graph = AppGraph(this)
+        ErrorReporter.reports?.onError = { ReportSending.soon(this) }
+        graph.settings.onConsentWithdrawn = { save -> graph.reportConsent.disable(save) }
+        appScope.launch(Dispatchers.IO) { runCatching { checkErrorReports(previousRun) } }
         Notifications.createChannels(this)
         // A restorable setting changed (DataStore): global backup mark, so the next PC backup carries it (§2.5).
         graph.settings.onRestorableChanged = {
@@ -32,6 +44,11 @@ class KirokApp : Application() {
         appScope.launch {
             // §6.4 중단 복구: before anything else touches the DB or the attachments directory.
             restoreInterrupted = runCatching { graph.backup.recoverOnStart() }.getOrDefault(false)
+            reportDatabase()
+            // At the start and whenever one of the switches changes, wherever that was.
+            appScope.launch {
+                graph.settings.settings.distinctUntilChangedBy { it.gdriveCopyRules }.collect { runCatching { graph.backup.tidyDrive() } }
+            }
             // Fingerprints left although the switch is off. After the recovery: a cut-off restore still blocks it.
             graph.voiceLearner.eraseLeftoversInBackground()
             // v0.11.0: the voice model moves to the model store it now shares with speaker separation; no second download.
@@ -97,6 +114,26 @@ class KirokApp : Application() {
             }
         }
         registerNetworkRecovery()
+    }
+
+    /** The settings decide whether reports are on; only then is it looked up how the previous process ended. */
+    private suspend fun checkErrorReports(previous: PreviousRun?) {
+        val consentAt = graph.reportConsent.reconcile() ?: return
+        ExitInfoReader.of(this).read(previous, BuildConfig.VERSION_CODE, consentAt)?.let { ErrorReporter.reports?.exit(it) }
+        if (ErrorReporter.reports?.waitMs() != null) ReportSending.afterStart(this)
+    }
+
+    /**
+     * Whoever uses the database first runs its migrations, and most callers above drop what goes wrong. So it is opened
+     * once here to see it. The failure stays: every later use meets it as before.
+     */
+    private fun reportDatabase() {
+        if (ErrorReporter.reports?.enabled != true) return
+        try {
+            graph.db.openHelper.writableDatabase
+        } catch (e: Exception) {
+            ErrorReporter.report(ReportDomain.DB, ReportCode.MIGRATION_FAILED, throwable = e)
+        }
     }
 
     /** While the process is alive, retry pending summaries as soon as a network (e.g. Tailscale) comes up. */

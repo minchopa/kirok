@@ -22,6 +22,9 @@ object DetailUiRules {
     /** Less than this between the app bar and the player: header and status may not take it all. */
     const val CRAMPED_DP = 400
 
+    /** [heightDp] at this font is that little: the header goes up with the tab below it instead of standing still. */
+    fun cramped(heightDp: Float, fontScale: Float): Boolean = heightDp / fontScale < CRAMPED_DP
+
     /** A status reason of this length at this font takes the button first and scrolls, as on a low screen. */
     fun longReason(reason: String?, fontScale: Float): Boolean = (reason?.length ?: 0) * fontScale > 100
 

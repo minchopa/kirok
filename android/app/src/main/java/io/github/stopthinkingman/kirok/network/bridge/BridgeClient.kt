@@ -289,7 +289,8 @@ class BridgeClient(
             throw BridgeException.Offline(e)
         }
         response.use { resp ->
-            val text = runCatching { resp.body?.string() }.getOrNull().orEmpty()
+            val read = runCatching { resp.body?.string() }
+            val text = read.getOrNull().orEmpty()
             val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             if (!resp.isSuccessful) {
                 val nested = obj?.get("error") as? JsonObject
@@ -304,7 +305,7 @@ class BridgeClient(
                 val retryAfter = resp.header("Retry-After")?.toLongOrNull()
                 throw BridgeException.Api(resp.code, code ?: "http_${resp.code}", message, retryAfterSec = retryAfter)
             }
-            return obj ?: throw BridgeException.Protocol("브리지 응답이 JSON 객체가 아닙니다")
+            return obj ?: throw BridgeException.Protocol("브리지 응답이 JSON 객체가 아닙니다", cause = read.exceptionOrNull())
         }
     }
 

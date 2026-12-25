@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,7 @@ import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.components.GtButton
 import io.github.stopthinkingman.kirok.ui.components.GtTextField
+import io.github.stopthinkingman.kirok.ui.settings.rememberSecretDraft
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
@@ -127,13 +129,14 @@ private fun details(h: BridgeHealth): String {
 fun BridgeConnectSection(initialUrl: String, initialToken: String, onSaved: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var token by remember(initialToken) { mutableStateOf(initialToken) }
+    // Memory only, see SecretDrafts: the pasted pairing text has the token in it too.
+    var url by rememberSecretDraft("bridge-url", initialUrl)
+    var token by rememberSecretDraft("bridge-token", initialToken)
     var status by remember { mutableStateOf<String?>(null) }
     var badge by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var pasteOpen by remember { mutableStateOf(false) }
-    var raw by remember { mutableStateOf("") }
+    var pasteOpen by rememberSaveable { mutableStateOf(false) }
+    var raw by rememberSecretDraft("bridge-pairing", "")
 
     fun reset(message: String? = null) {
         job?.cancel()

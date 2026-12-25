@@ -1,5 +1,9 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
+import io.github.stopthinkingman.kirok.report.ReportStage
 import io.github.stopthinkingman.kirok.data.model.TranscriptWord
 import io.github.stopthinkingman.kirok.util.PerfLog
 import kotlinx.coroutines.CancellationException
@@ -33,7 +37,10 @@ internal object DiarizeStep {
         return try {
             val audio = FloatArray(samples.toInt())
             spool.readInto(key, audio)
-            val raw = process(audio) ?: return skipped(DiarizationRules.Skip.FAILED)
+            val raw = ErrorReporter.during(ReportStage.DIARIZE) { process(audio) } ?: run {
+                ErrorReporter.report(ReportDomain.DIARIZE, ReportCode.FAILED)
+                return skipped(DiarizationRules.Skip.FAILED)
+            }
             val assigned = if (raw.isEmpty()) words else DiarizationRules.assignSpeakers(words, raw)
             if (assigned.any { it.speaker != null }) DiarOutcome.Assigned(assigned)
             else skipped(DiarizationRules.Skip.NO_SPEAKERS)
@@ -44,6 +51,7 @@ internal object DiarizeStep {
             throw e
         } catch (e: Exception) {
             PerfLog.mark("diar_error", "${e.javaClass.simpleName}: ${e.message}")
+            ErrorReporter.report(ReportDomain.DIARIZE, ReportCode.FAILED, throwable = e)
             skipped(DiarizationRules.Skip.FAILED)
         }
     }
@@ -52,7 +60,7 @@ internal object DiarizeStep {
     suspend fun fill(spool: PcmSpool, key: String, decode: suspend (mediaCodecOnly: Boolean, PcmSpool.Writer) -> Unit): Long {
         suspend fun once(mediaCodecOnly: Boolean): Long {
             val writer = spool.open(key)
-            writer.use { w -> decode(mediaCodecOnly, w); w.finish() }
+            ErrorReporter.during(ReportStage.AUDIO_DECODE) { writer.use { w -> decode(mediaCodecOnly, w); w.finish() } }
             return writer.samples
         }
         return try {

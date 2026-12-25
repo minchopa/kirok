@@ -1,8 +1,11 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package io.github.stopthinkingman.kirok.ui.voice
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.data.db.VoiceProfileEntity
 import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
@@ -38,6 +40,7 @@ import io.github.stopthinkingman.kirok.ui.components.GtBackButton
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtCard
 import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
+import io.github.stopthinkingman.kirok.ui.components.GtFit
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtScaffold
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
@@ -89,13 +92,16 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
                         }
                     }
                     // Next to three buttons in a large font hardly a letter fits: the text gets its own lines then.
-                    val stacked = LocalDensity.current.fontScale >= 1.5f
-                    if (stacked) about(Modifier)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!stacked) about(Modifier.weight(1f))
-                        TextButton({ renameId = p.id }) { Text("이름") }
-                        TextButton({ merge = p }, enabled = profiles.size > 1) { Text("병합") }
-                        TextButton({ delete = p }) { Text("삭제") }
+                    GtFit(240.dp) { stacked ->
+                        Column {
+                            if (stacked) about(Modifier)
+                            FlowRow {
+                                if (!stacked) about(Modifier.weight(1f).align(Alignment.CenterVertically))
+                                TextButton({ renameId = p.id }) { Text("이름") }
+                                TextButton({ merge = p }, enabled = profiles.size > 1) { Text("병합") }
+                                TextButton({ delete = p }) { Text("삭제") }
+                            }
+                        }
                     }
                     info.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     if (auto > 0) TextButton({ scope.launch {
@@ -146,8 +152,8 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
         GtBottomSheet({ merge = null }, "${target.name}에 병합") {
             Text("선택한 프로필의 음성 샘플과 화자 연결을 이 프로필로 옮깁니다.", style = MaterialTheme.typography.bodySmall)
             others.forEach { o ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(selected[o.id] == true, { selected[o.id] = it })
+                Row(Modifier.toggleable(selected[o.id] == true, role = Role.Checkbox, onValueChange = { selected[o.id] = it }), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(selected[o.id] == true, null, Modifier.padding(12.dp))
                     Text(o.name)
                 }
             }

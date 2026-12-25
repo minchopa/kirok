@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import android.content.Context
 import android.content.pm.ServiceInfo
 import androidx.work.CoroutineWorker
@@ -64,6 +67,7 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                 DriveBackup.Outcome.Inactive, DriveBackup.Outcome.Restoring ->
                     Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
                 is DriveBackup.Outcome.Unavailable -> {
+                    ErrorReporter.report(ReportDomain.BACKUP_DRIVE, ReportCodes.driveAuth(r.reason))
                     // Manual runs surface the Play services status code; automatic runs stay quiet.
                     if (manual) Result.success(workDataOf(KEY_RESULT to RESULT_UNAVAILABLE, KEY_REASON to r.reason))
                     else Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
@@ -91,6 +95,7 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (e: Exception) {
             staleNotice()
             if (manual || runAttemptCount >= 5) {
+                ReportCodes.backupDrive(e).let { ErrorReporter.report(ReportDomain.BACKUP_DRIVE, it.code, it.httpStatus, e) }
                 Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to DriveErrors.messageKo(e)))
             } else {
                 Result.retry()

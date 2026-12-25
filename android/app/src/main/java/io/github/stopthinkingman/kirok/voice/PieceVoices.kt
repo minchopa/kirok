@@ -4,6 +4,8 @@ import io.github.stopthinkingman.kirok.network.stt.PieceSpeakers
 import io.github.stopthinkingman.kirok.network.stt.SpeakerPiece
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizeStep
 import io.github.stopthinkingman.kirok.network.stt.ondevice.PcmSpool
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportStage
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,7 +42,8 @@ internal class PieceVoices(private val dir: File, private val env: Env, private 
 
     override suspend fun match(recordingId: Long, pieces: List<SpeakerPiece>): List<List<String?>>? = try {
         heavy.withLock {
-            try { found(recordingId, pieces) } finally { dir.deleteRecursively() }
+            // Loading the model and giving it back are native too.
+            try { ErrorReporter.during(ReportStage.VOICE_EMBED) { found(recordingId, pieces) } } finally { dir.deleteRecursively() }
         }
     } finally {
         withContext(NonCancellable) { env.released() }

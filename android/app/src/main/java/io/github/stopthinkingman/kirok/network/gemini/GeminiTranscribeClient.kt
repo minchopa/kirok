@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.network.gemini
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
@@ -154,7 +156,7 @@ class GeminiTranscribeClient(
         val declared = audio.sizeBytes.takeIf { it > 0 }
         declared?.let { size -> uploadAs(audio, size)?.let { return it } }
         val counted = AudioSource.count(audio.open)
-        if (counted == 0L) throw GeminiException.FileProcessingFailed("빈 오디오 파일")
+        if (counted == 0L) throw GeminiException.FileProcessingFailed("빈 오디오 파일", ReportCode.EMPTY_AUDIO)
         return uploadAs(audio, counted)
             ?: throw GeminiException.Network(IOException("보내는 동안 오디오 파일이 바뀌었습니다"))
     }
@@ -370,10 +372,10 @@ class GeminiTranscribeClient(
         }
         response.use { resp ->
             if (!resp.isSuccessful) {
-                val msg = runCatching { resp.body?.string() }.getOrNull().orEmpty().take(500)
+                val answer = runCatching { resp.body?.string() }.getOrNull().orEmpty()
                 throw when (resp.code) {
                     401, 403 -> GeminiException.Auth("HTTP ${resp.code}", resp.code)
-                    else -> GeminiException.Http(resp.code, msg)
+                    else -> GeminiException.Http(resp.code, answer.take(500), ReportCodes.gemini(resp.code, answer))
                 }
             }
             return block(resp)

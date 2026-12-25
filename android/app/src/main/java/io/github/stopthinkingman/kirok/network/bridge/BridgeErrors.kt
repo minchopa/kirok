@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.network.bridge
 
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 
 sealed class BridgeException(message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -18,7 +19,7 @@ sealed class BridgeException(message: String, cause: Throwable? = null) : Except
         val body: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
         val retryAfterSec: Long? = null,
     ) : BridgeException("$code: ${detail.orEmpty()}")
-    class Protocol(message: String) : BridgeException(message)
+    class Protocol(message: String, val reportCode: ReportCode = ReportCode.BAD_RESPONSE, cause: Throwable? = null) : BridgeException(message, cause)
     /** The bridge is too old for this endpoint (404/405 from a v0.1 ServeMux). */
     class Unsupported(val httpCode: Int) : BridgeException("브리지가 이 기능을 지원하지 않습니다($httpCode)")
     /**

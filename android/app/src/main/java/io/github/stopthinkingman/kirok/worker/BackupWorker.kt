@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import android.content.Context
 import android.content.pm.ServiceInfo
 import androidx.work.CoroutineWorker
@@ -52,8 +55,10 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to e.message))
         } catch (e: Exception) {
             staleNotice()
-            if (manual || runAttemptCount >= 5) Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to BackupClient.messageKo(e)))
-            else Result.retry()
+            if (manual || runAttemptCount >= 5) {
+                ReportCodes.backupPc(e).let { ErrorReporter.report(ReportDomain.BACKUP_PC, it.code, it.httpStatus, e) }
+                Result.failure(workDataOf(KEY_RESULT to RESULT_ERROR, KEY_MESSAGE to BackupClient.messageKo(e)))
+            } else Result.retry()
         }
     }
 

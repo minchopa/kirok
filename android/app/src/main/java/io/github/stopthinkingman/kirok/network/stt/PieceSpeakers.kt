@@ -1,10 +1,15 @@
 package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.TranscriptWord
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
+import io.github.stopthinkingman.kirok.report.ReportPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** One piece of a recording as it came back. The times of [words] count from [startMs]; their speakers mean something in this piece only. */
@@ -36,10 +41,16 @@ fun interface PieceSpeakers {
          */
         suspend fun within(matcher: PieceSpeakers, recordingId: Long, pieces: List<SpeakerPiece>, limitMs: Long): List<List<String?>>? {
             val work = scope.async {
-                try { matcher.match(recordingId, pieces) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } catch (_: LinkageError) { null }
+                try { matcher.match(recordingId, pieces) } catch (e: Exception) { unexpected(e, isActive) } catch (_: OutOfMemoryError) { null } catch (e: LinkageError) { unexpected(e, isActive) }
             }
             val found = try { withTimeoutOrNull(limitMs) { work.await() } } finally { work.cancel() }
             return found?.takeIf { f -> f.size == pieces.size && f.indices.all { f[it].size == pieces[it].words.size } }
+        }
+
+        /** Not what came of being told to stop, nor of too little memory. */
+        private fun unexpected(e: Throwable, waitedFor: Boolean): Nothing? {
+            if (waitedFor && ReportPolicy.causes(e).none { it is OutOfMemoryError }) ErrorReporter.report(ReportDomain.DIARIZE, ReportCode.FAILED, throwable = e)
+            return null
         }
     }
 }

@@ -49,6 +49,8 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
     companion object {
         /** Process-wide: one backup or restore at a time. */
         val LOCK = Mutex()
+        /** The files of `filesDir/gdrive`: one Drive backup, or one cleanup, at a time. */
+        private val DRIVE_FILES = Mutex()
         const val KEEP_FOLDER_FILES = 5
         /** Drive file ids are opaque URL-safe tokens; anything else never becomes a path (§3.7, R-5). */
         private val DRIVE_ID = Regex("^[A-Za-z0-9_-]{1,256}$")
@@ -246,46 +248,67 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
             if (s0.restoreInProgress) return@withContext DriveBackup.Outcome.Restoring
             if (!s0.gdriveConnected) return@withContext DriveBackup.Outcome.Inactive
             if (!manual && !s0.gdriveBackupActive) return@withContext DriveBackup.Outcome.Inactive
-            val dev = device(s0)
-            val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth, gate = graph.sendGate)
-            val engine = DriveBackup(
-                store = store,
-                archive = { file, key ->
-                    file.outputStream().use { out ->
-                        writeArchive(out, key != null, key, includeAudio = false, includeVoice = graph.settings.current().gdriveVoice)
-                    }
-                },
-                audio = audioPort,
-                seq = { dirtySeq() },
-                stateFile = File(files, "gdrive/state.json"),
-                workDir = File(files, "gdrive"),
-                config = {
-                    val s = graph.settings.current()
-                    DriveConfig(
-                        device = dev,
-                        restoreInProgress = s.restoreInProgress,
-                        backupKeyStored = s.backupKeyStored,
-                        backupKey = s.backupKey,
-                        plainOk = s.gdrivePlainOk,
-                        includeVoice = s.gdriveVoice,
-                        includeAudio = s.gdriveAudio,
-                        lastSeq = s.gdriveLastSeq,
-                        lastFp = s.gdriveLastFp,
-                        lastOkMs = s.gdriveLastOkMs,
-                        folderId = s.gdriveFolderId,
-                        wifiOnly = s.wifiOnly,
-                        cellularLimitBytes = s.cellularLimitBytes,
-                    )
-                },
-                updates = SettingsDriveUpdates(),
-                clock = System::currentTimeMillis,
-                route = { NetworkGate.route(context) },
-                freeSpace = { File(files, "gdrive").let { d -> if (d.exists()) d.usableSpace else files.usableSpace } },
-                audioRows = { audioCandidates() },
-                onAudioStage = { onDriveAudioStage?.invoke() },
-            )
-            engine.run(DriveBackup.Options(manual, confirmed, deadlineMs))
+            driveEngine(device(s0)).run(DriveBackup.Options(manual, confirmed, deadlineMs))
         }
+
+    /**
+     * Removes the copy of a recording that waited for Google Drive once it will not be sent: automatic or audio backup turned
+     * off, another password, the recording deleted. After a disconnect nothing of the backup stays.
+     */
+    suspend fun tidyDrive() = withContext(Dispatchers.IO) {
+        if (!File(files, "gdrive").exists()) return@withContext
+        val s = graph.settings.current()
+        val engine = driveEngine(DeviceInfo(s.backupDeviceId, ""))
+        if (s.gdriveAccount.isBlank()) engine.forget() else engine.tidy()
+    }
+
+    /** Disconnected: see [DriveBackup.forget]. */
+    suspend fun forgetDrive() = withContext(Dispatchers.IO) {
+        driveEngine(DeviceInfo(graph.settings.current().backupDeviceId, "")).forget()
+    }
+
+    private fun driveEngine(dev: DeviceInfo): DriveBackup {
+        val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth, gate = graph.sendGate)
+        return DriveBackup(
+            store = store,
+            archive = { file, key ->
+                file.outputStream().use { out ->
+                    writeArchive(out, key != null, key, includeAudio = false, includeVoice = graph.settings.current().gdriveVoice)
+                }
+            },
+            audio = audioPort,
+            seq = { dirtySeq() },
+            stateFile = File(files, "gdrive/state.json"),
+            workDir = File(files, "gdrive"),
+            config = {
+                val s = graph.settings.current()
+                DriveConfig(
+                    device = dev,
+                    restoreInProgress = s.restoreInProgress,
+                    connected = s.gdriveConnected,
+                    autoOn = s.gdriveEnabled,
+                    backupKeyStored = s.backupKeyStored,
+                    backupKey = s.backupKey,
+                    plainOk = s.gdrivePlainOk,
+                    includeVoice = s.gdriveVoice,
+                    includeAudio = s.gdriveAudio,
+                    lastSeq = s.gdriveLastSeq,
+                    lastFp = s.gdriveLastFp,
+                    lastOkMs = s.gdriveLastOkMs,
+                    folderId = s.gdriveFolderId,
+                    wifiOnly = s.wifiOnly,
+                    cellularLimitBytes = s.cellularLimitBytes,
+                )
+            },
+            updates = SettingsDriveUpdates(),
+            clock = System::currentTimeMillis,
+            route = { NetworkGate.route(context) },
+            freeSpace = { File(files, "gdrive").let { d -> if (d.exists()) d.usableSpace else files.usableSpace } },
+            audioRows = { audioCandidates() },
+            onAudioStage = { onDriveAudioStage?.invoke() },
+            lock = DRIVE_FILES,
+        )
+    }
 
     fun gdriveStateExists(): Boolean = File(files, "gdrive/state.json").isFile
 

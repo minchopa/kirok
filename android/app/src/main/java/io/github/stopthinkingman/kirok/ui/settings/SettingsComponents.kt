@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,64 +27,60 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import io.github.stopthinkingman.kirok.ui.components.GtIconButton
+import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.ui.components.GtIcon
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
-import io.github.stopthinkingman.kirok.ui.theme.GtType
 import io.github.stopthinkingman.kirok.ui.theme.LocalGtColors
 import io.github.stopthinkingman.kirok.ui.theme.LocalSwitchOnColor
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.stopthinkingman.kirok.ui.components.gtContentWidth
-import io.github.stopthinkingman.kirok.ui.components.largeTopBarBehavior
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import io.github.stopthinkingman.kirok.ui.theme.grouped
 
 /*
- * iOS Settings style building blocks ("Inset Grouped"): grouped background, 14dp rounded white/#1C1C1E cards, short
- * secondary section headers, 0.5dp separators inset to the text start, 29dp colored icon badges, one-line titles,
- * trailing value + chevron or switch. Shared by the main settings screen and every settings sub-screen.
+ * Building blocks of the settings screens: light gray page, white (dark: #1C1C1E) cards with large round corners, thin
+ * inset separators, round colored icons, value under the title and the switch at the right end. Text is never cut:
+ * every row grows with the font size. Shared by the category list, every detail pane and the voice screens.
  */
 
-private val GroupShape = RoundedCornerShape(14.dp)
-private val BadgeShape = RoundedCornerShape(7.dp)
-private val BadgeSize = 28.dp
-private val RowPadding = 16.dp
-private val BadgeGap = 12.dp
-private val RowMinHeight = 52.dp
+private val GroupShape = RoundedCornerShape(22.dp)
+private val BadgeSize = 32.dp
+private val RowPadding = 18.dp
+private val RowMinHeight = 56.dp
 
-/** iOS Settings style type scale: row title 17sp, secondary/value 15sp, section header & footer 13sp. */
+/** Type scale: page title 24sp, row title 17sp, secondary/value 14sp, section header & footer 13sp. */
 internal object SettingsType {
-    val title = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.4).sp)
-    val secondary = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, letterSpacing = (-0.2).sp)
-    val header = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
-    val footer = TextStyle(fontSize = 13.sp, lineHeight = 20.sp)
-    val largeTitle = TextStyle(fontSize = 33.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.0).sp)
-    val navTitle = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val title = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, letterSpacing = (-0.2).sp)
+    val secondary = TextStyle(fontSize = 14.sp, lineHeight = 19.sp)
+    val header = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val footer = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+    val pageTitle = TextStyle(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
 }
-
-/** Separator inset for groups whose rows carry an icon badge: line starts where the title text starts. */
-val SettingsIconInset: Dp = RowPadding + BadgeSize + BadgeGap
 
 /**
  * Settings-family theme scope: body = grouped background, cards = grouped card, borders = separator. Screens that
- * still use [io.github.stopthinkingman.kirok.ui.components.GtListGroup] (e.g. the backup screen) inherit the look.
+ * still use [io.github.stopthinkingman.kirok.ui.components.GtListGroup] inherit the look.
  */
 @Composable
 fun SettingsTheme(content: @Composable () -> Unit) {
@@ -97,13 +92,12 @@ fun SettingsTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalGtColors provides colors, LocalSwitchOnColor provides g.switchOn, content = content)
 }
 
-/** Short secondary header above a group (iOS caption tone). */
+/** Short secondary header above a group. */
 @Composable
 fun SettingsSectionHeader(text: String, modifier: Modifier = Modifier) {
     Text(
         text, style = SettingsType.header, color = Gt.colors.grouped.header,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(start = RowPadding, end = RowPadding, top = 21.dp, bottom = GtSpace.s6),
+        modifier = modifier.semantics { heading() }.padding(start = RowPadding, end = RowPadding, top = 20.dp, bottom = GtSpace.sm),
     )
 }
 
@@ -112,53 +106,53 @@ fun SettingsSectionHeader(text: String, modifier: Modifier = Modifier) {
 fun SettingsFooter(text: String, modifier: Modifier = Modifier) {
     Text(
         text, style = SettingsType.footer, color = Gt.colors.grouped.header,
-        modifier = modifier.padding(start = RowPadding, end = RowPadding, top = 7.dp),
+        modifier = modifier.padding(start = RowPadding, end = RowPadding, top = GtSpace.sm),
     )
 }
 
 /**
- * One rounded card of rows with 0.5dp separators from [dividerInset] to the right edge. Children that emit nothing
- * are skipped, so conditional rows never leave a stray separator.
+ * One rounded card of rows with thin separators inset on both sides. Children that emit nothing are skipped, so
+ * conditional rows never leave a stray separator. [header] also names the group for search results.
  */
 @Composable
 fun SettingsGroup(
     modifier: Modifier = Modifier,
     header: String? = null,
     footer: String? = null,
-    dividerInset: Dp = RowPadding,
     content: @Composable () -> Unit,
 ) {
     val g = Gt.colors.grouped
     val dividers = remember { mutableListOf<Int>() }
-    Column(modifier.fillMaxWidth()) {
-        header?.let { SettingsSectionHeader(it) } ?: Spacer(Modifier.height(21.dp))
-        Layout(
-            content,
-            Modifier.fillMaxWidth().clip(GroupShape).background(g.card)
-                .drawWithContent {
-                    drawContent()
-                    val inset = dividerInset.toPx()
-                    val stroke = 0.5.dp.toPx()
-                    dividers.forEach { y ->
-                        drawLine(g.separator, Offset(inset, y.toFloat()), Offset(size.width, y.toFloat()), strokeWidth = stroke)
+    CompositionLocalProvider(LocalSettingsGroupName provides header) {
+        Column(modifier.fillMaxWidth().settingsAnchor(null)) {
+            header?.let { SettingsSectionHeader(it) } ?: Spacer(Modifier.height(14.dp))
+            Layout(
+                content,
+                Modifier.fillMaxWidth().clip(GroupShape).background(g.card)
+                    .drawWithContent {
+                        drawContent()
+                        val inset = RowPadding.toPx()
+                        dividers.forEach { y ->
+                            drawLine(g.separator, Offset(inset, y.toFloat()), Offset(size.width - inset, y.toFloat()), strokeWidth = 1.dp.toPx())
+                        }
+                    },
+            ) { measurables, constraints ->
+                val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+                val h = placeables.sumOf { it.height }
+                layout(constraints.maxWidth, h) {
+                    dividers.clear()
+                    var y = 0
+                    var placedAny = false
+                    placeables.forEach { p ->
+                        if (placedAny && p.height > 0) dividers += y
+                        if (p.height > 0) placedAny = true
+                        p.placeRelative(0, y)
+                        y += p.height
                     }
-                },
-        ) { measurables, constraints ->
-            val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
-            val h = placeables.sumOf { it.height }
-            layout(constraints.maxWidth, h) {
-                dividers.clear()
-                var y = 0
-                var placedAny = false
-                placeables.forEach { p ->
-                    if (placedAny && p.height > 0) dividers += y
-                    if (p.height > 0) placedAny = true
-                    p.placeRelative(0, y)
-                    y += p.height
                 }
             }
+            footer?.let { SettingsFooter(it) }
         }
-        footer?.let { SettingsFooter(it) }
     }
 }
 
@@ -170,142 +164,173 @@ fun SettingsCard(modifier: Modifier = Modifier, header: String? = null, footer: 
     }
 }
 
-/** 28dp (7dp radius) rounded-square system-tint badge with a white glyph. */
+/** Round colored badge with a white glyph. */
 @Composable
 fun SettingsIconBadge(@DrawableRes icon: Int, color: Color, modifier: Modifier = Modifier) {
-    Box(modifier.size(BadgeSize).clip(BadgeShape).background(color), contentAlignment = Alignment.Center) {
+    Box(modifier.size(BadgeSize).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
         GtIcon(icon, null, tint = Color.White, size = 20.dp)
     }
 }
 
+@Composable
+private fun RowTexts(title: String, subtitle: String?, value: String?, enabled: Boolean, titleColor: Color?, modifier: Modifier) {
+    val c = Gt.colors
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(title, style = SettingsType.title, color = if (!enabled) c.textDisabled else titleColor ?: c.textPrimary)
+        value?.let { Text(it, style = SettingsType.secondary, color = if (enabled) c.grouped.link else c.textDisabled) }
+        subtitle?.let { Text(it, style = SettingsType.secondary, color = if (enabled) c.grouped.header else c.textDisabled) }
+    }
+}
+
 /**
- * Settings row: optional badge, one-line title (optional short subtitle for live status in sub-screens), trailing
- * value, custom trailing (switch/button) and/or chevron. Minimum 48dp touch height. Superset of `GtListRow`.
+ * Settings row: title, current [value] and [subtitle] below it, custom trailing (button, check) and/or chevron. For a
+ * switch use [SettingsSwitchRow].
  */
 @Composable
 fun SettingsRow(
     title: String,
     modifier: Modifier = Modifier,
-    @DrawableRes icon: Int? = null,
-    badgeColor: Color? = null,
     subtitle: String? = null,
     value: String? = null,
     chevron: Boolean = false,
     enabled: Boolean = true,
     titleColor: Color? = null,
     onClick: (() -> Unit)? = null,
-    titleLines: Int = 1,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val c = Gt.colors
     Row(
-        modifier.fillMaxWidth().heightIn(min = RowMinHeight)
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
-            .padding(start = RowPadding, end = if (chevron) 10.dp else RowPadding, top = GtSpace.s6, bottom = GtSpace.s6),
+        modifier.fillMaxWidth().settingsAnchor(title).heightIn(min = RowMinHeight)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier.semantics(mergeDescendants = trailing == null) {})
+            .padding(start = RowPadding, end = if (chevron) 12.dp else RowPadding, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        icon?.let {
-            SettingsIconBadge(it, badgeColor ?: c.grouped.gray)
-            Spacer(Modifier.size(BadgeGap))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = SettingsType.title, maxLines = titleLines, overflow = TextOverflow.Ellipsis,
-                color = if (!enabled) c.textDisabled else titleColor ?: c.textPrimary)
-            subtitle?.let { Text(it, style = SettingsType.secondary, color = if (enabled) c.grouped.header else c.textDisabled) }
-        }
-        value?.let {
-            Text(it, style = SettingsType.secondary, color = c.grouped.header, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End, modifier = Modifier.padding(start = GtSpace.sm).widthIn(max = 180.dp))
-        }
+        RowTexts(title, subtitle, value, enabled, titleColor, Modifier.weight(1f))
         trailing?.let {
             Spacer(Modifier.size(GtSpace.sm))
             it()
         }
-        if (chevron) GtIcon(GtIcons.chevronRight, null, tint = c.grouped.chevron, size = 22.dp)
+        if (chevron) GtIcon(GtIcons.chevronRight, null, tint = Gt.colors.grouped.chevron, size = 22.dp)
+    }
+}
+
+/** Row with a switch: the whole row toggles, so a screen reader reads title and state as one item. */
+@Composable
+fun SettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier.fillMaxWidth().settingsAnchor(title).heightIn(min = RowMinHeight)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = RowPadding, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowTexts(title, subtitle, null, enabled, null, Modifier.weight(1f))
+        Spacer(Modifier.size(GtSpace.md))
+        GtSwitch(checked, null, enabled = enabled)
+    }
+}
+
+/** One choice of a list where exactly one is on. */
+@Composable
+fun SettingsChoiceRow(title: String, selected: Boolean, modifier: Modifier = Modifier, details: (@Composable ColumnScope.() -> Unit)? = null, onSelect: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().settingsAnchor(title).heightIn(min = RowMinHeight)
+            .selectable(selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = RowPadding, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected, onClick = null)
+        Spacer(Modifier.size(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = SettingsType.title, color = Gt.colors.textPrimary)
+            details?.invoke(this)
+        }
+    }
+}
+
+/** Entry of the category list. [selected] is null in the one-pane layout, where no category is open beside the list. */
+@Composable
+fun SettingsCategoryRow(title: String, @DrawableRes icon: Int, color: Color, value: String?, selected: Boolean?, onClick: () -> Unit) {
+    val c = Gt.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(if (selected == true) c.grouped.selected else Color.Transparent)
+            .then(if (selected != null) Modifier.selectable(selected, role = Role.Tab, onClick = onClick) else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = GtSpace.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsIconBadge(icon, color)
+        Spacer(Modifier.size(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = SettingsType.title.copy(fontWeight = if (selected == true) FontWeight.Bold else FontWeight.Normal), color = c.textPrimary)
+            value?.let { Text(it, style = SettingsType.secondary, color = c.grouped.header) }
+        }
     }
 }
 
 /** One line of [SettingsSummaryCard]: small glyph (green when [ok]) + secondary text. */
 data class SummaryLine(@DrawableRes val icon: Int, val text: String, val ok: Boolean)
 
-/**
- * Top status card (iOS Settings style summary header): tinted glyph + bold one-line state ("키록 0원 모드"), then short
- * lines with small glyphs for transcription, PC bridge and backup. Tapping it opens [onClick].
- */
+/** Status card: glyph + bold one-line state ("키록 0원 모드"), then short lines with small glyphs. */
 @Composable
-fun SettingsSummaryCard(
-    @DrawableRes icon: Int, title: String, lines: List<SummaryLine>, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, titleLines: Int = 1,
-) {
+fun SettingsSummaryCard(@DrawableRes icon: Int, title: String, lines: List<SummaryLine>, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val g = Gt.colors.grouped
     Column(
-        modifier.padding(top = GtSpace.sm).fillMaxWidth().clip(GroupShape).background(g.card)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        modifier.padding(top = GtSpace.xs).fillMaxWidth().clip(GroupShape).background(g.card)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier.semantics(mergeDescendants = true) {})
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             GtIcon(icon, null, tint = g.blue, size = 24.dp)
             Spacer(Modifier.size(10.dp))
-            Text(title, style = SettingsType.title.copy(fontWeight = FontWeight.Bold), color = Gt.colors.textPrimary,
-                maxLines = titleLines, overflow = TextOverflow.Ellipsis)
+            Text(title, style = SettingsType.title.copy(fontWeight = FontWeight.Bold), color = Gt.colors.textPrimary)
         }
         lines.forEach { line ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GtIcon(line.icon, null, tint = if (line.ok) g.green else g.gray, size = 20.dp, modifier = Modifier.padding(horizontal = 2.dp))
                 Spacer(Modifier.size(10.dp))
-                Text(line.text, style = SettingsType.secondary, color = g.header, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line.text, style = SettingsType.secondary, color = g.header)
             }
         }
     }
 }
 
-/**
- * Settings page frame: grouped background, large 33sp title on the home screen; sub-screens get an iOS-style bar
- * with a "‹ [backLabel]" link-tinted back button and a centered title.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Title line of a page or pane. [onBack] is null for the right pane, which has nowhere to go back to. */
+@Composable
+internal fun SettingsTitleBar(title: String, onBack: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).heightIn(min = 64.dp)
+            .padding(start = if (onBack == null) 30.dp else 6.dp, end = GtSpace.lg, top = GtSpace.s6, bottom = GtSpace.s6),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        onBack?.let { GtIconButton(GtIcons.arrowBack, "뒤로", it) }
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = SettingsType.pageTitle, color = Gt.colors.textPrimary)
+    }
+}
+
+/** Page frame: title line and one scrolling column of cards. Used as a full page and as the right pane. */
 @Composable
 internal fun SettingsPage(
-    title: String, onBack: () -> Unit, large: Boolean = false, backLabel: String = "설정",
-    messages: SnackbarHostState? = null, content: @Composable ColumnScope.() -> Unit,
+    title: String, onBack: (() -> Unit)?, messages: SnackbarHostState? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
     SettingsTheme {
-        val g = Gt.colors.grouped
-        val barColors = TopAppBarDefaults.topAppBarColors(
-            containerColor = g.background, scrolledContainerColor = g.background, titleContentColor = Gt.colors.textPrimary,
-        )
-        val back: @Composable () -> Unit = {
-            Row(
-                Modifier.heightIn(min = GtSpace.touch).clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClickLabel = "뒤로", onClick = onBack).padding(start = 4.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GtIcon(GtIcons.chevronLeft, null, tint = g.link, size = 30.dp)
-                if (!large) Text(backLabel, style = SettingsType.title, color = g.link)
-            }
-        }
-        val behavior = if (large) largeTopBarBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
         Scaffold(
-            modifier = Modifier.nestedScroll(behavior.nestedScrollConnection),
-            containerColor = g.background,
+            containerColor = Gt.colors.grouped.background,
             contentColor = Gt.colors.textPrimary,
             snackbarHost = { messages?.let { SnackbarHost(it) } },
-            topBar = {
-                if (large) LargeTopAppBar(
-                    title = { Text(title, style = SettingsType.largeTitle, maxLines = 1) },
-                    navigationIcon = back, colors = barColors, scrollBehavior = behavior,
-                ) else CenterAlignedTopAppBar(
-                    title = { Text(title, style = SettingsType.navTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = back, colors = barColors, scrollBehavior = behavior,
-                )
-            },
+            topBar = { SettingsTitleBar(title, onBack) },
         ) { padding ->
             Column(
-                Modifier.padding(padding).gtContentWidth().verticalScroll(rememberScrollState())
-                    .padding(start = GtSpace.lg, end = GtSpace.lg, bottom = GtSpace.x3),
-            ) {
-                content()
-            }
+                Modifier.padding(padding).consumeWindowInsets(padding).imePadding().gtContentWidth(SettingsPanes.MAX_DETAIL.dp).verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = GtSpace.x3),
+                content = content,
+            )
         }
     }
 }

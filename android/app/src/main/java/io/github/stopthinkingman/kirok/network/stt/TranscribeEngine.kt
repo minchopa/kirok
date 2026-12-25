@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.network.stt
 
+import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.network.gemini.*
@@ -43,12 +44,22 @@ object EngineRef {
 }
 
 enum class Billing { NOT_BILLED, UNKNOWN }
-/** [code]: the server's status, when it answered. */
-open class EngineException(val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED, val code: Int? = null) :
-    Exception(messageKo)
+/**
+ * [code]: the server's status, when it answered. [reportCode] and [cause] are for error reports only: what is shown and what is
+ * tried again does not depend on them.
+ */
+open class EngineException(
+    val messageKo: String, val retryable: Boolean = false, val billing: Billing = Billing.NOT_BILLED, val code: Int? = null,
+    cause: Throwable? = null, val reportCode: ReportCode = ReportCode.OTHER,
+) : Exception(messageKo) {
+    init {
+        // Not through the constructor of Exception: given a null there, a later initCause() would fail.
+        if (cause != null) initCause(cause)
+    }
+}
 
 /** On-device: recognition is done and checkpointed; diarization of this long recording waits for charging. */
-class WaitForChargeException : EngineException("충전기를 연결하면 화자를 나눕니다", retryable = true)
+class WaitForChargeException : EngineException("충전기를 연결하면 화자를 나눕니다", retryable = true, reportCode = ReportCode.CHARGE_WAIT)
 
 interface TranscribeEngine {
     val id: SttEngineId

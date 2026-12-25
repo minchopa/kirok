@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportStage
 import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -70,8 +73,8 @@ class OnDeviceEngine(
         listener: TranscribeListener,
     ): Transcript {
         val spec = models.catalog.model(baseModelId)
-            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다. 설정에서 모델을 다시 골라 주세요.")
-        if (!models.isReady(baseModelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
+            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다. 설정에서 모델을 다시 골라 주세요.", reportCode = ReportCode.MODEL_UNKNOWN)
+        if (!models.isReady(baseModelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요", reportCode = ReportCode.MODEL_NOT_READY)
         val jobId = UUID.randomUUID().toString()
         actualModelId = spec.id
         val initial = SttCheckpoint(
@@ -93,7 +96,7 @@ class OnDeviceEngine(
         val cp = store.load(jobId)
         val modelId = cp?.modelId?.takeIf { models.catalog.model(it) != null } ?: baseModelId
         actualModelId = modelId
-        if (!models.isReady(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
+        if (!models.isReady(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요", reportCode = ReportCode.MODEL_NOT_READY)
         val initial = cp ?: SttCheckpoint(
             jobId = jobId, modelId = modelId,
             diarizeEnabled = diarizeEnabled, diarizeSpeakers = diarizeSpeakers.coerceIn(0, 6),
@@ -120,9 +123,9 @@ class OnDeviceEngine(
 
     private suspend fun runAlone(jobId: String, modelId: String, uri: String?, checkpoint: SttCheckpoint): Transcript {
         val spec = models.catalog.model(modelId)
-            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다.")
-        if (uri.isNullOrBlank()) throw EngineException("오디오 파일을 열 수 없습니다.")
-        if (!models.beginUse(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요")
+            ?: throw EngineException("이 기기의 전사 모델을 찾을 수 없습니다.", reportCode = ReportCode.MODEL_UNKNOWN)
+        if (uri.isNullOrBlank()) throw EngineException("오디오 파일을 열 수 없습니다.", reportCode = ReportCode.AUDIO_MISSING)
+        if (!models.beginUse(modelId)) throw EngineException("이 기기에 전사 모델을 내려받아 주세요", reportCode = ReportCode.MODEL_NOT_READY)
         var cp = checkpoint
         PerfLog.mark("job_start", "job=$jobId|resumeFromMs=${checkpoint.processedUntilMs}|passComplete=${checkpoint.passComplete}")
         val spool = this.spool
@@ -146,6 +149,7 @@ class OnDeviceEngine(
             }
             val wantSpool = cp.diarizeEnabled && cp.diarizeNote == null
             if (!cp.passComplete) {
+                val done = ErrorReporter.begin(ReportStage.ONDEVICE_STT)
                 cp = try {
                     transcriptionPass(jobId, spec, modelId, uri, cp, if (wantSpool) spool.open(jobId) else null, false)
                 } catch (e: RustDecodeException) {
@@ -156,6 +160,8 @@ class OnDeviceEngine(
                     val fresh = restartCheckpoint(cp)
                     spool.delete(jobId)
                     transcriptionPass(jobId, spec, modelId, uri, fresh, if (wantSpool) spool.open(jobId) else null, true)
+                } finally {
+                    done()
                 }
             }
             if (wantSpool && cp.words.isNotEmpty() && diarizeChargeOnlyLong) {
@@ -203,10 +209,10 @@ class OnDeviceEngine(
             throw e
         } catch (e: AudioDecodeException) {
             PerfLog.mark("job_fail", "AudioDecodeException: ${e.message}")
-            throw EngineException("오디오를 읽을 수 없습니다. 파일 형식을 확인해 주세요.", retryable = false)
+            throw EngineException("오디오를 읽을 수 없습니다. 파일 형식을 확인해 주세요.", retryable = false, cause = e, reportCode = ReportCode.AUDIO_DECODE)
         } catch (e: Exception) {
             PerfLog.mark("job_fail", "${e.javaClass.simpleName}: ${e.message}")
-            throw EngineException("이 기기에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true)
+            throw EngineException("이 기기에서 전사하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", retryable = true, cause = e, reportCode = ReportCode.ENGINE_FAILED)
         } finally {
             // The spool never outlives a run: a resume rewrites it (during the pass, or alone after it).
             if (!keepSpool) spool.delete(jobId)
@@ -236,9 +242,9 @@ class OnDeviceEngine(
     ): SttCheckpoint {
         val cp = checkpoint
         val supportVad = models.catalog.support("silero-vad")
-            ?: throw EngineException("음성 구간 감지 모델 정보를 찾을 수 없습니다.")
+            ?: throw EngineException("음성 구간 감지 모델 정보를 찾을 수 없습니다.", reportCode = ReportCode.VAD_UNKNOWN)
         val vadPath = File(models.modelDir(supportVad.id), supportVad.files["model"] ?: "silero_vad.onnx")
-        if (!vadPath.isFile) throw EngineException("음성 구간 감지 모델을 먼저 내려받아 주세요")
+        if (!vadPath.isFile) throw EngineException("음성 구간 감지 모델을 먼저 내려받아 주세요", reportCode = ReportCode.VAD_MISSING)
         val specCap = spec.maxSegmentMs.coerceIn(1_000, 60_000)
         val specMin = spec.minSegmentMs.coerceIn(0, 5_000)
         pcm.use {
@@ -371,7 +377,7 @@ class OnDeviceEngine(
                 }
                 OnlineRecognizer(assetManager = null, config = config)
             }
-            else -> throw EngineException("지원하지 않는 온디바이스 엔진 형식입니다: ${spec.engineType}")
+            else -> throw EngineException("지원하지 않는 온디바이스 엔진 형식입니다: ${spec.engineType}", reportCode = ReportCode.ENGINE_UNSUPPORTED)
         }
     }
 

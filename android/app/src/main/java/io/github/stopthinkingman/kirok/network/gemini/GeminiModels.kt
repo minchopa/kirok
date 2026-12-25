@@ -1,5 +1,7 @@
 package io.github.stopthinkingman.kirok.network.gemini
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ReportCode
 import java.io.InputStream
 
 const val TRANSCRIBE_MODEL = "gemini-transcribe-1"
@@ -77,9 +79,9 @@ interface TranscribeListener {
 sealed class GeminiException(message: String, val retryable: Boolean, cause: Throwable? = null) :
     Exception(message, cause) {
     class Auth(message: String, val code: Int? = null) : GeminiException(message, retryable = false)
-    class Http(val code: Int, message: String) : GeminiException(message, retryable = code == 408 || code == 429 || code >= 500)
+    class Http(val code: Int, message: String, val reportCode: ReportCode = ReportCodes.http(code)) : GeminiException(message, retryable = code == 408 || code == 429 || code >= 500)
     class InteractionFailed(message: String) : GeminiException(message, retryable = false)
-    class FileProcessingFailed(message: String) : GeminiException(message, retryable = false)
+    class FileProcessingFailed(message: String, val reportCode: ReportCode = ReportCode.FILE_FAILED) : GeminiException(message, retryable = false)
     class Timeout(message: String) : GeminiException(message, retryable = true)
     /** The interaction did not finish within the poll budget: terminal for this run, remote input is deleted. */
     class PollTimeout(message: String) : GeminiException(message, retryable = false)

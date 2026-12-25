@@ -208,16 +208,16 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                     }
                 }
             }
-            composable("settings") { SettingsScreen(settings, back, templates = { nav.navigate("templates") }, open = { nav.navigate(it) }) { nav.navigate("folders") } }
+            composable("settings") { SettingsScreen(settings, back, { nav.navigate(it) }) }
             composable("settings/{section}") { entry ->
                 val section = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.of(entry.arguments?.getString("section")) ?: return@composable
-                io.github.stopthinkingman.kirok.ui.settings.SettingsSectionScreen(section, settings, back, open = { nav.navigate(it) }, templates = { nav.navigate("templates") })
+                SettingsScreen(settings, back, { nav.navigate(it) }, initial = section)
             }
+            composable("backup") { SettingsScreen(settings, back, { nav.navigate(it) }, initial = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.DRIVE) }
             composable("ask?ids={ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 val ids = entry.arguments?.getString("ids").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
                 io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
             }
-            composable("backup") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, back) } }
             composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
             composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
             composable("voices") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back, onAddOther = { nav.navigate("voices/add") }) } }

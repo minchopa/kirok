@@ -94,4 +94,11 @@ class DetailUiRulesTest {
         assertFalse(io.github.stopthinkingman.kirok.ui.home.HomeLists().isEmpty)
         assertTrue(io.github.stopthinkingman.kirok.ui.home.HomeLists(loaded = true).isEmpty)
     }
+
+    @Test fun theHeaderMovesOnlyWhereTheTabWouldGetTooLittle() {
+        assertFalse("a phone upright", DetailUiRules.cramped(580f, 1f))
+        assertFalse("with a somewhat larger font", DetailUiRules.cramped(580f, 1.3f))
+        assertTrue("on its side", DetailUiRules.cramped(190f, 1f))
+        assertTrue("with the largest font", DetailUiRules.cramped(560f, 2f))
+    }
 }

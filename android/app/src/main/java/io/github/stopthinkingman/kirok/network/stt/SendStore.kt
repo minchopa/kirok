@@ -1,8 +1,10 @@
 package io.github.stopthinkingman.kirok.network.stt
 
 import io.github.stopthinkingman.kirok.data.model.TranscriptWord
+import io.github.stopthinkingman.kirok.report.ReportCode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -127,10 +129,14 @@ internal class SendProgress(val head: SendHead) {
  * [io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore]; its request had not left. A whole line that
  * cannot be read is something else: what was paid for is not known then, and the file is [Loaded.Broken].
  */
-internal class SendStore(private val dir: File, private val clock: () -> Long = System::currentTimeMillis) {
+internal class SendStore(
+    private val dir: File, private val clock: () -> Long = System::currentTimeMillis,
+    /** Of the nearest folder there is: a missing one has no room at all. */
+    private val usableSpace: () -> Long = { generateSequence(dir) { it.parentFile }.firstOrNull(File::isDirectory)?.usableSpace ?: Long.MAX_VALUE },
+) {
     sealed interface Loaded {
         data object Missing : Loaded
-        data object Broken : Loaded
+        class Broken(val cause: Throwable) : Loaded
         class Found(val progress: SendProgress) : Loaded
     }
 
@@ -150,9 +156,9 @@ internal class SendStore(private val dir: File, private val clock: () -> Long = 
     private fun read(id: Long, repair: Boolean): Loaded {
         val f = file(id)
         if (!f.isFile) return Loaded.Missing
-        val bytes = try { f.readBytes() } catch (_: IOException) { return Loaded.Broken }
+        val bytes = try { f.readBytes() } catch (e: IOException) { return Loaded.Broken(e) }
         val whole = bytes.lastIndexOf('\n'.code.toByte()) + 1
-        if (whole == 0) return Loaded.Broken
+        if (whole == 0) return Loaded.Broken(EOFException())
         val progress = runCatching {
             val lines = String(bytes, 0, whole - 1, Charsets.UTF_8).split('\n')
             val head = json.decodeFromString(SendHead.serializer(), lines.first())
@@ -160,7 +166,7 @@ internal class SendStore(private val dir: File, private val clock: () -> Long = 
             SendProgress(head).also { p ->
                 for (l in lines.drop(1)) p.take(json.decodeFromString(SendProgress.Event.serializer(), l).also { require(p.fits(it)) })
             }
-        }.getOrNull() ?: return Loaded.Broken
+        }.getOrElse { return Loaded.Broken(it) }
         if (repair && whole < bytes.size) RandomAccessFile(f, "rw").use { it.setLength(whole.toLong()); it.fd.sync() }
         return Loaded.Found(progress)
     }
@@ -176,6 +182,9 @@ internal class SendStore(private val dir: File, private val clock: () -> Long = 
         if (!temp.renameTo(file(id))) throw IOException("not renamed")
         SendProgress(head)
     }
+
+    /** Why [start] or [append] failed, for an error report: making folders, renaming and syncing do not say that the disk is full. */
+    fun reportCode(): ReportCode = if (usableSpace() < AudioCopy.MIN_FREE_BYTES) ReportCode.NO_SPACE else ReportCode.STORE
 
     /** On the disk when it returns, and only then in [progress]. Never makes the file: one deleted meanwhile stays deleted. */
     fun append(id: Long, progress: SendProgress, event: SendProgress.Event) {
@@ -211,7 +220,7 @@ internal class SendStore(private val dir: File, private val clock: () -> Long = 
 
     fun canRestart(id: Long): Boolean = when (val l = peek(id)) {
         Loaded.Missing -> false
-        Loaded.Broken -> true
+        is Loaded.Broken -> true
         is Loaded.Found -> l.progress.plan != null
     }
 

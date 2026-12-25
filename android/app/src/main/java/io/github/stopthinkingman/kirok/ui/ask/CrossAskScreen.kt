@@ -1,10 +1,14 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 package io.github.stopthinkingman.kirok.ui.ask
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.app.Application
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -158,6 +162,7 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
                 error.value = e.message
                 if (e.message == io.github.stopthinkingman.kirok.data.budget.WifiWait.ASK_BLOCKED) restore.value = q
             } catch (e: Exception) {
+                ReportCodes.bridge(e).let { ErrorReporter.report(ReportDomain.ASK, it.code, it.httpStatus, e) }
                 error.value = AskErrors.messageKo(e)
             } finally {
                 waiting.value = null
@@ -198,9 +203,16 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
                 LinearProgressIndicator(Modifier.weight(1f))
                 TextButton(vm::cancel) { Text("취소") }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(input, { input = it.take(AskRequest.MAX_QUESTION) }, Modifier.weight(1f), placeholder = { Text("예: 지난달 A사와 합의한 납기가 언제였지?") }, maxLines = 4)
-                TextButton({ if (vm.ask(input, provider)) input = "" }, enabled = input.isNotBlank() && waiting == null && settings?.bridgeConfigured == true) { Text("질문") }
+            // Beside the button a narrow window leaves the question a few letters: the button goes below then.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val question: @Composable (Modifier) -> Unit = { m ->
+                    OutlinedTextField(input, { input = it.take(AskRequest.MAX_QUESTION) }, m, placeholder = { Text("예: 지난달 A사와 합의한 납기가 언제였지?") }, maxLines = 4)
+                }
+                val send: @Composable () -> Unit = {
+                    TextButton({ if (vm.ask(input, provider)) input = "" }, enabled = input.isNotBlank() && waiting == null && settings?.bridgeConfigured == true) { Text("질문") }
+                }
+                if (maxWidth < 300.dp) Column(horizontalAlignment = Alignment.End) { question(Modifier.fillMaxWidth()); send() }
+                else Row(verticalAlignment = Alignment.CenterVertically) { question(Modifier.weight(1f)); send() }
             }
         }
     }) { padding ->

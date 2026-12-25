@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,7 +80,7 @@ object PlayerBarRules {
  * Bottom-pinned player: draggable seek bar + current/total time + 10 s back · play/pause · 10 s forward · speed.
  * Pure UI; playback lives in the app-wide media session.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GtPlayerBar(
     positionMs: Long,
@@ -131,10 +133,13 @@ fun GtPlayerBar(
                 },
             )
             Column {
-                if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(time, Modifier.weight(1f), style = Gt.type.caption.tnum(), color = c.textSecondary)
-                    momentsAction?.let { MomentCountButton(momentCount, it) }
-                    if (layout.speedAbove) GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
+                // The time in one piece: the count and the speed go below it where they do not fit beside it.
+                if (compact) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(time, Modifier.align(Alignment.CenterVertically), style = Gt.type.caption.tnum(), color = c.textSecondary, maxLines = 1, softWrap = false)
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                        momentsAction?.let { MomentCountButton(momentCount, it) }
+                        if (layout.speedAbove) GtChip(speedLabel(speed), selected = speed != 1f, onClick = onSpeed)
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
                     if (!compact) Text(

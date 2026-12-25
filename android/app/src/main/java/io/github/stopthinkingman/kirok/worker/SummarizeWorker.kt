@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -162,6 +165,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = true, requested = built.requested, sentStarts = built.starts)
             if (saved != null) notePcSave(rec, built, verified, primary = true)
             if (saved != null) Notifications.summaryDone(applicationContext, rec.id, result.copy(title = saved.title ?: result.title))
+            ErrorReporter.settled(ErrorReporter.Repeating.RECORDING, rec.id)
             return SendOutcome.Sent
         } catch (e: CancellationException) {
             // Worker stopped (e.g. 10-minute limit): put it back in the queue; the bridge job keeps its key.
@@ -181,6 +185,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val d = SummaryFailurePolicy.decide(e)
             val moved = g.recordings.transition(rec.id, d.state, d.reasonKo)
             row?.let { g.summaries.fail(it.id, d.reasonKo, pending = d.state == RecordingState.SUMMARY_PENDING) }
+            reportFailure(e, ended = d.state != RecordingState.SUMMARY_PENDING, ErrorReporter.Repeating.RECORDING, rec.id)
             if (d.notifyUser && moved != null) Notifications.needsAction(applicationContext, rec.id, "요약 조치 필요 · ${rec.displayName}", d.reasonKo)
             return retryOutcome(e, d.autoRetry)
         }
@@ -210,6 +215,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val result = SummaryParser.parse(out, fallback, rec.durationMs, built.maxU)
             val saved = g.summaries.saveResult(row.id, result, null, rec.transcriptRev, built.notesHash, primaryFlow = false, sentStarts = built.starts)
             if (saved != null) notePcSave(rec, built, verified, primary = row.isPrimary)
+            ErrorReporter.settled(ErrorReporter.Repeating.SUMMARY, row.id)
             return SendOutcome.Sent
         } catch (e: CancellationException) {
             withContext(NonCancellable) { g.summaries.fail(row.id, "요약 대기 중", pending = true) }
@@ -227,8 +233,18 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 return SendOutcome.BridgeStop(e.retryAfterSec)
             }
             g.summaries.fail(row.id, d.reasonKo, pending = d.state == RecordingState.SUMMARY_PENDING)
+            reportFailure(e, ended = d.state != RecordingState.SUMMARY_PENDING, ErrorReporter.Repeating.SUMMARY, row.id)
             return retryOutcome(e, d.autoRetry)
         }
+    }
+
+    /** A failure that is tried again on its own never ends, so the reporter counts those of one summary. */
+    private fun reportFailure(e: Exception, ended: Boolean, part: ErrorReporter.Repeating, id: Long) {
+        val f = ReportCodes.bridge(e)
+        if (ended) {
+            ErrorReporter.report(ReportDomain.SUMMARY, f.code, f.httpStatus, e)
+            ErrorReporter.settled(part, id)
+        } else ErrorReporter.reportRepeated(part, id, ReportDomain.SUMMARY, f.code, f.httpStatus, e)
     }
 
     /** The bridge saves a finished summary by itself; [io.github.stopthinkingman.kirok.data.summaries.PcResend] needs to know which. */

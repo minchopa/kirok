@@ -3,6 +3,9 @@ package io.github.stopthinkingman.kirok.network.stt
 import android.media.*
 import android.util.Log
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportStage
 import io.github.stopthinkingman.kirok.util.MonoResampler
 import kotlinx.coroutines.*
 import java.io.File
@@ -14,7 +17,7 @@ import java.nio.ShortBuffer
 import kotlin.math.roundToInt
 
 /** One request does not take a file of this size. In pieces it can still go ([SendRun]). */
-class TooLargeException : EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.")
+class TooLargeException : EngineException("변환된 파일이 25MB 한도를 벗어납니다. Gemini를 선택해 주세요.", reportCode = ReportCode.CONVERTED_TOO_LARGE)
 
 /** [instead] is for tests: it takes the place of [convert]. */
 class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val instead: (suspend (File, File) -> Long)? = null) {
@@ -30,7 +33,7 @@ class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val in
             }
             if (supported) return@withContext send(source.anonymous())
         }
-        if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE)
+        if (source.sizeBytes > AudioCopy.MAX_BYTES) throw EngineException(AudioCopy.TOO_LARGE, reportCode = ReportCode.AUDIO_TOO_LARGE)
         val output = temp.create(".ogg")
         try {
             try {
@@ -39,16 +42,16 @@ class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val in
                     source.open().use { from ->
                         input.outputStream().use { out -> AudioCopy.copy(from, out, freeBytes = { temp.usableSpace }) }
                     }
-                    val samples = instead?.invoke(input, output) ?: convert(input, output)
+                    val samples = ErrorReporter.during(ReportStage.AUDIO_DECODE) { instead?.invoke(input, output) ?: convert(input, output) }
                     output.inputStream().buffered().use { OggOpusCheck.written(it, samples * (OggOpus.RATE / OpusFrames.RATE)) }
-                        ?.let { throw EngineException("$BROKEN ($it)") }
+                        ?.let { throw EngineException("$BROKEN ($it)", reportCode = ReportCode.CONVERT_INVALID) }
                 } finally { input.delete() }
             } catch (e: CancellationException) { throw e }
             catch (e: EngineException) { throw e }
             // The recording itself is gone or closed to us: the worker has its own words for both.
             catch (e: java.io.FileNotFoundException) { throw e }
             catch (e: SecurityException) { throw e }
-            catch (e: Exception) { throw EngineException("$FAILED (${e.javaClass.simpleName})").apply { initCause(e) } }
+            catch (e: Exception) { throw EngineException("$FAILED (${e.javaClass.simpleName})", cause = e, reportCode = ReportCode.CONVERT_FAILED) }
             if (output.length() !in 1..limit) throw TooLargeException()
             send(AudioSource("audio.ogg", "audio/ogg", output.length(), open = { output.inputStream() }))
         } finally { output.delete() }
@@ -64,7 +67,7 @@ class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val in
         try {
             extractor.setDataSource(input.path)
             val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString("mime").orEmpty().startsWith("audio/") }
-                ?: throw EngineException(EMPTY)
+                ?: throw EngineException(EMPTY, reportCode = ReportCode.EMPTY_AUDIO)
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
             decoder = MediaCodec.createDecoderByType(format.getString("mime")!!)
@@ -125,7 +128,7 @@ class AudioPreparer(cache: File, private val limit: Long = LIMIT, private val in
             }
             val frames = OpusFrames { frame, start -> (sink ?: start()).queue(frame, start) }
             feed(frames::append)
-            if (!frames.finish()) throw EngineException(EMPTY)
+            if (!frames.finish()) throw EngineException(EMPTY, reportCode = ReportCode.EMPTY_AUDIO)
             sink!!.finish(frames.sound)
             out.close()
             return frames.sound
@@ -223,7 +226,7 @@ internal object DecodedPcm {
                     if (f.isNaN()) 0 else (f * 32768f).coerceIn(-32768f, 32767f).roundToInt().toShort()
                 })
             }
-            else -> throw EngineException(AudioPreparer.UNSUPPORTED)
+            else -> throw EngineException(AudioPreparer.UNSUPPORTED, reportCode = ReportCode.UNSUPPORTED_PCM)
         }
     }
 }
@@ -281,7 +284,7 @@ internal object AudioCopy {
         freeBytes: () -> Long = { Long.MAX_VALUE },
         checkEvery: Long = CHECK_EVERY,
     ): Long {
-        if (freeBytes() < minFree) throw EngineException(NO_SPACE)
+        if (freeBytes() < minFree) throw EngineException(NO_SPACE, reportCode = ReportCode.NO_SPACE)
         val buf = ByteArray(64 * 1024)
         var total = 0L
         var sinceCheck = 0L
@@ -289,12 +292,12 @@ internal object AudioCopy {
             val n = input.read(buf)
             if (n < 0) break
             total += n
-            if (total > maxBytes) throw EngineException(TOO_LARGE)
+            if (total > maxBytes) throw EngineException(TOO_LARGE, reportCode = ReportCode.AUDIO_TOO_LARGE)
             output.write(buf, 0, n)
             sinceCheck += n
             if (sinceCheck >= checkEvery) {
                 sinceCheck = 0
-                if (freeBytes() < minFree) throw EngineException(NO_SPACE)
+                if (freeBytes() < minFree) throw EngineException(NO_SPACE, reportCode = ReportCode.NO_SPACE)
             }
         }
         output.flush()

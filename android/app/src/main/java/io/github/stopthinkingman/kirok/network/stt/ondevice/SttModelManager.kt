@@ -1,5 +1,9 @@
 package io.github.stopthinkingman.kirok.network.stt.ondevice
 
+import io.github.stopthinkingman.kirok.network.ReportCodes
+import io.github.stopthinkingman.kirok.report.ErrorReporter
+import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.report.ReportDomain
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -302,7 +306,11 @@ class SttModelDownloadWorker(context: Context, params: WorkerParameters) : Corou
             throw e
         } catch (_: SttModelManager.WifiRequiredException) {
             Result.retry()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            ErrorReporter.report(
+                ReportDomain.TRANSCRIBE_ONDEVICE, if (e is SttHashException) ReportCode.HASH_MISMATCH else ReportCode.DOWNLOAD_FAILED,
+                throwable = e, engineModel = g.sttCatalog.model(id)?.let { ReportCodes.model(it.id) },
+            )
             Result.failure()
         }
     }

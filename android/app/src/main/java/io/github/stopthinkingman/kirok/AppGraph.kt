@@ -22,6 +22,11 @@ class AppGraph(context: Context) {
     val appContext: Context = context.applicationContext
     val db: AppDatabase by lazy { AppDatabase.build(appContext) }
     val settings: SettingsRepository by lazy { SettingsRepository(appContext, KeystoreSecretCipher(), recordings::holdPendingTranscriptions) }
+    val reportConsent by lazy { io.github.stopthinkingman.kirok.report.ReportConsent(
+        settings, io.github.stopthinkingman.kirok.report.ErrorReporter.reports,
+        offered = io.github.stopthinkingman.kirok.report.ReportSending.offered,
+        cancelSending = { io.github.stopthinkingman.kirok.report.ReportSending.cancel(appContext) },
+    ) }
     val recordings: RecordingRepository by lazy {
         RecordingRepository(db, dropFiles = ::dropSends) { ref ->
             // A deleted recording takes its on-device checkpoint (recognized text) with it.

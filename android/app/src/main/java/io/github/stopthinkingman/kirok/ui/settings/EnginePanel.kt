@@ -2,11 +2,14 @@ package io.github.stopthinkingman.kirok.ui.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
@@ -122,38 +125,64 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             EngineCards.consentText(id),
             "동의하고 선택", { select(id); pending = null }, { pending = null }, icon = GtIcons.graphicEq, destructive = false)
     }
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
-        ZeroCostModeCard(s, messages, onboarding)
-        EngineCards.cards.keys.forEach { id ->
-            val card = EngineCards.cardFor(id, s)
-            GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) {
-                if (s.engineConsented(id)) select(id) else pending = id
+    fun choose(id: SttEngineId) { if (s.engineConsented(id)) select(id) else pending = id }
+    if (onboarding) {
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+            ZeroCostModeCard(s, messages, onboarding)
+            EngineCards.cards.keys.forEach { id ->
+                val card = EngineCards.cardFor(id, s)
+                GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) { choose(id) }
             }
         }
+        Spacer(Modifier.height(GtSpace.md))
+        EngineOptions(s, onboarding, messages, { guideSheet = it }) { localGuideOpen = true }
+        return
     }
-    Spacer(Modifier.height(GtSpace.md))
+    Box(Modifier.padding(top = GtSpace.xs).settingsAnchor("API 비용 0원 모드")) { ZeroCostModeCard(s, messages) }
+    SettingsGroup(Modifier.selectableGroup(), header = "전사 엔진") {
+        EngineCards.cards.keys.forEach { id ->
+            val card = EngineCards.cardFor(id, s)
+            SettingsChoiceRow(card.title, s.sttEngine == id, details = {
+                Text(card.badge, style = SettingsType.secondary.copy(fontWeight = GtType.W600), color = Gt.colors.grouped.link)
+                Text(card.facts, style = SettingsType.secondary, color = Gt.colors.textPrimary)
+                Text(card.description, style = SettingsType.secondary, color = Gt.colors.grouped.header)
+            }) { choose(id) }
+        }
+    }
+    SettingsCard(header = "엔진 설정") { EngineOptions(s, false, messages, { guideSheet = it }) { localGuideOpen = true } }
+}
+
+/** What the chosen engine needs: keys, models, connection. */
+@Composable
+private fun EngineOptions(s: AppSettings, onboarding: Boolean, messages: SnackbarHostState?, showGuide: (ApiKeyGuides.ProviderGuide?) -> Unit, showLocalGuide: () -> Unit) {
+    val context = LocalContext.current
+    val repo = context.graph.settings
+    val scope = rememberCoroutineScope()
     val auto = s.sttEngine == SttEngineId.AUTO
     if (auto) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().settingsAnchor("15분 이하도 비용 우선(MAI 2.5)").heightIn(min = GtSpace.touch)
+            .toggleable(s.sttPreferCost, role = Role.Switch) { scope.launch { repo.setSttPreferCost(it) } },
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("15분 이하도 비용 우선(MAI 2.5)", Modifier.weight(1f))
-            GtSwitch(s.sttPreferCost, { scope.launch { repo.setSttPreferCost(it) } })
+            GtSwitch(s.sttPreferCost, null)
         }
         Text("키가 하나만 있으면 해당 엔진만 사용합니다.", style = Gt.type.supporting)
     }
     if (auto || (s.sttEngine == SttEngineId.GEMINI && !onboarding)) {
-        SecretField("Gemini API 키", s.geminiApiKey) { scope.launch { repo.setGeminiApiKey(it) } }
-        TextButton({ guideSheet = ApiKeyGuides.byId("gemini") }) { Text("Gemini 키 발급 안내") }
+        Box(Modifier.settingsAnchor("Gemini API 키")) {
+            SecretField("Gemini API 키", s.geminiApiKey) { scope.launch { repo.setGeminiApiKey(it) } }
+        }
+        TextButton({ showGuide(ApiKeyGuides.byId("gemini")) }) { Text("Gemini 키 발급 안내") }
     }
     if (auto || s.sttEngine == SttEngineId.MAI_2_5) {
         GtSegmented(listOf("OpenRouter", "Azure Foundry"), s.maiProvider.ordinal, {
             scope.launch { repo.setMaiProvider(MaiProvider.entries[it]) }
-        })
+        }, Modifier.settingsAnchor("MAI 연결과 키"))
         key(s.maiProvider) {
             val azure = s.maiProvider == MaiProvider.AZURE
             val saved = if (azure) s.azureSpeechKey else s.openRouterKey
-            var value by remember(saved) { mutableStateOf(saved) }
-            var endpoint by remember(s.azureEndpoint) { mutableStateOf(s.azureEndpoint) }
+            var value by rememberSecretDraft("mai-key-${s.maiProvider.name}", saved)
+            var endpoint by rememberSecretDraft("azure-endpoint", s.azureEndpoint)
             if (azure) GtTextField(endpoint, { endpoint = it.trim() }, Modifier.fillMaxWidth(),
                 label = "리소스 엔드포인트", placeholder = "https://이름.cognitiveservices.azure.com")
             OutlinedTextField(value, { value = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
@@ -164,7 +193,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             val valid = value.isEmpty() || (value.length >= 8 && value.all { it.code in 33..126 } && (!azure || validAzureEndpoint(endpoint)))
             if (!valid) Text("키 형식과 HTTPS 리소스 주소를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
             Row {
-                TextButton({ guideSheet = ApiKeyGuides.forMaiProvider(s.maiProvider) }) { Text("키 발급 안내") }
+                TextButton({ showGuide(ApiKeyGuides.forMaiProvider(s.maiProvider)) }) { Text("키 발급 안내") }
                 TextButton({ scope.launch { repo.setMaiKey(s.maiProvider, value, endpoint) } },
                     enabled = valid && (value != saved || azure && endpoint != s.azureEndpoint)) { Text("저장") }
             }
@@ -207,7 +236,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
                     }
                 }
             }) { Text("연결 다시 확인") }
-            TextButton({ localGuideOpen = true }) { Text("PC 로컬 전사 안내") }
+            TextButton({ showLocalGuide() }) { Text("PC 로컬 전사 안내") }
         }
         if (!onboarding && !s.bridgeConfigured) io.github.stopthinkingman.kirok.ui.common.BridgeConnectSection(s.bridgeUrl, s.bridgeToken)
     }
@@ -219,7 +248,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
     val repo = context.graph.settings
     val scope = rememberCoroutineScope()
     val hasOverride = s.geminiModelOverride.isNotBlank() || s.maiModelOverride.isNotBlank()
-    var expanded by remember { mutableStateOf(hasOverride) }
+    var expanded by rememberSaveable { mutableStateOf(hasOverride) }
     var refreshing by remember { mutableStateOf(false) }
     val activeSummary = when (s.sttEngine) {
         SttEngineId.GEMINI -> s.resolvedGeminiModel.id
@@ -227,7 +256,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
         else -> "${s.resolvedGeminiModel.id} · ${s.resolvedMaiModel.id}"
     }
 
-    TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.settingsAnchor("고급 · 모델 설정"), contentPadding = PaddingValues(0.dp)) {
         Text(if (expanded) "고급 · 모델 설정 접기" else "고급 · 모델 설정 ($activeSummary)")
     }
     if (!expanded) return
@@ -297,7 +326,7 @@ private fun ModelOverrideEditor(
     saved: String,
     onSave: (String) -> Unit,
 ) {
-    var input by remember(saved) { mutableStateOf(saved) }
+    var input by rememberSaveable(saved) { mutableStateOf(saved) }
     val trimmed = input.trim()
     val valid = trimmed.isEmpty() || ModelCatalog.validModelId(trimmed)
 

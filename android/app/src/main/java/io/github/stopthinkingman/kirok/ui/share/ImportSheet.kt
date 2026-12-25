@@ -17,6 +17,7 @@ import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtButton
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
+import io.github.stopthinkingman.kirok.ui.components.namedByRow
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 
 /**
@@ -115,7 +116,7 @@ fun IndexImportConfirmSheet(
             deleted.forEach { item ->
                 val id = item.existingId!!
                 GtListRow(item.name, subtitle = Format.duration(item.durationMs), onClick = { onToggleRevive(id) },
-                    trailing = { Checkbox(id in revive, { onToggleRevive(id) }) })
+                    trailing = { Checkbox(id in revive, { onToggleRevive(id) }, Modifier.namedByRow()) })
             }
         }
         batch.rejected.forEach { (name, why) -> GtListRow(title = name, subtitle = "제외 · ${why.ko}", icon = GtIcons.close) }
@@ -128,7 +129,7 @@ fun IndexImportConfirmSheet(
         if (confirm.needsBulkAck) GtListRow(
             "${confirm.newCount + revive.size}개, ${Format.totalDuration(confirm.totalMs)}을 전사합니다",
             subtitle = "한 번에 많은 녹음을 전사합니다. 확인해 주세요.", onClick = { onBulkAck(!bulkAck) },
-            trailing = { Checkbox(bulkAck, onBulkAck) },
+            trailing = { Checkbox(bulkAck, onBulkAck, Modifier.namedByRow()) },
         )
         confirm.blockReason?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp)) }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

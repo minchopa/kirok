@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package io.github.stopthinkingman.kirok.ui.index
 
 import android.Manifest
@@ -78,9 +78,12 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
             Text("선택 ${t.count}개 · 예상 전사 비용 ${stt.costLabel(t.costMicros)}", style = MaterialTheme.typography.bodyMedium)
             if (t.count > AudioIndex.MAX_SELECT) Text(AudioIndex.MAX_SELECT_MESSAGE, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             val can = AudioIndex.canTake(t.count) && progress == null
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GtButton("목록에만 담기", vm::listOnly, Modifier.weight(1f), variant = ButtonVariant.Secondary, enabled = can)
-                GtButton("예상 비용 확인 후 전사 시작", vm::prepareStart, Modifier.weight(1.4f), enabled = can)
+            // Below each other where half the width breaks the words of the labels.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val add: @Composable (Modifier) -> Unit = { GtButton("목록에만 담기", vm::listOnly, it, variant = ButtonVariant.Secondary, enabled = can) }
+                val start: @Composable (Modifier) -> Unit = { GtButton("예상 비용 확인 후 전사 시작", vm::prepareStart, it, enabled = can) }
+                if (maxWidth < 300.dp) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { add(Modifier.fillMaxWidth()); start(Modifier.fillMaxWidth()) }
+                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { add(Modifier.weight(1f)); start(Modifier.weight(1.4f)) }
             }
         }
     }) { padding ->
@@ -107,10 +110,17 @@ fun IndexScreen(back: () -> Unit, openRecording: (Long) -> Unit, vm: IndexViewMo
                     item(key = "chips") { FilterChips(filter, { filterSheet = true }) { vm.setFilter(it) } }
                     item(key = "summary") {
                         val t = AudioIndex.totals(main, stt.sttBudget)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("조건에 맞는 파일 ${t.count}개 · 총 ${Format.totalDuration(t.totalMs)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            TextButton(vm::selectAll) { Text("전체 선택") }
-                            TextButton(vm::clearSelection) { Text("선택 해제") }
+                        val found = "조건에 맞는 파일 ${t.count}개 · 총 ${Format.totalDuration(t.totalMs)}"
+                        // Beside the two buttons a narrow window or a large font would leave the text one letter wide.
+                        GtFit(300.dp) { tight ->
+                            Column {
+                                if (tight) Text(found, style = MaterialTheme.typography.bodyMedium)
+                                FlowRow(verticalArrangement = Arrangement.Center) {
+                                    if (!tight) Text(found, Modifier.weight(1f).align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(vm::selectAll) { Text("전체 선택") }
+                                    TextButton(vm::clearSelection) { Text("선택 해제") }
+                                }
+                            }
                         }
                         if (truncated) Text("최근 ${AudioIndex.QUERY_LIMIT}개만 표시", style = MaterialTheme.typography.bodySmall)
                     }
@@ -162,7 +172,7 @@ private fun Row_(a: IndexedAudio, checked: Boolean, toggle: () -> Unit, open: (L
         ).joinToString(" · "),
         onClick = if (live) a.existingId?.let { id -> { open(id) } } else toggle,
         chevron = live,
-        trailing = if (live) null else ({ Checkbox(checked, { toggle() }) }),
+        trailing = if (live) null else ({ Checkbox(checked, { toggle() }, Modifier.namedByRow()) }),
     )
 }
 
@@ -207,7 +217,7 @@ private fun FilterSheet(f: IndexFilter, items: List<IndexedAudio>, close: () -> 
         f.folderCounts(items).forEach { (folder, n) ->
             val on = folder in f.folders
             GtListRow(folder.ifEmpty { "(경로 없음)" }, value = "${n}개", onClick = { set(f.copy(folders = if (on) f.folders - folder else f.folders + folder)) },
-                trailing = { Checkbox(on, { set(f.copy(folders = if (on) f.folders - folder else f.folders + folder)) }) })
+                trailing = { Checkbox(on, { set(f.copy(folders = if (on) f.folders - folder else f.folders + folder)) }, Modifier.namedByRow()) })
         }
         GtButton("닫기", close, Modifier.fillMaxWidth(), variant = ButtonVariant.Ghost)
     }

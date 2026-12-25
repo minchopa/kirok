@@ -43,6 +43,8 @@ object BackupSettingsPolicy {
         "search_extra_v1",
         // M2: one-time notice before the first suggested glossary registration (not restored).
         "term_notice_shown",
+        // Error reports: agreed to on this phone only.
+        "error_report_enabled", "error_report_consent_at", "error_report_consent_ver",
     )
 
     /** Never exported, never logged. */
