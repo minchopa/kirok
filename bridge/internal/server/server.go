@@ -37,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.7.3"
+var Version = "0.7.4"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -59,6 +59,8 @@ type Server struct {
 
 	// configPath is where a new provider order is saved; empty = the order cannot be changed.
 	configPath string
+
+	levelSem chan struct{} // one level command at a time
 }
 
 // New builds a Server. health may be nil to use provider.Check. a may be
@@ -78,6 +80,7 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	}
 	s := &Server{updates: updates.Client{Config: cfg.Updates, Run: updates.GH(cfg.Updates.GHPath)}, dispatcher: sinks.New(cfg.Sinks), cfg: cfg, jobs: m, ask: a,
 		hc:           newHealthCache(health, func() []provider.Status { return provider.Unchecked(cfg) }),
+		levelSem:     make(chan struct{}, 1),
 		backupSem:    make(chan struct{}, backupMaxUploads),
 		backupTiming: backupTiming{readIdle: backupReadIdle, writeIdle: backupWriteIdle, chunk: backupChunk},
 	}
@@ -132,6 +135,10 @@ func (s *Server) Handler() http.Handler {
 	if s.configPath != "" {
 		mux.HandleFunc("PUT /v1/providers/order", s.handleProviderOrder)
 	}
+	if len(s.cfg.Automation.LevelCommand) > 0 {
+		mux.HandleFunc("GET /v1/automation/level", s.handleGetLevel)
+		mux.HandleFunc("PUT /v1/automation/level", s.handlePutLevel)
+	}
 	s.registerBackup(mux)
 	// Unauthenticated liveness probe; reveals nothing.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +191,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"transcribe_model": s.cfg.Transcribe.Model,
 			"sinks":            s.dispatcher.PublicNames(),
 			"provider_order":   s.configPath != "",
+			"automation_level": len(s.cfg.Automation.LevelCommand) > 0,
 			"ask":              s.ask != nil,
 			"mindmap":          true,
 			"templates":        summary.Templates(),

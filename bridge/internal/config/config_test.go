@@ -248,3 +248,24 @@ func TestUndocumentedSinkSurvivesLoadSaveAndOrder(t *testing.T) {
 	}
 	check("order saved")
 }
+
+func TestAutomationSettingSurvivesSaving(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(path, []byte("token: abc\nautomation:\n  level_command: [/opt/tool, level]\n"), 0o600)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(path); err != nil || len(cfg.Automation.LevelCommand) != 2 {
+		t.Fatalf("%+v %v", cfg, err)
+	}
+	for _, bad := range []string{"[tool, level]", "['']", "[/opt/tool, '']"} {
+		os.WriteFile(path, []byte("automation:\n  level_command: "+bad+"\n"), 0o600)
+		if _, err := Load(path); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

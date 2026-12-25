@@ -62,6 +62,10 @@ object SettingsIndex {
         this += of(SettingsSection.STT, "예산", "월간 전사 예산 (USD)" to "한 달에 쓸 전사 비용")
         this += of(SettingsSection.BRIDGE, "연결", "PC 브리지 연결" to "주소, Bearer 토큰, QR 스캔, JSON 붙여넣기, 연결 테스트")
         this += of(SettingsSection.BRIDGE, "구독 CLI · 자동 저장", "구독 CLI 상태" to "로그인 상태와 순서, 자동 저장 대상")
+        this += of(SettingsSection.BRIDGE, "PC 자동 처리",
+            "추천만" to "업무 시작 자유도 1단계. PC에 자동 처리 도구를 연결하면 보입니다",
+            "조사와 초안" to "업무 시작 자유도 2단계. PC에 자동 처리 도구를 연결하면 보입니다",
+            "내 PC 작업까지" to "업무 시작 자유도 3단계. PC에 자동 처리 도구를 연결하면 보입니다")
         this += of(SettingsSection.VOICE, "음성 지문",
             "이름 자동 표시" to "끄면 등록된 목소리가 지워집니다",
             "자동으로 목소리 보강" to "음성 지문을 켜면 보입니다",

@@ -59,6 +59,7 @@ type Config struct {
 	Updates       UpdatesConfig    `yaml:"updates"`
 	Transcribe    TranscribeConfig `yaml:"transcribe"`
 	Backup        BackupConfig     `yaml:"backup"`
+	Automation    AutomationConfig `yaml:"automation,omitempty"`
 	Sinks         sinks.Config     `yaml:"sinks,omitempty"`
 	Listen        string           `yaml:"listen"`
 	Token         string           `yaml:"token"`
@@ -174,6 +175,7 @@ func merge(dst, src *Config) {
 	dst.Transcribe = src.Transcribe
 	dst.Transcribe.TranscriptMode = strings.ToLower(strings.TrimSpace(dst.Transcribe.TranscriptMode))
 	dst.Backup = src.Backup
+	dst.Automation = src.Automation
 	dst.Sinks = src.Sinks
 	dst.PublicURL = src.PublicURL
 	if len(src.FallbackOrder) > 0 {
@@ -216,6 +218,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Backup.Validate(c.Sinks.Markdown.Dir); err != nil {
+		return err
+	}
+	if err := c.Automation.Validate(); err != nil {
 		return err
 	}
 	for _, p := range c.FallbackOrder {

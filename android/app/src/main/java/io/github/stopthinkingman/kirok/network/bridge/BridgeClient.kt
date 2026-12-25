@@ -105,6 +105,22 @@ class BridgeClient(
         return saved.ifEmpty { throw BridgeException.Protocol("브리지 응답에 순서가 없습니다") }
     }
 
+    private fun JsonObject.level(): Int =
+        (this["level"] as? JsonPrimitive)?.takeIf { !it.isString }?.contentOrNull?.toIntOrNull()?.takeIf { it in 1..3 }
+            ?: throw BridgeException.Protocol("브리지 응답에 단계가 없습니다")
+
+    /** How much the automation tool on the PC may start by itself, 1 to 3 (`/v1/automation/level`, 0.7.4). */
+    suspend fun automationLevel(): Int =
+        execute(Request.Builder().url(requireBase().newBuilder().addPathSegments("v1/automation/level").build()).get().build()).level()
+
+    /** Saves the level on the PC and returns the saved one. */
+    suspend fun setAutomationLevel(level: Int): Int {
+        val url = requireBase().newBuilder().addPathSegments("v1/automation/level").build()
+        val body = JsonObject(mapOf("level" to JsonPrimitive(level)))
+        gateSend()
+        return execute(Request.Builder().url(url).put(body.toString().toRequestBody(JSON)).build()).level()
+    }
+
     /**
      * Synchronous Ask AI call (`POST /v1/ask`). Use a client whose read timeout exceeds the bridge's 75 s cap.
      * Old bridges answer 404/405 (plain-text ServeMux) → [BridgeException.Unsupported].
@@ -372,6 +388,7 @@ class BridgeClient(
                 sinks = (o["sinks"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
                 providerOrder = flag("provider_order"),
+                automationLevel = flag("automation_level"),
             )
         }
     }

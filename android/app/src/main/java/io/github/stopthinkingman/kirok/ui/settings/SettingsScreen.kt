@@ -243,6 +243,7 @@ private fun BridgeSection(settings: AppSettings) {
     SettingsCard(header = "구독 CLI · 자동 저장") {
         PcSubscriptionStatus(settings)
     }
+    AutomationLevelGroup(settings)
 }
 
 @Composable

@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.7.3 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.7.3" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.7.4 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.7.4" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -309,6 +309,21 @@ providers:
 - 설정 파일에서는 `fallback_order`만 바꿉니다. 토큰, 싱크, 주석, 모르는 키는 남지만 빈 줄과 들여쓰기는 정리될 수 있습니다. 저장하지 못하면 500 `save_failed`이고 순서는 그대로입니다.
 - 브리지를 켠 뒤 설정 파일에서 CLI를 넣거나 뺐다면 409 `config_changed`를 돌려줍니다. 브리지를 다시 시작한 뒤 바꾸세요.
 - `GET /v1/health`의 `capabilities.provider_order`가 true일 때 쓸 수 있고, 현재 순서는 `fallback_order`에 있습니다.
+
+### v0.7.4 자동 처리 자유도
+
+완료된 요약을 받아 스스로 일을 시작하는 도구를 PC에 직접 두었다면, 그 도구가 어디까지 스스로 시작할지를 앱에서 세 단계로 바꿀 수 있습니다. 브리지에는 그런 도구가 들어 있지 않으며, 설정하지 않으면 꺼져 있습니다.
+
+```yaml
+automation:
+  level_command: ["/절대/경로/도구", "level"]
+```
+
+- 브리지는 셸 없이 이 명령을 그대로 실행합니다. 도구는 `{"level": 2}`처럼 지금 단계를 출력해야 합니다. 바꿀 때는 맨 뒤에 `1`, `2`, `3` 중 하나를 붙여 실행하며, 도구는 저장한 뒤 저장된 단계를 출력해야 합니다.
+- 단계의 뜻(앱에 보이는 설명): 1은 스스로 시작하지 않고 추천하거나 묻기, 2는 공개 웹 조사와 글 초안만 시작, 3은 PC의 문서와 코드로 하는 일도 시작. 어느 단계든 외부 발송, 예약, 결제, 삭제, 배포는 먼저 묻습니다. **이 뜻을 지키는 것은 도구의 몫이며 브리지는 숫자만 전달합니다.**
+- `GET /v1/automation/level` → `{"level":2}`, `PUT /v1/automation/level` `{"level":3}` → 저장된 `{"level":3}`. 1~3이 아니거나 다른 필드가 있으면 400 `bad_level`입니다. 앱은 명령이나 경로를 바꿀 수 없습니다.
+- 도구가 8초 안에 끝나지 않거나, 실패하거나, 다른 단계를 출력하면 502 `level_failed`입니다. 도구의 출력은 응답과 로그에 남기지 않습니다.
+- `GET /v1/health`의 `capabilities.automation_level`이 true일 때 쓸 수 있습니다. 설정을 바꾼 뒤에는 브리지를 다시 시작하세요.
 
 ## CLI 실행 방식 (이 PC 버전에서 `--help`로 확인)
 

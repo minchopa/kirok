@@ -85,6 +85,8 @@ data class BridgeCapabilities(
     val sinks: List<String> = emptyList(),
     /** bridge 0.7.2 `PUT /v1/providers/order`. */
     @SerialName("provider_order") val providerOrder: Boolean = false,
+    /** bridge 0.7.4 `/v1/automation/level`: a tool on the PC whose level can be changed. */
+    @SerialName("automation_level") val automationLevel: Boolean = false,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 
