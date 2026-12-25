@@ -34,6 +34,12 @@ object RecorderUiRules {
     /** From the start until the file is saved: the recorder must stay within reach. */
     fun busy(status: Status) = status != Status.IDLE
 
+    /**
+     * Whether the way to the recorder leads back to the one that is [opened] below. An idle one there is left over from a
+     * recording that has ended: a new one opens then, and back leads to the recording that was on the screen.
+     */
+    fun returnsToRecorder(status: Status, opened: Boolean) = opened && busy(status)
+
     /** Screens with the list of recordings that show something else than the recorder. */
     fun besideRecorder(route: String?) = route == "home" || route?.startsWith("detail") == true
 

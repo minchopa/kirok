@@ -114,10 +114,13 @@ class MainActivity : ComponentActivity() {
 private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () -> Unit) {
     val nav = rememberNavController()
     // The recorder stays below a recording that is opened from the list beside it while it records: back leads to it again.
-    fun below(): String = if (RecorderUiRules.busy(RecorderService.state.value.status) && runCatching { nav.getBackStackEntry("recorder") }.isSuccess) "recorder" else "home"
+    fun recorderBelow() = RecorderUiRules.returnsToRecorder(RecorderService.state.value.status, runCatching { nav.getBackStackEntry("recorder") }.isSuccess)
+    fun below(): String = if (recorderBelow()) "recorder" else "home"
     fun openRecorder() {
-        if (!nav.popBackStack("recorder", inclusive = false)) nav.navigate("recorder") { launchSingleTop = true }
+        if (!recorderBelow() || !nav.popBackStack("recorder", inclusive = false)) nav.navigate("recorder") { launchSingleTop = true }
     }
+    val openFolders: () -> Unit = { nav.navigate("folders") }
+    val openIndex: () -> Unit = { nav.navigate("index") { launchSingleTop = true } }
     fun select(id: Long) {
         nav.navigate("detail/$id") { popUpTo(below()) }
     }
@@ -187,9 +190,9 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                     HomeScreen(
                         settings, ::select, openSettings, Modifier.fillMaxSize(), narrow = panes != null, cardsEnd = panes?.end?.dp,
                         openRecorder = ::openRecorder,
-                        openFolders = { nav.navigate("folders") },
+                        openFolders = openFolders,
                         openAsk = { ids -> nav.navigate("ask?ids=" + ids.joinToString(",")) },
-                        openIndex = { nav.navigate("index") { launchSingleTop = true } },
+                        openIndex = openIndex,
                         openSearchResult = ::openSearchResult,
                     )
                 }) { GtEmptyState(GtIcons.mic, "녹음을 선택하세요", modifier = Modifier.fillMaxSize()) }
@@ -212,6 +215,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                 RecordingPanesLayout(use = { !map }, list = { panes ->
                     HomeScreen(
                         settings, ::select, openSettings, Modifier.fillMaxSize(), selectedId = id, narrow = true, cardsEnd = panes?.end?.dp,
+                        openRecorder = ::openRecorder, openFolders = openFolders, openIndex = openIndex, homeCards = false,
                         openSearchResult = ::openSearchResult,
                     )
                 }) { panes ->
@@ -240,13 +244,15 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
             composable("voices") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back, onAddOther = { nav.navigate("voices/add") }) } }
             composable("voices/add") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceAddOtherScreen(settings, back) } }
             composable("templates") { io.github.stopthinkingman.kirok.ui.templates.TemplatesScreen(settings, back) }
-            composable("folders") { FoldersScreen(settings, back, openIndex = { nav.navigate("index") { launchSingleTop = true } }) }
+            composable("folders") { FoldersScreen(settings, back, openIndex = openIndex) }
             // v3.1 §2: device audio index (live MediaStore listing, nothing stored).
             composable("index") { io.github.stopthinkingman.kirok.ui.index.IndexScreen(back, openRecording = { id -> nav.navigate("detail/$id") }) }
             composable("recorder") {
                 RecordingPanesLayout(use = { it.shared }, list = { panes ->
                     HomeScreen(
                         settings, ::select, openSettings, Modifier.fillMaxSize(), narrow = true, cardsEnd = panes?.end?.dp,
+                        // The recorder is open already: its menu has no "녹음 시작".
+                        openFolders = openFolders, openIndex = openIndex, homeCards = false,
                         openSearchResult = ::openSearchResult,
                     )
                 }) {

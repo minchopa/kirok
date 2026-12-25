@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -119,6 +121,8 @@ fun HomeScreen(
     openAsk: ((List<Long>) -> Unit)? = null,
     openIndex: (() -> Unit)? = null,
     openSearchResult: ((Long, Long?, String) -> Unit)? = null,
+    /** The start guide and the offer to look for recordings: only in the home itself, not in the list beside a recording. */
+    homeCards: Boolean = true,
     vm: HomeViewModel = viewModel(),
 ) {
     val c = Gt.colors
@@ -161,7 +165,7 @@ fun HomeScreen(
     LaunchedEffect(Unit) { vm.onAppOpened() }
     // v3.1 §2.2: automatic metadata-only index once, when the permission is there.
     LaunchedEffect(openIndex) {
-        if (openIndex != null) vm.maybeOfferIndex(context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        if (openIndex != null && homeCards) vm.maybeOfferIndex(context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
     val indexOffer by vm.indexOffer.collectAsState()
     var transcribeSheet by remember { mutableStateOf(false) }
@@ -261,7 +265,7 @@ fun HomeScreen(
                 item(key = "status") {
                     StatusLine(bridge) { statusSheet = true }
                 }
-                if (openRecorder != null) item(key = "checklist") {
+                if (openRecorder != null && homeCards) item(key = "checklist") {
                     StartChecklistCard(
                         settings, hasTranscribedRecording = lists.all.any { it.state.hasTranscript },
                         openRecorder = openRecorder,
@@ -330,7 +334,7 @@ fun HomeScreen(
                     }
                 }
                 val cardArgs = CardArgs(
-                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting,
+                    selection, selectedId, vm, ::requestDelete, openDetail, wifiWaiting, narrow,
                     query = query.trim(), searching = query.isNotBlank(), hits = hits,
                     openResult = { id, tMs, q -> openSearchResult?.invoke(id, tMs, q) ?: openDetail(id) },
                 )
@@ -442,6 +446,7 @@ private data class CardArgs(
     val requestDelete: (List<RecordingListItem>) -> Unit,
     val openDetail: (Long) -> Unit,
     val wifiWaiting: Boolean = false,
+    val narrow: Boolean = false,
     val query: String = "",
     val searching: Boolean = false,
     val hits: Map<Long, SearchHit> = emptyMap(),
@@ -474,6 +479,7 @@ private fun LazyListScope.cards(rows: List<RecordingListItem>, a: CardArgs, proc
                 // A restored row without its audio cannot be transcribed (B5): no button, the detail screen links audio.
                 onProcess = if (processable && !io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(r.mediaUri)) ({ a.vm.processSkipped(r.id) }) else null,
                 wifiWaiting = a.wifiWaiting,
+                narrow = a.narrow,
                 searchQuery = if (a.searching) a.query else "",
                 searchHit = hit,
             )
@@ -515,6 +521,7 @@ private fun SwipeRow(enabled: Boolean, starred: Boolean, onDelete: () -> Unit, o
     ) { content() }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecordingCard(
     r: RecordingListItem,
@@ -526,6 +533,7 @@ private fun RecordingCard(
     onStar: () -> Unit,
     onProcess: (() -> Unit)?,
     wifiWaiting: Boolean = false,
+    narrow: Boolean = false,
     searchQuery: String = "",
     searchHit: SearchHit? = null,
 ) {
@@ -551,15 +559,28 @@ private fun RecordingCard(
                             tint = if (r.starred) c.warning else c.textDisabled, size = 20.dp)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.s6)) {
-                    Text(
-                        listOfNotNull(Format.relative(Format.recordedMs(r)), Format.duration(r.durationMs), r.counterpart?.takeIf { r.title == null })
-                            .joinToString(" · "),
-                        style = Gt.type.supporting.tnum(), color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                val meta = listOfNotNull(Format.relative(Format.recordedMs(r)), Format.duration(r.durationMs), r.counterpart?.takeIf { r.title == null })
+                    .joinToString(" · ")
+                val marks: @Composable () -> Unit = {
                     if (r.state != RecordingState.DONE) StateBadge(r.state, r.stateReason)
                     if (r.hasNote) GtIcon(GtIcons.editNote, "메모 있음", tint = c.textSecondary, size = 16.dp)
+                }
+                // Beside a recording there is little room: the date stays whole, and what does not fit goes to the next line.
+                if (narrow) FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(GtSpace.s6), verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(meta, style = Gt.type.supporting.tnum(), color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically))
+                    if (r.state != RecordingState.DONE || r.hasNote) Row(
+                        Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(GtSpace.s6),
+                    ) { marks() }
+                } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.s6)) {
+                    Text(
+                        meta, style = Gt.type.supporting.tnum(), color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    marks()
                 }
                 val line = if (r.state == RecordingState.DONE) r.summaryFirstLine
                 else io.github.stopthinkingman.kirok.data.budget.WifiWait.displayReason(r.state, r.stateReason, wifiWaiting)

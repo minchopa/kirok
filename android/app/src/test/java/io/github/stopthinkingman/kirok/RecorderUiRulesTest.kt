@@ -38,6 +38,13 @@ class RecorderUiRulesTest {
         assertNull(RecorderUiRules.trailing(Status.SAVING))
     }
 
+    @Test fun onlyARunningRecorderIsReturnedTo() {
+        for (s in Status.entries) {
+            assertEquals("$s", s != Status.IDLE, RecorderUiRules.returnsToRecorder(s, opened = true))
+            assertFalse("$s", RecorderUiRules.returnsToRecorder(s, opened = false))
+        }
+    }
+
     @Test fun subtitleFollowsAutoTranscribe() {
         assertEquals("12월 19일 오후 1:04 · 자동 전사 대기", RecorderUiRules.subtitle(Status.RECORDING, "12월 19일 오후 1:04", true))
         assertEquals("d · 저장 후 직접 전사", RecorderUiRules.subtitle(Status.PAUSED, "d", false))
