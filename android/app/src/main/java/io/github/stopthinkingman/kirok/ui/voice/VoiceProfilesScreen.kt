@@ -69,14 +69,14 @@ fun VoiceProfilesScreen(onBack: () -> Unit, onAddOther: () -> Unit = {}) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "내 목소리와 통화·회의에서 이름을 붙인 상대방 목소리를 저장합니다. 통화 녹음은 자동 보강하지 않습니다.",
+                "내 목소리와 이름을 붙인 상대방 목소리입니다.",
                 style = MaterialTheme.typography.bodySmall,
             )
             GtCard(Modifier.fillMaxWidth()) {
                 GtListRow("다른 사람 목소리 등록", chevron = true, onClick = onAddOther)
             }
             if (profiles.isEmpty()) {
-                Text("아직 등록된 목소리가 없습니다. 녹음에서 화자 이름을 저장하면 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
+                Text("녹음에서 화자 이름을 저장하면 추가됩니다.", style = MaterialTheme.typography.bodyMedium)
             }
             profiles.forEach { p ->
                 val samples by g.voiceStore.observeSamples(p.id).collectAsState(initial = emptyList())

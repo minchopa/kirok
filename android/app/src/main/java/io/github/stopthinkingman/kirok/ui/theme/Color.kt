@@ -177,7 +177,7 @@ private val badgeTints = GtGroupedColors(
 
 val LightGroupedColors = badgeTints.copy(
     background = Color(0xFFF2F2F7), card = Color(0xFFFFFFFF), separator = Color(0xFFDEDEE3),
-    header = Color(0xFF68686F), link = Color(0xFF006ADD), selected = Color(0xFFE2E2E7), floating = Color(0xFFFFFFFF),
+    header = Color(0xFF55555C), link = Color(0xFF006ADD), selected = Color(0xFFE2E2E7), floating = Color(0xFFFFFFFF),
 )
 
 val DarkGroupedColors = badgeTints.copy(

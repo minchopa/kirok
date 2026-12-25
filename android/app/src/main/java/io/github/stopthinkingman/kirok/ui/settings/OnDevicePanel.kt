@@ -99,7 +99,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
         } catch (_: Exception) {
             providers = null
             healthOk = false
-            healthError = "PC 브리지에 연결할 수 없어요"
+            healthError = "PC 브리지에 연결할 수 없습니다"
         } finally {
             probing = false
         }
@@ -110,7 +110,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
             Column(Modifier.weight(1f)) {
                 Text("API 비용 0원 모드", style = Gt.type.label)
                 Text(
-                    "전사는 이 기기에서 무료로, 요약은 내 PC 구독으로. API 키를 입력하지 않아도 돼요.",
+                    "전사는 이 기기에서, 요약은 내 PC 구독으로 합니다.",
                     style = Gt.type.supporting,
                 )
             }
@@ -124,7 +124,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
                     scope.launch {
                         repo.setSttOnDeviceModel(catalog.defaultModelId(flavor).orEmpty())
                         repo.selectEngine(SttEngineId.ON_DEVICE)
-                        messages?.showSnackbar("전사 엔진을 이 기기로 바꿨어요. 아래에서 모델을 내려받아 주세요.")
+                        messages?.showSnackbar("전사 엔진을 이 기기로 바꿨습니다. 아래에서 모델을 내려받아 주세요.")
                     }
                 },
                 Modifier.fillMaxWidth(),
@@ -144,22 +144,19 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
             CheckLine("PC 브리지", bridgeLabel, s.bridgeConfigured && healthOk == true)
             val installedProviders = providers.orEmpty().filter { it.installed && it.enabled && it.loggedIn != false }
             val cliLabel = when {
-                !s.bridgeConfigured -> "PC를 연결하면 확인돼요"
+                !s.bridgeConfigured -> "PC를 연결하면 확인합니다"
                 probing -> "확인 중…"
-                healthError != null -> "PC에 연결할 수 없어요"
-                providers == null -> "로그인 상태를 확인하지 못했어요"
+                healthError != null -> "PC에 연결할 수 없습니다"
+                providers == null -> "로그인 상태를 확인하지 못했습니다"
                 installedProviders.isNotEmpty() -> "준비됨 · " + installedProviders.joinToString(", ") { it.name }
                 else -> "PC에서 구독 CLI를 설치하고 로그인해 주세요"
             }
             CheckLine("PC 구독 CLI", cliLabel, installedProviders.isNotEmpty())
             Text(
-                "요약은 PC가 켜져 있고 연결돼 있어야 해요. 모델을 내려받은 뒤에는 API 키 없이 이 기기에서 무료로 전사할 수 있어요.",
+                "요약하려면 PC가 켜져 있고 연결되어 있어야 합니다.",
                 style = Gt.type.supporting,
                 modifier = Modifier.padding(top = GtSpace.xs),
             )
-            if (onboarding) {
-                Text("아래 전사 엔진에서 '이 기기에서 전사(무료)'가 선택됩니다.", style = Gt.type.supporting)
-            }
         }
     }
     if (onboarding) GtCard(Modifier.fillMaxWidth(), selected = isZero, content = body) else SettingsCard(content = body)
@@ -216,7 +213,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
     deleteTarget?.let { model ->
         GtConfirmDialog(
             "모델을 삭제할까요?",
-            "${model.label} (${formatSize(model.installedBytes)})를 이 기기에서 삭제합니다. 필요하면 다시 내려받을 수 있어요.",
+            "${model.label} (${formatSize(model.installedBytes)})를 이 기기에서 삭제합니다. 필요하면 다시 내려받을 수 있습니다.",
             "삭제",
             onConfirm = {
                 deleteTarget = null
@@ -224,7 +221,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
                     val error = withContext(Dispatchers.IO) {
                         runCatching { g.sttModels.delete(model.id) }.exceptionOrNull()?.message
                     }
-                    if (error != null) say(error) else say("${model.label} 모델을 삭제했어요")
+                    if (error != null) say(error) else say("${model.label} 모델을 삭제했습니다")
                 }
             },
             onDismiss = { deleteTarget = null },
@@ -250,7 +247,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
                 if (model.id != selectedId) {
                     scope.launch {
                         repo.setSttOnDeviceModel(model.id)
-                        say("${model.label} 모델을 선택했어요. 새 녹음부터 이 모델로 전사합니다.")
+                        say("새 녹음부터 ${model.label} 모델로 전사합니다.")
                     }
                 }
             },
@@ -262,8 +259,8 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
 
     Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
         Text(
-            if (onboarding) "모델을 고르면 새 녹음부터 이 기기에서 자동으로 전사해요."
-            else "처음 내려받을 때만 인터넷을 쓰고, 전사는 인터넷 없이 동작해요.",
+            if (onboarding) "모델을 골라 내려받아 주세요."
+            else "모델을 내려받을 때만 인터넷을 씁니다.",
             style = Gt.type.supporting,
         )
         Column(Modifier.settingsAnchor("이 기기의 전사 모델"), verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) { korean.forEach { card(it) } }
@@ -272,7 +269,7 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
                 Text(if (showEnglish) "영어 전용 모델 접기" else "영어 전용 모델 ${english.size}개 보기")
             }
             if (showEnglish) {
-                Text("한국어 녹음에는 쓰지 않아요.", style = Gt.type.supporting)
+                Text("한국어 녹음에는 쓰지 않습니다.", style = Gt.type.supporting)
                 english.forEach { card(it) }
             }
         }
@@ -296,17 +293,13 @@ internal fun OnDeviceModelPanel(s: AppSettings, messages: SnackbarHostState?, on
             SwitchLine("긴 녹음 화자 분리는 충전 중에만", s.diarizeChargeOnlyLong, { on -> scope.launch { repo.setDiarizeChargeOnlyLong(on) } }) {
                 Column {
                     Text("긴 녹음 화자 분리는 충전 중에만", style = Gt.type.body)
-                    Text("30분 이상 녹음은 글자 인식을 마친 뒤 충전기를 연결하면 화자를 나눕니다", style = Gt.type.supporting)
+                    Text("30분 이상 녹음은 전사한 뒤 충전할 때 나눕니다", style = Gt.type.supporting)
                 }
             }
         }
         SwitchLine("충전 중에만 전사", s.onDeviceChargeOnly, { on -> scope.launch { repo.setOnDeviceChargeOnly(on) } }) {
             Text("충전 중에만 전사", style = Gt.type.body)
         }
-        Text(
-            "모델은 이 기기에만 저장됩니다.",
-            style = Gt.type.supporting,
-        )
     }
 }
 
@@ -352,14 +345,10 @@ private fun ModelCard(
                 model.estimatedRtf?.let { rtf ->
                     val asrOnly = DiarizationRules.estimatedMinutesPerHour(rtf, false)
                     val total = DiarizationRules.estimatedMinutesPerHour(rtf, true)
-                    val extra = (total - asrOnly).coerceAtLeast(1)
-                    // Diarization runs after recognition for every model; without token timestamps speakers are
-                    // assigned per VAD segment, so it is coarser.
-                    val diarization = if (model.timestamps == "token") "화자 분리 베타" else "화자 분리 베타(구간 단위)"
                     val time = if (diarizeEnabled) {
-                        "1시간 녹음 약 ${total}분 (전사 약 ${asrOnly}분 + 화자 분리 약 ${extra}분) · $diarization"
+                        "1시간 녹음에 약 ${total}분 · 화자 분리 포함"
                     } else {
-                        "1시간 녹음 약 ${asrOnly}분 · 화자 분리 꺼짐 (켜면 약 ${total}분) · $diarization"
+                        "1시간 녹음에 약 ${asrOnly}분 · 화자를 나누면 약 ${total}분"
                     }
                     Text(time, style = Gt.type.supporting)
                 }
@@ -367,7 +356,7 @@ private fun ModelCard(
         }
         if (model.slowWarning) {
             Text(
-                "느림·발열: 1시간 녹음에 오래 걸리고 메모리를 많이 써요. 충전 중에 실행하는 것을 권장합니다.",
+                "느리고 뜨거워질 수 있습니다. 충전하면서 쓰는 것을 권장합니다.",
                 color = MaterialTheme.colorScheme.error,
                 style = Gt.type.supporting,
                 modifier = Modifier.padding(top = GtSpace.xs),
@@ -398,8 +387,8 @@ private fun ModelCard(
                 Text(
                     when (state) {
                         ModelState.Queued -> "다운로드 준비 중…"
-                        ModelState.Verifying -> "무결성(SHA-256) 확인 중…"
-                        ModelState.Extracting -> "모델 압축을 안전하게 푸는 중…"
+                        ModelState.Verifying -> "파일 확인 중…"
+                        ModelState.Extracting -> "압축 푸는 중…"
                         ModelState.WaitingWifi -> "Wi‑Fi 연결을 기다리는 중…"
                         else -> ""
                     },
@@ -411,7 +400,7 @@ private fun ModelCard(
                 }
             }
             is ModelState.Failed -> {
-                Text("내려받지 못했어요: ${state.message}", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting, modifier = Modifier.padding(top = GtSpace.xs))
+                Text("내려받지 못했습니다: ${state.message}", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting, modifier = Modifier.padding(top = GtSpace.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onInstall) { Text("다시 시도") }
                 }

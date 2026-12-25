@@ -55,6 +55,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.stopthinkingman.kirok.voice.VoiceMessages
@@ -111,6 +112,8 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     selectedId: Long? = null,
     narrow: Boolean = false,
+    /** Space after the cards beside a recording; null: the same as before them. */
+    cardsEnd: Dp? = null,
     openRecorder: (() -> Unit)? = null,
     openFolders: (() -> Unit)? = null,
     openAsk: ((List<Long>) -> Unit)? = null,
@@ -222,7 +225,7 @@ fun HomeScreen(
                         try {
                             val text = vm.shareText(ids)
                             if (text.isBlank()) {
-                                snackbar.showSnackbar("공유할 내용이 없어요")
+                                snackbar.showSnackbar("공유할 내용이 없습니다")
                                 return@launch
                             }
                             val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -233,7 +236,7 @@ fun HomeScreen(
                                 )
                             }
                             val ok = ExportFiles.shareFile(context, file, "text/markdown", "녹음 ${ids.size}개")
-                            if (!ok) snackbar.showSnackbar("공유할 수 있는 앱이 없어요")
+                            if (!ok) snackbar.showSnackbar("공유할 수 있는 앱이 없습니다")
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -250,7 +253,7 @@ fun HomeScreen(
         PullToRefreshBox(isRefreshing = refreshing, onRefresh = { vm.refresh() }, modifier = Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(
                 Modifier.fillMaxSize().gtContentWidth(),
-                contentPadding = PaddingValues(start = gutter(narrow), end = gutter(narrow), bottom = 96.dp),
+                contentPadding = PaddingValues(start = gutter(narrow), end = cardsEnd ?: gutter(narrow), bottom = 96.dp),
             ) {
                 if (io.github.stopthinkingman.kirok.BuildConfig.ENABLE_SELF_UPDATE) item(key = "updates") {
                     io.github.stopthinkingman.kirok.ui.UpdateBanner()
@@ -289,16 +292,16 @@ fun HomeScreen(
                     val totalMs = bulkHeld.sumOf { it.durationMs }
                     val cost = bulkHeld.sumOf { settings.sttBudget.estimateMicros(it.durationMs) }
                     GtBanner(
-                        "새 녹음 ${bulkHeld.size}개(총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)}, 예상 ${settings.costLabel(cost)})가 한꺼번에 감지됐어요",
-                        "확인 후 처리합니다. 처리하지 않으면 미처리 목록에 남습니다.",
+                        "새 녹음 ${bulkHeld.size}개(총 ${io.github.stopthinkingman.kirok.ui.common.Format.totalDuration(totalMs)}, 예상 ${settings.costLabel(cost)})가 한꺼번에 감지됐습니다",
+                        "확인하기 전에는 처리하지 않습니다.",
                         tone = Tone.WARNING, actionText = "확인", onAction = { bulkSheet = true }, modifier = Modifier.padding(top = GtSpace.md),
                     )
                 }
                 indexOffer?.let { (calls, voice) ->
                     item(key = "index-offer") {
                         GtBanner(
-                            "기기에서 녹음 ${calls + voice}개를 찾았어요(통화 $calls · 음성 $voice)",
-                            "아직 아무것도 처리하지 않았습니다.",
+                            "기기에서 녹음 ${calls + voice}개를 찾았습니다(통화 $calls · 음성 $voice)",
+                            "아직 처리하지 않았습니다.",
                             tone = Tone.INFO, icon = GtIcons.search, actionText = "살펴보기",
                             onAction = { vm.dismissIndexOffer(); openIndex?.invoke() }, modifier = Modifier.padding(top = GtSpace.md),
                         )
@@ -308,7 +311,7 @@ fun HomeScreen(
                 if (VoiceMessages.offerRestored(settings, voiceProfiles.size)) item(key = "voice-restored") {
                     GtBanner(
                         "복원된 음성 지문 ${voiceProfiles.size}명 · 이 기기에서 켜기",
-                        "켜면 등록해 둔 목소리의 이름을 다음 녹음부터 표시합니다.",
+                        "켜면 다음 녹음부터 이름을 표시합니다.",
                         tone = Tone.INFO, icon = GtIcons.recordVoiceOver, actionText = "켜기",
                         onAction = { voiceConsent = true }, modifier = Modifier.padding(top = GtSpace.md),
                     )
@@ -317,7 +320,7 @@ fun HomeScreen(
                 if (wifiWaitCount > 0) item(key = "wifi-wait") {
                     GtBanner(
                         "${io.github.stopthinkingman.kirok.data.budget.WifiWait.LABEL} ${wifiWaitCount}개",
-                        "Wi‑Fi에서만 실행이 켜져 있어요. Wi‑Fi에 연결되면 전사와 요약을 자동으로 이어 갑니다.",
+                        "Wi‑Fi에 연결되면 이어서 처리합니다.",
                         tone = Tone.INFO, actionText = "설정", onAction = openSettings, modifier = Modifier.padding(top = GtSpace.md),
                     )
                 }
@@ -356,11 +359,11 @@ fun HomeScreen(
                 }
                 if (lists.isEmpty) item(key = "empty") {
                     if (query.isNotBlank() || filter != HomeFilter.All) {
-                        GtEmptyState(GtIcons.search, "결과가 없어요", "다른 검색어나 필터를 써 보세요.")
+                        GtEmptyState(GtIcons.search, "결과가 없습니다", "다른 검색어나 필터를 써 보세요.")
                     } else {
                         GtEmptyState(
-                            GtIcons.mic, "아직 녹음이 없어요",
-                            "새로 녹음하거나 통화를 마치면 자동으로 나타납니다. 기존 파일은 직접 가져올 수 있어요.",
+                            GtIcons.mic, "아직 녹음이 없습니다",
+                            "녹음하거나 통화를 마치면 여기에 나타납니다.",
                             actionText = "파일 가져오기", onAction = { importer.launch(arrayOf("audio/*")) },
                         )
                     }
@@ -373,7 +376,7 @@ fun HomeScreen(
         val busy = vm.inProgressCount(req.ids)
         GtConfirmDialog(
             title = "${req.label}를 목록에서 삭제할까요?",
-            body = "앱 목록·전사문·요약·메모만 삭제되며, 기기의 원본 녹음 파일은 안전하게 유지됩니다. 삭제한 녹음은 다시 자동으로 나타나지 않습니다. 공유로 가져온 사본은 함께 삭제됩니다." +
+            body = "전사문·요약·메모와 공유로 가져온 사본이 삭제됩니다. 기기의 원본 녹음 파일은 남습니다. 삭제한 녹음은 자동으로 다시 나타나지 않습니다." +
                 if (busy > 0) "\n처리 중인 ${busy}개는 제외됩니다." else "",
             confirmText = "삭제",
             onConfirm = { vm.delete(req.ids, req.label); deleteRequest = null },
@@ -412,7 +415,7 @@ fun HomeScreen(
             if (wifiWaiting) Text("Wi‑Fi에 연결되면 전사를 시작합니다", style = MaterialTheme.typography.bodySmall)
             val reason = when {
                 settings.transcribeNotReadyReason != null -> settings.transcribeNotReadyReason
-                cost > 0 && cost > remaining -> "예상 비용이 이번 달 남은 예산을 넘어요"
+                cost > 0 && cost > remaining -> "예상 비용이 이번 달 남은 예산을 넘습니다"
                 else -> null
             }
             reason?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -657,8 +660,8 @@ private fun FilterRow(
 private fun banner(s: AppSettings): Triple<String, String, String>? {
     val stalled = s.onboardingDone && PeriodicScanWorker.isStalled(s.lastPeriodicRunMs, s.consentAtMs, System.currentTimeMillis())
     return when {
-        s.transcribeNotReadyReason != null -> Triple("전사 설정이 필요해요", s.transcribeNotReadyReason.orEmpty(), "설정 열기")
-        stalled -> Triple("백그라운드 감지가 멈춰 있어요", "배터리 '제한 없음'과 절전 예외 앱 설정을 확인해 주세요. 당겨서 새로고침하면 지금 확인합니다.", "설정 열기")
+        s.transcribeNotReadyReason != null -> Triple("전사 설정이 필요합니다", s.transcribeNotReadyReason.orEmpty(), "설정 열기")
+        stalled -> Triple("백그라운드 감지가 멈춰 있습니다", "배터리 '제한 없음'과 절전 예외 앱 설정을 확인해 주세요.", "설정 열기")
         else -> null
     }
 }
@@ -709,9 +712,9 @@ private fun StatusSheet(
                 "PC 브리지",
                 subtitle = when (bridge) {
                     BridgeIndicator.ONLINE -> "연결됨" + if (caps.ask) " · AI 질문·마인드맵 지원" else " · 구 버전(업데이트 권장)"
-                    BridgeIndicator.OFFLINE -> "PC가 꺼져 있거나 Tailscale 연결이 끊겼어요 · 요약은 연결되면 자동으로 이어집니다"
+                    BridgeIndicator.OFFLINE -> "PC가 꺼졌거나 Tailscale이 끊겼습니다 · 연결되면 요약을 이어서 합니다"
                     BridgeIndicator.CHECKING -> "확인 중…"
-                    BridgeIndicator.NOT_CONFIGURED -> "연결하지 않음 · 요약은 PC 브리지가 필요해요"
+                    BridgeIndicator.NOT_CONFIGURED -> "연결하지 않음 · 요약에 필요합니다"
                 },
                 icon = GtIcons.computer,
                 trailing = { GtButton("다시 확인", onRecheck, variant = ButtonVariant.Ghost, size = ButtonSize.Sm) },
@@ -763,7 +766,7 @@ private fun CollectionSheet(
                 GtButton("취소", { editing = null; name = "" }, variant = ButtonVariant.Ghost)
             }
         }
-        Text("컬렉션은 앱 안의 분류입니다. 감지 폴더와는 별개이며, 녹음 하나는 컬렉션 하나에만 들어갑니다.", style = MaterialTheme.typography.bodySmall)
+        Text("녹음 하나는 컬렉션 하나에만 들어갑니다.", style = MaterialTheme.typography.bodySmall)
     }
     confirmDelete?.let { c ->
         GtConfirmDialog("'${c.name}' 컬렉션을 삭제할까요?", "녹음은 삭제되지 않고 미분류로 돌아갑니다.", "삭제",

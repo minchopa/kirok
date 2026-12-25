@@ -64,7 +64,7 @@ fun FoldersScreen(settings: AppSettings, back: () -> Unit, openIndex: (() -> Uni
         }, Modifier.padding(padding)) {
             Column(Modifier.gtContentWidth().fillMaxHeight().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 if (openIndex != null) GtListGroup {
-                    GtListRow("기기 음성 파일 색인", subtitle = "기기에 있는 녹음을 찾아 골라 담습니다 · 조회만으로는 아무것도 처리하지 않습니다",
+                    GtListRow("기기 음성 파일 색인", subtitle = "기기에 있는 녹음 중에서 골라 담습니다",
                         icon = GtIcons.search, chevron = true, onClick = openIndex)
                 }
                 FolderCards(settings)
@@ -112,7 +112,7 @@ fun FolderCards(s: AppSettings) {
         }
     }
 
-    Text("등록한 폴더의 기준일 이후 녹음만 넣습니다. 기준일 이전 파일은 목록에도 넣지 않습니다.")
+    Text("폴더마다 기준일 이후 녹음만 넣습니다.")
     Spacer(Modifier.height(8.dp))
     val watch = active.filter { !it.isExclude }
     GtListGroup(title = "등록된 폴더", footer = if (watch.any { it.isSaf }) "외부 폴더는 새 녹음 반영까지 최대 15분 걸립니다" else null) {

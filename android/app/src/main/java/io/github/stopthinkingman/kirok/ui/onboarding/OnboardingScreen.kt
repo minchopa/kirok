@@ -303,7 +303,7 @@ private fun ReportStep(enabled: Boolean, onNext: () -> Unit) {
 @Composable
 private fun BridgeStep(settings: AppSettings, onFinish: () -> Unit) {
     Text(if (settings.sttEngine == SttEngineId.LOCAL_COHERE) "PC 로컬 전사를 위해 PC를 연결하세요" else stringResource(R.string.ob_bridge_title), style = MaterialTheme.typography.titleMedium)
-    if (settings.sttEngine == SttEngineId.LOCAL_COHERE) Text("PC 브리지에서 Cohere Transcribe 2.0 Nano (PC 로컬) 전사를 켜야 해요.")
+    if (settings.sttEngine == SttEngineId.LOCAL_COHERE) Text("PC 브리지에서 로컬 전사를 켜야 합니다.")
     else Text(stringResource(R.string.ob_bridge_body))
     if (!settings.bridgeConfigured) {
         GtButton(stringResource(R.string.ob_bridge_later), onFinish, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)

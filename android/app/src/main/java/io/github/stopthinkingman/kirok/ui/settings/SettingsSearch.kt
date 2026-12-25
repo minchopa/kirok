@@ -33,6 +33,9 @@ import kotlinx.coroutines.delay
 data class SettingsEntry(
     val section: SettingsSection, val row: String, val about: String, val group: String? = null, val needs: Needs = Needs.NOTHING,
 ) {
+    /** Where it is, as the results say it. The backup screen has several places in one category. */
+    val place: String get() = if (section == SettingsSection.BACKUP && group != null) section.title + " · " + group else section.title
+
     enum class Needs { NOTHING, SELF_UPDATE, SPEAKER_MODEL, ERROR_REPORTS }
 }
 
@@ -79,18 +82,19 @@ object SettingsIndex {
         this += of(SettingsSection.RECORDING, "앱에서 녹음",
             "홈에 녹음 버튼 표시" to "Recordings/Kirok 폴더에 저장됩니다", "녹음 후 자동 처리" to "앱에서 녹음한 파일을 자동으로 전사")
         this += of(SettingsSection.RECORDING, "저장 공간", "가져온 사본" to "공유로 가져온 녹음의 사본 크기")
-        this += of(SettingsSection.DRIVE, "Google Drive 백업",
-            "Google Drive 백업" to "계정 연결", "자동 백업" to "연결하면 보입니다", "원본 오디오도 백업" to "Drive 용량을 사용합니다. 연결하면 보입니다",
-            "음성 지문 포함" to "연결하면 보입니다", "백업 암호" to "연결하면 보입니다", "Google Drive에서 복원" to "기기·시점 선택. 연결하면 보입니다",
+        this += of(SettingsSection.BACKUP, BackupGroups.DRIVE,
+            "Google Drive 백업" to "계정 연결", "자동 백업" to "연결하면 보입니다", "Drive에 원본 오디오도 백업" to "Drive 용량을 사용합니다. 연결하면 보입니다",
+            "음성 지문 포함" to "연결하면 보입니다", "백업 암호" to "연결하면 보입니다", "Drive에 지금 백업" to "연결하면 보입니다",
+            "Google Drive에서 복원" to "기기·시점 선택. 연결하면 보입니다",
             "Drive 백업 삭제" to "이 기기의 백업 / 전체. 연결하면 보입니다", "연결 해제" to "Google Drive 연결 정보를 지웁니다. 연결하면 보입니다")
-        this += of(SettingsSection.PC_FILES, "PC 백업",
-            "PC 백업" to "녹음이 끝나거나 바뀌면 PC로 백업", "원본 오디오도 백업" to "PC 백업을 켜면 보입니다",
-            "오디오는 Wi‑Fi에서만" to "원본 오디오 백업을 켜면 보입니다", "지금 백업" to "PC 백업을 켜면 보입니다")
-        this += of(SettingsSection.PC_FILES, "백업 내용", "첨부 사진도 백업" to "PC 백업과 파일·폴더 백업에 모두 적용됩니다")
-        this += of(SettingsSection.PC_FILES, "파일·폴더 백업",
+        this += of(SettingsSection.BACKUP, BackupGroups.PC,
+            "PC 백업" to "녹음이 끝나거나 바뀌면 PC로 백업", "PC에 원본 오디오도 백업" to "PC 백업을 켜면 보입니다",
+            "오디오는 Wi‑Fi에서만" to "PC에 원본 오디오 백업을 켜면 보입니다", "PC에 지금 백업" to "PC 백업을 켜면 보입니다",
+            "이 기기의 PC 백업 삭제" to "PC에 저장된 이 기기의 백업")
+        this += of(SettingsSection.BACKUP, BackupGroups.FILES,
             "백업 파일 만들기" to "암호 설정 권장", "백업 폴더 지정" to "한 번 지정하면 원탭으로 백업", "폴더에 지금 백업" to "백업 폴더를 지정하면 보입니다")
-        this += of(SettingsSection.PC_FILES, "복원", "PC에서 복원" to "기기·시점 선택", "파일에서 복원" to "백업 파일을 골라 복원")
-        this += of(SettingsSection.PC_FILES, "PC 백업 삭제", "이 기기의 백업 삭제" to "PC에 저장된 이 기기의 백업")
+        this += of(SettingsSection.BACKUP, BackupGroups.CONTENT, "첨부 사진도 백업" to "PC 백업과 파일·폴더 백업에 모두 적용됩니다")
+        this += of(SettingsSection.BACKUP, BackupGroups.RESTORE, "PC에서 복원" to "기기·시점 선택", "파일에서 복원" to "백업 파일을 골라 복원")
         this += of(SettingsSection.DATA, null,
             "감지 폴더" to "새 녹음을 감지할 폴더를 관리합니다", "용어집" to "이름·전문 용어·잘못 들리는 표기", "태그 관리" to "이름 바꾸기, 합치기, 삭제")
         this += of(SettingsSection.DISPLAY, null, "화면 모드" to "시스템 설정, 라이트, 다크 테마")

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.stopthinkingman.kirok.voice.VoiceHint
@@ -72,6 +73,7 @@ private val SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 fun DetailScreen(
     id: Long, settings: AppSettings, onBack: () -> Unit, openSettings: () -> Unit,
     initialJumpMs: Long? = null, initialQuery: String? = null, initialJumpPlay: Boolean = true,
+    contentMax: Dp = GtSpace.maxContentWidth,
     onMap: (Boolean) -> Unit,
 ) {
     val vm: DetailViewModel = viewModel(key = "detail-$id", factory = DetailViewModel.factory(LocalContext.current.applicationContext as android.app.Application, id))
@@ -261,7 +263,7 @@ fun DetailScreen(
         }
     }, bottomBar = {
         if (missingAudio) {
-            Row(Modifier.gtContentWidth().fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.gtContentWidth(contentMax).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // The label keeps its full one-line width; the buttons take what is left and scroll sideways on very narrow screens.
                 Text(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_LABEL, style = MaterialTheme.typography.bodyMedium,
@@ -283,7 +285,7 @@ fun DetailScreen(
         }, {
             speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
             if (isCurrent) playback.setSpeed(speed)
-        }, Modifier.gtContentWidth(), marks = moments.map { it.tMs },
+        }, Modifier.gtContentWidth(contentMax), marks = moments.map { it.tMs },
             onMark = { vm.addMoment(positionMs, null) }, onMarkLong = { momentAt = positionMs; sheet = "moment" },
             momentCount = moments.size, onMoments = { sheet = "moments" })
     }, floatingActionButton = {
@@ -304,7 +306,7 @@ fun DetailScreen(
         val tight = maxWidth / LocalDensity.current.fontScale < 300.dp
         val stripMax = maxHeight * 0.3f
         val tabs: @Composable () -> Unit = { GtSegmented(listOf("요약", "마인드맵", "전사문"), tab, { tab = it }, if (cramped) Modifier else Modifier.padding(horizontal = 16.dp)) }
-        Column(Modifier.fillMaxSize().then(if (cramped) Modifier.verticalScroll(page) else Modifier).then(if (tab == 1) Modifier else Modifier.gtContentWidth())) {
+        Column(Modifier.fillMaxSize().then(if (cramped) Modifier.verticalScroll(page) else Modifier).then(if (tab == 1) Modifier else Modifier.gtContentWidth(contentMax))) {
             Column(Modifier.padding(horizontal = 16.dp)) {
                 if (edited == null) Text(title, Modifier.clickable { edited = title }, style = Gt.type.h2, maxLines = if (tight) 3 else 1, overflow = TextOverflow.Ellipsis)
                 else OutlinedTextField(edited.orEmpty(), { edited = it }, singleLine = true, trailingIcon = {
@@ -358,7 +360,7 @@ fun DetailScreen(
             if (!flowing) strip()
             else if (tab != 0) Column(Modifier.heightIn(max = stripMax).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) { strip() }
             if (d.transcript != null && !settings.bridgeConfigured)
-                TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있어요") }
+                TextButton(openSettings) { Text("PC 브리지를 연결하면 질문할 수 있습니다") }
             Column(if (cramped) Modifier.height(viewport).nestedScroll(headerFirst) else Modifier.weight(1f)) {
             when (tab) {
                 0 -> SummaryTab(r.id, summary, DetailUiRules.noSummary(why != null, r.stateReason, d.transcript != null), r.userNote, vm, chips, selectedChip, moments, effective,
@@ -395,7 +397,7 @@ fun DetailScreen(
             val collections by vm.collections.collectAsState()
             GtListRow("미분류", onClick = { vm.moveToCollection(null); close() }, trailing = { if (r.collectionId == null) Text("✓") })
             collections.forEach { c -> GtListRow(c.name, onClick = { vm.moveToCollection(c.id); close() }, trailing = { if (r.collectionId == c.id) Text("✓") }) }
-            if (collections.isEmpty()) Text("홈의 컬렉션 메뉴에서 만들 수 있어요.", style = MaterialTheme.typography.bodySmall)
+            if (collections.isEmpty()) Text("홈의 컬렉션 메뉴에서 만들 수 있습니다.", style = MaterialTheme.typography.bodySmall)
         }
         "tags" -> TagSheet(vm, r.tagList, ::close)
         "ask" -> AskSheet(vm, settings, seed, ::close)
@@ -407,7 +409,7 @@ fun DetailScreen(
         )
         "template" -> TemplateSheet(settings, selectedChip?.row?.templateKey, chips.map { it.row.templateKey }.toSet(), templates, ::close) { k, p, m -> vm.requestSummary(k, p, m) }
         "ai" -> GtBottomSheet(::close, "AI 마인드맵 만들기") {
-            Text("선택한 요약을 다시 만들어 마인드맵을 포함합니다. 새 결과가 성공해야 교체되고, PC가 꺼져 있으면 대기로 남습니다.")
+            Text("선택한 요약을 마인드맵과 함께 다시 만듭니다. 성공하면 바뀌고, PC가 꺼져 있으면 기다립니다.")
             Button({
                 val key = selectedChip?.row?.templateKey ?: io.github.stopthinkingman.kirok.data.templates.TemplateKey.of(summary?.type ?: r.summaryTemplate).key
                 vm.requestSummary(key, selectedChip?.row?.requestedProvider ?: r.summaryProvider, true); close()
@@ -430,7 +432,7 @@ fun DetailScreen(
             onEdit = { editingMoment = it; close() },
             onDismiss = ::close,
         )
-        "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "전사문, 요약, 메모와 대화가 삭제됩니다. 원본 파일은 그대로 남으며 자동으로 다시 나타나지 않습니다. 공유로 가져온 사본은 함께 삭제됩니다.", "삭제", { vm.delete(); close() }, ::close)
+        "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "전사문, 요약, 메모, 대화와 공유로 가져온 사본이 삭제됩니다. 원본 파일은 남고, 자동으로 다시 나타나지 않습니다.", "삭제", { vm.delete(); close() }, ::close)
     }
 
     photoView?.let { rel -> PhotoViewer(vm.photoFile(rel)) { photoView = null } }
@@ -592,7 +594,7 @@ private fun SummaryTab(
             GtIcon(GtIcons.autoAwesome, null, tint = Gt.colors.textAccent, size = 20.dp)
             Column(Modifier.weight(1f)) {
                 Text("AI 요약 · $aiName", style = MaterialTheme.typography.titleSmall)
-                Text("AI가 만든 내용이라 틀릴 수 있어요", style = Gt.type.caption, color = Gt.colors.textSecondary)
+                Text("AI가 만든 내용이라 틀릴 수 있습니다", style = Gt.type.caption, color = Gt.colors.textSecondary)
             }
         }
         SectionCard("핵심 요약") {
@@ -744,7 +746,7 @@ private fun TranscriptTab(
             Text(u.text, style = MaterialTheme.typography.bodySmall, maxLines = 4)
             OutlinedTextField(term, { term = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("올바른 표기") })
             OutlinedTextField(heard, { heard = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("잘못 들린 표기 (선택)") })
-            Text("이미 전사한 녹음은 다시 전사하지 않습니다. 찾아 바꾸기에서 추천으로 고칠 수 있어요.", style = MaterialTheme.typography.bodySmall)
+            Text("이미 전사한 녹음은 그대로입니다. 찾아 바꾸기에서 고칠 수 있습니다.", style = MaterialTheme.typography.bodySmall)
             Button({ vm.addToGlossary(term, heard.ifBlank { null }); glossaryFor = null }, enabled = term.isNotBlank()) { Text("추가") }
         }
     }
@@ -775,7 +777,7 @@ private fun TranscriptTab(
         var text by remember(u) { mutableStateOf(u.text) }
         GtBottomSheet({ editing = null }, "발화 수정 · ${TranscriptFormatter.timestamp(u.startMs)}") {
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), minLines = 3)
-            Text("원본은 보존되며 언제든 원래대로 되돌릴 수 있습니다. 다시 전사하지 않습니다(추가 비용 없음).", style = MaterialTheme.typography.bodySmall)
+            Text("언제든 원래대로 되돌릴 수 있습니다. 추가 비용은 없습니다.", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button({ vm.editText(u.wordStart, text); editing = null }) { Text("저장") }
                 TextButton({ editing = null }) { Text("취소") }

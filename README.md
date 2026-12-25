@@ -63,7 +63,7 @@ Kirok 자체는 무료입니다. 전사는 이 기기에서 무료(온디바이�
 
 직접 빌드하려면 [`android/README.md`](android/README.md)와 [`bridge/README.md`](bridge/README.md)를 참고하세요.
 
-> GitHub Releases의 APK와 Google Play 버전은 서명 키가 달라 서로 덮어 설치되지 않습니다. 바꾸려면 기존 앱을 지운 뒤 설치하세요(앱 데이터는 기기 백업에서 제외되어 옮겨지지 않으므로, 먼저 설정 > 백업 및 복원으로 백업한 뒤 새로 설치해 복원하세요). 서명이 다른 두 빌드 사이를 옮기는 방법도 이것입니다.
+> GitHub Releases의 APK와 Google Play 버전은 서명 키가 달라 서로 덮어 설치되지 않습니다. 바꾸려면 기존 앱을 지운 뒤 설치하세요(앱 데이터는 기기 백업에서 제외되어 옮겨지지 않으므로, 먼저 설정 > 백업으로 백업한 뒤 새로 설치해 복원하세요). 서명이 다른 두 빌드 사이를 옮기는 방법도 이것입니다.
 
 ## 빌드
 
@@ -132,7 +132,7 @@ kirok-bridge health          # 설치·로그인 상태 확인
 
 - 녹음이 자동으로 안 잡혀요. 오디오 권한을 허용했는지, 녹음 앱이 다른 폴더에 저장하지 않는지 확인하고 설정 > 감지 폴더에서 폴더를 직접 선택하세요. 일부 기기는 절전 정책 때문에 배터리 제한 없음 설정이 필요합니다(시작 체크리스트 참고).
 - PC가 꺼져 있으면? 전사는 계속되고, 요약은 PC가 다시 연결되면 자동으로 이어집니다.
-- 휴대폰을 바꾸려면? ① 이전 폰에서 설정 > 백업 및 복원으로 PC 백업·Google Drive 백업을 켜거나 백업 파일을 만듭니다 ② 새 폰에 Kirok 설치 → 동의·권한 → PC 브리지 페어링(또는 Google Drive 연결) ③ 시작 화면의 "이전 기록 가져오기"(또는 설정의 복원)에서 복원 ④ API 키를 다시 입력합니다. PC에서 복원할 때 "이 백업을 이어서 사용"을 켜 두면 새 폰이 같은 백업을 이어 씁니다.
+- 휴대폰을 바꾸려면? ① 이전 폰에서 설정 > 백업으로 PC 백업·Google Drive 백업을 켜거나 백업 파일을 만듭니다 ② 새 폰에 Kirok 설치 → 동의·권한 → PC 브리지 페어링(또는 Google Drive 연결) ③ 시작 화면의 "이전 기록 가져오기"(또는 설정의 복원)에서 복원 ④ API 키를 다시 입력합니다. PC에서 복원할 때 "이 백업을 이어서 사용"을 켜 두면 새 폰이 같은 백업을 이어 씁니다.
 - API 키는 왜 복원되지 않나요? 키와 PC 연결 토큰은 보안을 위해 어떤 백업에도 넣지 않습니다. 새 기기에서 다시 입력·페어링하세요.
 - 오디오 없이 복원하면? 전사문·요약·메모는 모두 보이고 검색·질문도 됩니다. 재생은 "원본 오디오 없음"으로 표시되며, 같은 파일이 휴대폰에 있으면 자동으로 다시 연결되고, 아니면 상세 화면의 "파일 연결" 또는 "백업에서 받기"로 연결합니다. 복원한 녹음은 자동으로 전사·요약하지 않습니다.
 
@@ -152,7 +152,7 @@ Kirok은 독립 오픈소스 프로젝트이며 Google LLC, Samsung Electronics 
 
 앱은 온디바이스 전사·화자 분리·로컬 음성 지문 추론에 sherpa-onnx(Apache-2.0)와 그 안에 정적 링크된 ONNX Runtime(MIT, Microsoft Corporation)을 포함하며, 후보 모델 정보는 아래 라이선스를 따릅니다. 모델 파일은 앱에 포함되지 않고 사용자가 기능을 켤 때 별도로 내려받습니다.
 
-- sherpa-onnx (`sherpa-onnx-static-link-onnxruntime` AAR) — Apache-2.0
+- sherpa-onnx 2.0.4 (앱이 쓰지 않는 기능을 빼고 직접 빌드, 방법은 [`android/sherpa`](android/sherpa/README.md)) — Apache-2.0
 - ONNX Runtime (sherpa-onnx AAR에 정적 링크) — MIT
 - 3D-Speaker CAM++ zh-cn 16k common (`iic/speech_campplus_sv_zh-cn_16k-common`) — Apache-2.0
 - 3D-Speaker ERes2Net-Base 200k zh-cn 16k common — Apache-2.0

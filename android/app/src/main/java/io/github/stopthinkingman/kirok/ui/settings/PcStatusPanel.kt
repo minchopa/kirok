@@ -94,14 +94,14 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
             throw e
         } catch (_: Exception) {
             health = null
-            error = "PC 상태를 확인할 수 없어요. PC와 Tailscale 연결을 확인해 주세요."
+            error = "PC 상태를 확인할 수 없습니다. PC와 Tailscale을 확인해 주세요."
         } finally {
             loading = false
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
         if (!s.bridgeConfigured) {
-            Text("PC 브리지를 연결하면 구독 CLI 상태와 자동 저장 대상을 확인할 수 있어요.", style = Gt.type.supporting)
+            Text("PC 브리지를 연결하면 표시합니다.", style = Gt.type.supporting)
             return@Column
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -111,7 +111,7 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
         val providers = PcStatusRules.sorted(health?.providers.orEmpty(), order)
         val canReorder = PcStatusRules.canReorder(health?.capabilities?.providerOrder == true, order)
         if (providers.isEmpty()) {
-            Text(error ?: if (loading) "확인 중…" else "CLI 상태를 확인하지 못했어요", style = Gt.type.supporting)
+            Text(error ?: if (loading) "확인 중…" else "CLI 상태를 확인하지 못했습니다", style = Gt.type.supporting)
         } else {
             providers.forEach { p ->
                 Column {
@@ -145,7 +145,7 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
         val sinks = caps.sinks
         Text(
             if (caps.transcribe) "PC 로컬 전사 켜짐 · ${EngineCards.localModelLabel(caps.transcribeEngine)}"
-            else "PC 로컬 전사 꺼짐 · PC 설정에서 Cohere Transcribe 2.0 Nano를 켤 수 있어요",
+            else "PC 로컬 전사 꺼짐 · PC 설정에서 켤 수 있습니다",
             style = Gt.type.body,
         )
         Text(PcStatusRules.sinksLine(sinks), style = Gt.type.body)

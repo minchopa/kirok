@@ -31,6 +31,12 @@ object RecorderUiRules {
 
     fun active(status: Status) = status == Status.RECORDING || status == Status.PAUSED
 
+    /** From the start until the file is saved: the recorder must stay within reach. */
+    fun busy(status: Status) = status != Status.IDLE
+
+    /** Screens with the list of recordings that show something else than the recorder. */
+    fun besideRecorder(route: String?) = route == "home" || route?.startsWith("detail") == true
+
     enum class Center { RECORD, STOP, BUSY }
 
     /** Center button: record circle while idle, rounded-square stop while recording or paused. */

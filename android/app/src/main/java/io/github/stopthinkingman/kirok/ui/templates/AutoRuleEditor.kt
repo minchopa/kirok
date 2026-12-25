@@ -35,7 +35,7 @@ fun AutoRuleEditor(
     val stale = selected.filter { k -> options.none { it.first == k } }.map { it to "삭제된 템플릿" }
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
-        Text("대표 요약 외에 최대 ${max}개를 더 만듭니다. 저장한 뒤 전사되는 녹음에만 적용됩니다.", style = MaterialTheme.typography.bodySmall)
+        Text("최대 ${max}개. 저장한 뒤 전사하는 녹음부터 만듭니다.", style = MaterialTheme.typography.bodySmall)
         FlowRow {
             (options + stale).forEach { (key, label) ->
                 val on = key in selected

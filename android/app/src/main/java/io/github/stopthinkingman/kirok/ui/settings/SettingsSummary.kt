@@ -35,7 +35,7 @@ object SettingsSummary {
     /** Combined backup state for the summary card. */
     fun backup(s: AppSettings): String {
         val drive = s.gdriveBackupActive
-        val pc = s.backupPcEnabled
+        val pc = s.pcBackupActive
         return when {
             s.gdriveConnected && s.gdriveNeedsReconnect -> "재연결 필요"
             drive && pc -> "Drive · PC"
@@ -47,21 +47,12 @@ object SettingsSummary {
         }
     }
 
-    fun drive(s: AppSettings): String = when {
-        s.gdriveConnected && s.gdriveNeedsReconnect -> "재연결 필요"
-        s.gdriveBackupActive -> "켜짐"
-        else -> "꺼짐"
-    }
-
-    fun pcAndFileBackup(s: AppSettings): String {
-        val pc = when {
-            !s.backupPcEnabled -> null
-            s.backupLastOkMs > 0 -> "PC"
-            else -> "PC · 백업 전"
-        }
-        val folder = if (s.backupSafTree != null) "폴더" else null
-        return listOfNotNull(pc, folder).joinToString(" · ").ifEmpty { "꺼짐" }
-    }
+    /** Every place that is backed up to, for the category row. */
+    fun backupPlaces(s: AppSettings): String = listOfNotNull(
+        if (s.gdriveConnected && s.gdriveNeedsReconnect) "Drive 재연결 필요" else if (s.gdriveBackupActive) "Drive" else null,
+        if (!s.pcBackupActive) null else if (s.backupLastOkMs > 0) "PC" else "PC(백업 전)",
+        if (s.backupSafTree != null) "폴더" else null,
+    ).joinToString(" · ").ifEmpty { "꺼짐" }
 
     /** Summary card title: the zero-cost preset by name, otherwise the transcription path. */
     fun headline(s: AppSettings): String = when (s.sttEngine) {
@@ -88,7 +79,7 @@ object SettingsSummary {
     }
 
     fun backupOk(s: AppSettings): Boolean =
-        (s.gdriveBackupActive && !s.gdriveNeedsReconnect) || (s.backupPcEnabled && s.backupLastOkMs > 0) || s.backupSafTree != null
+        (s.gdriveBackupActive && !s.gdriveNeedsReconnect) || (s.pcBackupActive && s.backupLastOkMs > 0) || s.backupSafTree != null
 
     fun voice(enabled: Boolean, profiles: Int): String = if (enabled) count(profiles, "명") else "꺼짐"
 

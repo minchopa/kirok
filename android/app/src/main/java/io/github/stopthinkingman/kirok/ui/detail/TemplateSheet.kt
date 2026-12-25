@@ -42,7 +42,7 @@ fun TemplateSheet(
             Text(if (key in existing) "다시 만들기" else "요약 추가")
         }
     }) {
-        Text("기존 요약은 그대로 유지됩니다. PC가 꺼져 있으면 대기로 남습니다.")
+        Text("기존 요약은 그대로입니다. PC가 꺼져 있으면 기다립니다.")
         RecordingType.BUILTIN.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { t ->
@@ -58,7 +58,7 @@ fun TemplateSheet(
         }
         if (templates.isNotEmpty()) {
             Text("내 템플릿", style = MaterialTheme.typography.titleSmall)
-            if (!caps.customTemplate) Text("PC 브리지를 업데이트하면 사용할 수 있어요", style = MaterialTheme.typography.bodySmall)
+            if (!caps.customTemplate) Text("PC 브리지를 업데이트하면 사용할 수 있습니다", style = MaterialTheme.typography.bodySmall)
             templates.forEach { t ->
                 val k = TemplateKey.Custom(t.id).key
                 GtCard(Modifier.fillMaxWidth(), selected = key == k, onClick = if (caps.customTemplate) ({ key = k }) else null) {

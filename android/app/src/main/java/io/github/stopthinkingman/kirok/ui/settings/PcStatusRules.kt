@@ -5,7 +5,7 @@ import io.github.stopthinkingman.kirok.network.bridge.ProviderStatus
 
 /** What the "구독 CLI 상태" card shows and may change (unit-tested). */
 object PcStatusRules {
-    const val SINKS_OFF = "PC 자동 저장이 꺼져 있어요 · PC 설정에서 켜면 여기에 표시됩니다"
+    const val SINKS_OFF = "PC 자동 저장 꺼짐 · PC 설정에서 켤 수 있습니다"
 
     private val SINK_LABELS = mapOf("markdown" to "Markdown", "notion" to "Notion")
 
@@ -45,17 +45,17 @@ object PcStatusRules {
     }
 
     fun footer(canReorder: Boolean): String =
-        "PC에 설치된 공식 CLI를 그대로 실행하며 로그인 정보에 접근하지 않습니다. 각 서비스 약관과 사용량 한도는 사용자 계정에 적용됩니다. " +
-            if (canReorder) "CLI 순서는 여기서 바꿀 수 있고 다음 작업부터 적용됩니다. 사용 여부는 PC 설정 파일에서 바꿔 주세요."
-            else "CLI 순서와 사용 여부는 PC 설정 파일에서만 바꿀 수 있어요."
+        "공식 CLI를 실행하며 로그인 정보는 읽지 않습니다. 서비스 약관과 사용량 한도는 내 계정에 적용됩니다. " +
+            if (canReorder) "순서는 여기서 바꿀 수 있고, 사용 여부는 PC 설정 파일에서 바꿉니다."
+            else "순서와 사용 여부는 PC 설정 파일에서만 바꿀 수 있습니다."
 
     fun orderError(e: Exception): String = when {
-        e is BridgeException.WifiOnlyHold -> "Wi‑Fi에서만 실행이 켜져 있어요 · Wi‑Fi 연결 후 순서를 바꿔 주세요"
-        e is BridgeException.Offline -> "PC에 연결할 수 없어 순서가 바뀌었는지 확인하지 못했어요 · 다시 확인을 눌러 주세요"
-        e is BridgeException.Unauthorized -> "PC 연결 정보가 맞지 않아 순서를 바꾸지 못했어요 · 브리지를 다시 연결해 주세요"
-        e is BridgeException.Api && e.code == "config_changed" -> "PC 설정 파일이 바뀌어 순서를 바꾸지 못했어요 · PC 브리지를 다시 시작해 주세요"
-        e is BridgeException.Api && e.code == "save_failed" -> "PC가 설정 파일에 저장하지 못해 순서를 바꾸지 못했어요"
-        else -> "순서를 바꾸지 못했어요 · 다시 확인을 눌러 주세요"
+        e is BridgeException.WifiOnlyHold -> "Wi‑Fi에 연결한 뒤 순서를 바꿔 주세요"
+        e is BridgeException.Offline -> "PC에 연결할 수 없어 순서가 바뀌었는지 확인하지 못했습니다 · 다시 확인을 눌러 주세요"
+        e is BridgeException.Unauthorized -> "PC 연결 정보가 맞지 않아 순서를 바꾸지 못했습니다 · 브리지를 다시 연결해 주세요"
+        e is BridgeException.Api && e.code == "config_changed" -> "PC 설정 파일이 바뀌어 순서를 바꾸지 못했습니다 · PC 브리지를 다시 시작해 주세요"
+        e is BridgeException.Api && e.code == "save_failed" -> "PC가 설정 파일에 저장하지 못해 순서를 바꾸지 못했습니다"
+        else -> "순서를 바꾸지 못했습니다 · 다시 확인을 눌러 주세요"
     }
 
     /** [order] is what to show from now on; [error] is null when the bridge saved it. */

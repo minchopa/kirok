@@ -130,7 +130,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
         SettingsRow("다른 사람 목소리 등록", chevron = true, onClick = { open(SettingsSub.VOICE_ADD.route) })
         SettingsRow("내 목소리 등록", chevron = true, onClick = { enroll = true })
     }
-    if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "전사에 화자가 없으면 이 기기에서 나눕니다. 녹음은 밖으로 보내지 않고, 요약은 이를 기다리지 않습니다.") {
+    if (g.sttModels.canDiarize) SettingsGroup(header = "화자 분리", footer = "녹음을 밖으로 보내지 않습니다.") {
         SettingsSwitchRow(io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH, settings.postDiarize,
             { on -> scope.launch { repo.setPostDiarize(on); g.separation.settingChanged() } })
         io.github.stopthinkingman.kirok.ui.common.SpeakerModelRow()
@@ -167,7 +167,7 @@ fun VoiceSettingsGroup(settings: AppSettings, messages: SnackbarHostState, open:
                 },
             )
         }
-        Text("모델은 앱에 포함되지 않으며 처음 켤 때 한 번만 내려받습니다. Wi‑Fi 전용 설정을 따릅니다.", style = MaterialTheme.typography.bodySmall)
+        Text("처음 켤 때 한 번 내려받습니다. Wi‑Fi 전용 설정을 따릅니다.", style = MaterialTheme.typography.bodySmall)
     }
 
     if (enroll) io.github.stopthinkingman.kirok.ui.voice.SelfVoiceFlow(settings) { enroll = false; say(it) }
@@ -220,7 +220,7 @@ fun VoiceEnrollSheet(
                 val problem = g.voiceLearner.enrollRecorded(if (isSelf) VoiceLearner.SELF_NAME else name, samples, count, isSelf)
                 if (problem != null) error = problem
                 else {
-                    onDone(if (isSelf) "내 목소리를 등록했습니다" else "${name.trim()} 목소리를 기억했어요")
+                    onDone(if (isSelf) "내 목소리를 등록했습니다" else "${name.trim()} 목소리를 기억했습니다")
                     onDismiss()
                 }
             } catch (e: CancellationException) {

@@ -120,8 +120,8 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
         LazyColumn(Modifier.fillMaxSize().padding(padding).gtContentWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
                 Text(
-                    "${terms.size} / ${GlossaryRules.MAX_TERMS}개 · 전사(Gemini·MAI)에는 용어가, 요약·질문·정리본에는 잘못 들리는 표기와 설명까지 전달됩니다. " +
-                        "용어집을 바꿔도 이미 전사한 녹음은 다시 전사하지 않으며, 새 전사부터 적용됩니다.",
+                    "${terms.size} / ${GlossaryRules.MAX_TERMS}개 · 새 전사부터 적용됩니다. " +
+                        "전사(Gemini·MAI)에는 용어를, 요약·질문·정리본에는 표기와 설명까지 보냅니다.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 GtSearchField(query, { query = it }, "용어 검색", Modifier.padding(vertical = 8.dp))
@@ -129,7 +129,7 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
             if (suggestions.isNotEmpty()) {
                 item {
                     Text("추천 ${suggestions.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
-                    Text("직접 고친 말에서 찾은 단어입니다. 등록을 누른 것만 용어집에 들어갑니다.", style = MaterialTheme.typography.bodySmall)
+                    Text("직접 고친 말에서 찾았습니다. 등록을 누른 것만 들어갑니다.", style = MaterialTheme.typography.bodySmall)
                 }
                 items(suggestions, key = { "s" + it.id }) { sg ->
                     val answers: @Composable () -> Unit = {
@@ -154,7 +154,7 @@ fun GlossaryScreen(back: () -> Unit, seed: String? = null) {
                     onClick = { editing = t },
                 )
             }
-            if (terms.isEmpty()) item { Text("아직 용어가 없어요. 사람 이름, 회사·제품명, 전문 용어를 추가하면 전사와 요약이 정확해집니다.") }
+            if (terms.isEmpty()) item { Text("사람 이름, 회사·제품명, 전문 용어를 넣으면 전사와 요약이 정확해집니다.") }
         }
     }
     editing?.let { e ->

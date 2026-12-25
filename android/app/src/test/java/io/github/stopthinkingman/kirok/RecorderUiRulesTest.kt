@@ -6,6 +6,8 @@ import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules
 import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules.Center
 import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules.Tone
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,4 +71,15 @@ class RecorderUiRulesTest {
         assertNull(RecorderUiRules.momentChip(emptyList()))
     }
 
+    @Test fun `the recorder stays within reach from its start until the file is saved`() {
+        assertEquals(Status.entries - Status.IDLE, Status.entries.filter { RecorderUiRules.busy(it) })
+        // Whatever the bar shows then has a label.
+        Status.entries.filter { RecorderUiRules.busy(it) }.forEach { assertNotNull(it.name, RecorderUiRules.pill(it)) }
+    }
+
+    @Test fun `the bar is beside other recordings, not on the recorder itself`() {
+        assertTrue(RecorderUiRules.besideRecorder("home"))
+        assertTrue(RecorderUiRules.besideRecorder("detail/{id}?t={t}&q={q}&play={play}"))
+        for (r in listOf("recorder", "settings", null)) assertFalse(RecorderUiRules.besideRecorder(r))
+    }
 }

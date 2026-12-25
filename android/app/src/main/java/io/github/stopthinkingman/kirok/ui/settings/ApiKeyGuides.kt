@@ -59,7 +59,7 @@ object ApiKeyGuides {
                 "API 키 만들기(Create API key)를 눌러 새 키를 생성합니다.",
                 "만들어진 키를 복사해 설정 > 전사 모델 > Gemini API 키에 붙여넣고 저장합니다.",
             ),
-            note = "무료 등급은 입력 데이터가 Google 제품 개선에 쓰일 수 있어 유료 등급(결제 사용) 키를 권장합니다.",
+            note = "무료 등급은 입력 데이터가 Google 제품 개선에 쓰일 수 있어 유료 등급(결제 사용) 키를 권장합니다. Google Cloud 콘솔에서 키를 Generative Language API 전용으로 제한하면 더 안전합니다.",
         ),
         ProviderGuide(
             id = "openrouter",
@@ -74,7 +74,7 @@ object ApiKeyGuides {
                 "Create Key로 새 API 키를 만들고 크레딧을 충전합니다.",
                 "키를 복사해 설정 > 전사 모델 > MAI 2.5(OpenRouter)에 붙여넣고 저장합니다.",
             ),
-            note = "MAI-Transcribe 2.5의 기본 연결 경로이며, 최대 2시간 회의·다인원 화자 분리에 적합합니다.",
+            note = "최대 2시간 녹음과 여러 명의 화자 분리를 지원합니다.",
         ),
         ProviderGuide(
             id = "azure",
@@ -89,12 +89,12 @@ object ApiKeyGuides {
                 "리소스의 키 및 엔드포인트에서 키와 https://<이름>.cognitiveservices.azure.com 주소를 복사합니다. 이 주소가 없을 때만 https://<이름>.services.ai.azure.com을 씁니다.",
                 "설정 > 전사 모델 > MAI 2.5에서 Azure Foundry를 고르고 엔드포인트와 키를 입력해 저장합니다.",
             ),
-            note = "OpenRouter를 거치지 않고 본인 Azure 구독으로 직접 연결할 때 사용합니다.",
+            note = "OpenRouter 대신 내 Azure 구독을 쓸 때 고릅니다.",
         ),
     )
 
     const val NO_KEY_NOTE =
-        "이 기기에서 전사(무료)와 Cohere Transcribe 2.0 Nano (PC 로컬) 전사는 API 키가 필요하지 않습니다. 요약·마인드맵·AI 질문은 API 키 없이 PC 브리지에 로그인된 본인 AI 구독을 사용합니다."
+        "이 기기에서 전사(무료), Cohere Transcribe 2.0 Nano (PC 로컬), 그리고 PC 브리지를 쓰는 요약·질문은 키가 필요 없습니다."
 
     const val BRIDGE_LOCAL_STT_URL = "https://github.com/minchopa/kirok/blob/main/bridge/README.md"
 
@@ -107,11 +107,11 @@ object ApiKeyGuides {
         urlLabel = "github.com/minchopa/kirok · bridge/README.md",
         buttonLabel = "PC 로컬 전사 설정 가이드 열기",
         steps = listOf(
-            "PC에서 Cohere Transcribe 2.0 Nano 로컬 러너(cohere-transcribe-nano.service)를 실행합니다(127.0.0.1 전용, 유휴 시 메모리 자동 해제).",
+            "PC에서 Cohere Transcribe 2.0 Nano 로컬 러너(cohere-transcribe-nano.service)를 실행합니다.",
             "PC의 ~/.config/kirok-bridge/config.yaml에서 transcribe.enabled: true와 model: CohereLabs/cohere-transcribe-2.0-nano를 설정하고 kirok-bridge를 재시작합니다.",
             "설정 > AI 분석 및 PC 브리지에서 PC를 연결한 뒤, 설정 > 전사 모델에서 Cohere Transcribe 2.0 Nano (PC 로컬)을 선택합니다.",
         ),
-        note = "외장 GPU가 없는 PC에서도 CPU(float32)로 빠르게 한국어를 전사하며 10ms 단어 타임스탬프를 지원하고, PC 브리지 설정에서 clean/verbatim 모드를 선택할 수 있습니다. 화자 구분과 용어집은 적용되지 않습니다.",
+        note = "외장 GPU가 없어도 됩니다. 화자 구분과 용어집은 적용되지 않습니다. 말버릇을 지울지(clean) 그대로 둘지(verbatim)는 PC 브리지 설정에서 고릅니다.",
     )
 
     fun byId(id: String): ProviderGuide? = providers.firstOrNull { it.id == id }
@@ -140,7 +140,7 @@ internal fun ApiKeyGuideSheet(
                         if (!openUrl(context, provider.url)) {
                             Toast.makeText(
                                 context,
-                                "브라우저를 열 수 없어요. ${provider.urlLabel} 주소를 직접 열어 주세요.",
+                                "브라우저를 열 수 없습니다. ${provider.urlLabel} 주소를 직접 열어 주세요.",
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
@@ -172,7 +172,7 @@ internal fun ApiKeyGuideSheet(
                 Text(it, style = Gt.type.supporting, color = Gt.colors.textSecondary)
             }
             Text(
-                "입력한 키는 Android Keystore로 암호화되어 이 기기에만 저장됩니다.",
+                "입력한 키는 암호화되어 이 기기에만 저장됩니다.",
                 style = Gt.type.supporting,
                 color = Gt.colors.textSecondary,
             )
@@ -198,7 +198,7 @@ internal fun LocalSttGuideSheet(
                         if (!openUrl(context, guide.url)) {
                             Toast.makeText(
                                 context,
-                                "브라우저를 열 수 없어요. ${guide.url} 주소를 직접 열어 주세요.",
+                                "브라우저를 열 수 없습니다. ${guide.url} 주소를 직접 열어 주세요.",
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
@@ -230,7 +230,7 @@ internal fun LocalSttGuideSheet(
                 Text(it, style = Gt.type.supporting, color = Gt.colors.textSecondary)
             }
             Text(
-                "API 키가 필요 없으며 오디오는 Tailscale 개인 네트워크를 통해 본인 PC로만 전송됩니다.",
+                "오디오는 Tailscale 개인 네트워크로 내 PC에만 보냅니다.",
                 style = Gt.type.supporting,
                 color = Gt.colors.textSecondary,
             )

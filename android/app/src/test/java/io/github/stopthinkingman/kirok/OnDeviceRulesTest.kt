@@ -35,7 +35,7 @@ class OnDeviceRulesTest {
         assertTrue(s.sttOnDeviceModel.isEmpty())
 
         val card = EngineCards.cards.getValue(id)
-        assertTrue(card.facts.contains("$0"))
+        assertTrue(card.line.contains("$0"))
         assertNotNull(card.target)
         assertEquals(SttEngineId.AUTO, EngineCards.cards.keys.first())
         assertFalse(card.target.contains("Google"))

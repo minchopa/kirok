@@ -95,13 +95,13 @@ internal object SettingsStack {
 /**
  * 설정: the category list and the open category, side by side when [SettingsPanes] finds room for both, otherwise one after
  * the other. One screen holds both layouts, so folding or turning the device keeps the category, the scroll positions and
- * what is being typed. The screens below a category ([SettingsSub]) take its place. [initial] opens a category directly.
+ * what is being typed. The screens below a category ([SettingsSub]) take its place. [initial] is the route of a category to open directly.
  * [open] leads to screens outside the settings.
  */
 @Composable
-fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> Unit, initial: SettingsSection? = null) {
+fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> Unit, initial: String? = null) {
     // Two values: a wide screen always shows a category, but folding it leads to the list unless one was really opened.
-    var route by rememberSaveable { mutableStateOf((initial ?: SettingsSection.STT).route) }
+    var route by rememberSaveable { mutableStateOf((SettingsSection.of(initial) ?: SettingsSection.STT).route) }
     var detailOpen by rememberSaveable { mutableStateOf(initial != null) }
     var query by rememberSaveable { mutableStateOf("") }
     var stack by rememberSaveable { mutableStateOf("") }
@@ -111,7 +111,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> 
     val panes = rememberSaveableStateHolder()
     val keyboard = LocalFocusManager.current
 
-    fun show(target: SettingsSection, to: SettingsFocus.Target? = target.group?.let { SettingsFocus.Target(it, null, false) }) {
+    fun show(target: SettingsSection, to: SettingsFocus.Target? = null) {
         keyboard.clearFocus()
         SettingsStack.read(stack).forEach { panes.removeState(it.route) }
         stack = ""
@@ -121,7 +121,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> 
     }
     val closeDetail = remember { { detailOpen = false } }
     val go: (String) -> Unit = { path ->
-        SettingsSection.entries.firstOrNull { it.path == path }?.let { show(it) }
+        SettingsSection.ofPath(path)?.let { (s, group) -> show(s, group?.let { SettingsFocus.Target(it, null, false) }) }
             ?: SettingsSub.of(path)?.let { stack = SettingsStack.push(stack, it); detailOpen = true }
             ?: open(path)
     }
@@ -134,30 +134,29 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> 
     // Opened directly at a category that starts further down: once, not again after folding.
     var opened by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!opened) initial?.group?.let { focus.target = SettingsFocus.Target(it, null, false) }
+        if (!opened) SettingsSection.groupOf(initial)?.let { focus.target = SettingsFocus.Target(it, null, false) }
         opened = true
     }
 
     CompositionLocalProvider(LocalSecretDrafts provides viewModel<SecretDrafts>()) {
         SettingsTheme {
             BoxWithConstraints(Modifier.fillMaxSize().background(Gt.colors.grouped.background)) {
-                val listWidth = SettingsPanes.listWidth(rememberSettingsWindow(maxWidth.value))
-                val two = listWidth != null
+                val list = SettingsPanes.listPane(rememberSettingsWindow(maxWidth.value))
+                val two = list != null
                 BackHandler(enabled = !two && detailOpen, onBack = closeDetail)
                 BackHandler(enabled = query.isNotEmpty() && (two || !detailOpen)) { query = "" }
                 BackHandler(enabled = sub != null && (two || detailOpen), onBack = closeSub)
                 // Both boxes are always there: saved state is found by its place, which must not depend on the layout.
                 Row(Modifier.fillMaxSize()) {
-                    val gap = (SettingsPanes.HINGE_GAP / 2).dp
                     // A screen reader goes through the whole list, then through the whole category, not line by line across both.
                     val aloud = Modifier.semantics { isTraversalGroup = true }
                     Box(when {
-                        listWidth != null -> Modifier.width(listWidth.dp).fillMaxHeight().padding(end = gap)
+                        list != null -> Modifier.width(list.width.dp).fillMaxHeight()
                         !detailOpen -> Modifier.weight(1f).fillMaxHeight()
                         else -> Modifier.size(0.dp)
                     }.then(aloud)) {
                         if (two || !detailOpen) panes.SaveableStateProvider("list") {
-                            CategoryPane(settings, onBack, query, { query = it }, if (two) section else null, { show(it) }) { e ->
+                            CategoryPane(settings, onBack, query, { query = it }, list, if (two) section else null, { show(it) }) { e ->
                                 show(e.section, SettingsFocus.Target(e.group, e.row, true))
                             }
                         }
@@ -165,10 +164,10 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> 
                     val room = if (two || detailOpen) Modifier.weight(1f).fillMaxHeight() else Modifier.size(0.dp)
                     // Touching the right pane opens its category too: folding the device then stays with it.
                     val touched = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); detailOpen = true } }
-                    Box(room.then(touched).then(aloud).padding(start = if (two) gap else 0.dp)) {
+                    Box(room.then(touched).then(aloud)) {
                         // key: without it the next category reuses the Scaffold of the one before, whose content then saves its
                         // state under the old category's place and does not find it again after folding.
-                        val pane = sub?.route ?: section.pane
+                        val pane = sub?.route ?: section.route
                         if (two || detailOpen) key(pane) {
                             panes.SaveableStateProvider(pane) {
                                 if (sub != null) CompositionLocalProvider(
@@ -189,7 +188,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, open: (String) -> 
 
 @Composable
 private fun SettingsDetail(section: SettingsSection, settings: AppSettings, onBack: (() -> Unit)?, open: (String) -> Unit) {
-    if (section.pane == SettingsSection.BACKUP_PANE) {
+    if (section == SettingsSection.BACKUP) {
         io.github.stopthinkingman.kirok.ui.backup.BackupScreen(settings, onBack)
         return
     }
@@ -213,7 +212,8 @@ private class Category(val section: SettingsSection, @DrawableRes val icon: Int,
 
 @Composable
 private fun CategoryPane(
-    settings: AppSettings, onBack: () -> Unit, query: String, onQuery: (String) -> Unit, selected: SettingsSection?,
+    settings: AppSettings, onBack: () -> Unit, query: String, onQuery: (String) -> Unit,
+    pane: SettingsPanes.ListPane?, selected: SettingsSection?,
     choose: (SettingsSection) -> Unit, found: (SettingsEntry) -> Unit,
 ) {
     val g = LocalContext.current.graph
@@ -245,8 +245,7 @@ private fun CategoryPane(
             Category(SettingsSection.RECORDING, GtIcons.bolt, p.slateBlue, SettingsSummary.autoProcess(settings)),
         ),
         listOf(
-            Category(SettingsSection.DRIVE, GtIcons.sync, p.green, SettingsSummary.drive(settings)),
-            Category(SettingsSection.PC_FILES, GtIcons.computer, p.gray, SettingsSummary.pcAndFileBackup(settings)),
+            Category(SettingsSection.BACKUP, GtIcons.sync, p.green, SettingsSummary.backupPlaces(settings)),
             Category(SettingsSection.DATA, GtIcons.folder, p.teal),
         ),
         listOf(
@@ -261,12 +260,14 @@ private fun CategoryPane(
         ),
     )
     val scroll = rememberScrollState()
+    val inset = pane?.inset?.dp
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            SettingsTitleBar("설정", onBack)
+            // The arrow is drawn in the middle of its button: 16dp further left, it stands over the icons of the rows.
+            SettingsTitleBar("설정", onBack, start = pane?.let { (it.rowStart + it.inset - 16f).dp })
             Column(
                 Modifier.weight(1f).gtContentWidth(SettingsPanes.MAX_DETAIL.dp).fillMaxWidth().then(if (query.isBlank()) Modifier.verticalScroll(scroll) else Modifier.verticalScroll(rememberScrollState()))
-                    .padding(horizontal = 12.dp).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).padding(bottom = 104.dp),
+                    .padding(start = pane?.rowStart?.dp ?: 12.dp, end = pane?.let { (it.width - it.rowEnd).dp } ?: 12.dp).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).padding(bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (query.isBlank()) {
@@ -277,24 +278,25 @@ private fun CategoryPane(
                             SummaryLine(GtIcons.computer, SettingsSummary.bridgeLine(settings, probe), probe == SettingsSummary.Probe.OK),
                             SummaryLine(GtIcons.sync, SettingsSummary.backupLine(settings), SettingsSummary.backupOk(settings)),
                         ),
+                        if (pane != null) Modifier.padding(start = pane.inset.dp, end = (pane.rowEnd - pane.cardEnd).dp) else Modifier,
                         onClick = { choose(SettingsSection.STT) },
                     )
                     groups.forEachIndexed { i, group ->
                         if (i == 0) Spacer(Modifier.height(GtSpace.md))
-                        else HorizontalDivider(Modifier.padding(horizontal = 14.dp, vertical = GtSpace.s6), color = p.separator)
-                        group.forEach { SettingsCategoryRow(it.section.title, it.icon, it.color, it.value, selected?.let { s -> s == it.section }) { choose(it.section) } }
+                        else HorizontalDivider(Modifier.padding(horizontal = inset ?: 14.dp, vertical = if (inset != null) 0.dp else GtSpace.s6), color = p.separator)
+                        group.forEach { SettingsCategoryRow(it.section.title, it.icon, it.color, it.value, selected?.let { s -> s == it.section }, inset) { choose(it.section) } }
                     }
                 } else {
                     val results = remember(query) { SettingsIndex.find(query, BuildConfig.ENABLE_SELF_UPDATE, g.sttModels.canDiarize, ReportSending.offered) }
                     val icons = groups.flatten().associateBy { it.section }
                     Text(
-                        if (results.isEmpty()) "찾는 설정이 없어요" else "검색 결과 ${results.size}개",
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 14.dp, vertical = GtSpace.sm),
+                        if (results.isEmpty()) "찾는 설정이 없습니다" else "검색 결과 ${results.size}개",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = inset ?: 14.dp, vertical = GtSpace.sm),
                         style = SettingsType.header, color = p.header,
                     )
                     results.forEach { e ->
                         val c = icons.getValue(e.section)
-                        SettingsCategoryRow(e.row, c.icon, c.color, e.section.title + " · " + e.about, null) { found(e) }
+                        SettingsCategoryRow(e.row, c.icon, c.color, e.place + " · " + e.about, null, inset) { found(e) }
                     }
                 }
             }
@@ -302,18 +304,18 @@ private fun CategoryPane(
         Box(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, p.background)))
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = GtSpace.md),
-            contentAlignment = Alignment.Center,
-        ) { SearchField(query, onQuery) }
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).padding(start = pane?.searchStart?.dp ?: 24.dp, end = if (pane != null) 0.dp else 24.dp, top = 24.dp, bottom = GtSpace.md),
+            contentAlignment = if (pane != null) Alignment.CenterStart else Alignment.Center,
+        ) { SearchField(query, onQuery, if (pane != null) Modifier.width(pane.searchWidth.dp) else Modifier.gtContentWidth(480.dp).fillMaxWidth()) }
     }
 }
 
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit) {
+private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier) {
     val c = Gt.colors
     val keyboard = LocalFocusManager.current
     Row(
-        Modifier.gtContentWidth(480.dp).fillMaxWidth().shadow(6.dp, CircleShape).clip(CircleShape).background(c.grouped.floating)
+        modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(c.grouped.floating)
             .heightIn(min = 56.dp).padding(start = 20.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

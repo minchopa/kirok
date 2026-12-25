@@ -8,7 +8,10 @@ import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import io.github.stopthinkingman.kirok.data.repo.DeleteCoordinator
+import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -36,6 +39,15 @@ import androidx.navigation.navArgument
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.ui.detail.DetailScreen
 import io.github.stopthinkingman.kirok.ui.home.HomeScreen
+import io.github.stopthinkingman.kirok.ui.home.RecordingPanes
+import io.github.stopthinkingman.kirok.ui.home.RecordingPanesLayout
+import io.github.stopthinkingman.kirok.ui.home.widened
+import io.github.stopthinkingman.kirok.recorder.RecorderService
+import io.github.stopthinkingman.kirok.ui.recorder.RecorderUiRules
+import io.github.stopthinkingman.kirok.ui.recorder.RecordingBar
+import io.github.stopthinkingman.kirok.ui.settings.SettingsPanes
+import io.github.stopthinkingman.kirok.ui.settings.rememberSettingsWindow
+import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import io.github.stopthinkingman.kirok.ui.onboarding.OnboardingScreen
 import io.github.stopthinkingman.kirok.ui.settings.SettingsScreen
 import io.github.stopthinkingman.kirok.ui.theme.KirokTheme
@@ -101,17 +113,22 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () -> Unit) {
     val nav = rememberNavController()
+    // The recorder stays below a recording that is opened from the list beside it while it records: back leads to it again.
+    fun below(): String = if (RecorderUiRules.busy(RecorderService.state.value.status) && runCatching { nav.getBackStackEntry("recorder") }.isSuccess) "recorder" else "home"
+    fun openRecorder() {
+        if (!nav.popBackStack("recorder", inclusive = false)) nav.navigate("recorder") { launchSingleTop = true }
+    }
+    fun select(id: Long) {
+        nav.navigate("detail/$id") { popUpTo(below()) }
+    }
     LaunchedEffect(pendingRecording) {
         if (pendingRecording == OPEN_RECORDER) {
-            nav.navigate("recorder") { launchSingleTop = true }
+            openRecorder()
             consumed()
         } else if (pendingRecording != null) {
             nav.navigate("detail/$pendingRecording") { launchSingleTop = true }
             consumed()
         }
-    }
-    fun select(id: Long) {
-        nav.navigate("detail/$id") { popUpTo("home") }
     }
     fun openSearchResult(id: Long, tMs: Long?, query: String) {
         val params = buildList {
@@ -119,7 +136,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
             if (query.isNotBlank()) add("q=${Uri.encode(query)}")
             add("play=0")
         }.joinToString("&")
-        nav.navigate("detail/$id?$params") { popUpTo("home") }
+        nav.navigate("detail/$id?$params") { popUpTo(below()) }
     }
     val openSettings: () -> Unit = { nav.navigate("settings") }
     val back: () -> Unit = { nav.popBackStack() }
@@ -157,25 +174,25 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
     val route = entry?.destination?.route
     val detailId = entry?.arguments?.getLong("id")?.takeIf { route?.startsWith("detail") == true }
     val mini = now?.takeIf { io.github.stopthinkingman.kirok.playback.PlaybackRules.showMiniPlayer(it.recordingId, route, detailId) }
+    // Beside another recording, a bar tells that the recorder is running and leads back to it.
+    val recording by remember { RecorderService.state.map { RecorderUiRules.busy(it.status) }.distinctUntilChanged() }.collectAsState(initial = false)
+    val twoPanes = RecordingPanes.of(rememberSettingsWindow(LocalConfiguration.current.screenWidthDp.toFloat()))?.shared == true
+    val recordingBar = recording && twoPanes && RecorderUiRules.besideRecorder(route)
     Column(Modifier.fillMaxSize()) {
     // The bar sits above the navigation bar; screens above it must not pad for that inset again.
-    Box(Modifier.weight(1f).fillMaxWidth().then(if (mini != null) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)) {
+    Box(Modifier.weight(1f).fillMaxWidth().then(if (mini != null || recordingBar) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)) {
         NavHost(nav, startDestination = "home") {
             composable("home") {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val wide = maxWidth >= 600.dp
-                    Row {
-                        HomeScreen(
-                            settings, ::select, openSettings, if (wide) Modifier.width(320.dp) else Modifier.fillMaxSize(), narrow = wide,
-                            openRecorder = { nav.navigate("recorder") { launchSingleTop = true } },
-                            openFolders = { nav.navigate("folders") },
-                            openAsk = { ids -> nav.navigate("ask?ids=" + ids.joinToString(",")) },
-                            openIndex = { nav.navigate("index") { launchSingleTop = true } },
-                            openSearchResult = ::openSearchResult,
-                        )
-                        if (wide) GtEmptyState(GtIcons.mic, "녹음을 선택하세요", modifier = Modifier.fillMaxSize())
-                    }
-                }
+                RecordingPanesLayout(listFirst = true, list = { panes ->
+                    HomeScreen(
+                        settings, ::select, openSettings, Modifier.fillMaxSize(), narrow = panes != null, cardsEnd = panes?.end?.dp,
+                        openRecorder = ::openRecorder,
+                        openFolders = { nav.navigate("folders") },
+                        openAsk = { ids -> nav.navigate("ask?ids=" + ids.joinToString(",")) },
+                        openIndex = { nav.navigate("index") { launchSingleTop = true } },
+                        openSearchResult = ::openSearchResult,
+                    )
+                }) { GtEmptyState(GtIcons.mic, "녹음을 선택하세요", modifier = Modifier.fillMaxSize()) }
             }
             composable(
                 "detail/{id}?t={t}&q={q}&play={play}",
@@ -191,29 +208,29 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                 val queryArg = entry.arguments?.getString("q")?.takeIf { it.isNotBlank() }
                 val playArg = entry.arguments?.getInt("play") ?: 1
                 var map by rememberSaveable(id) { mutableStateOf(false) }
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    Row {
-                        if (this@BoxWithConstraints.maxWidth >= 600.dp && !map) {
-                            HomeScreen(
-                                settings, ::select, openSettings, Modifier.width(320.dp), selectedId = id, narrow = true,
-                                openSearchResult = ::openSearchResult,
-                            )
-                        }
-                        Box(Modifier.weight(1f)) {
-                            DetailScreen(
-                                id, settings, back, openSettings, initialJumpMs = jumpMs,
-                                initialQuery = queryArg, initialJumpPlay = playArg != 0,
-                            ) { map = it }
-                        }
+                // The mind map takes the whole window.
+                RecordingPanesLayout(use = { !map }, list = { panes ->
+                    HomeScreen(
+                        settings, ::select, openSettings, Modifier.fillMaxSize(), selectedId = id, narrow = true, cardsEnd = panes?.end?.dp,
+                        openSearchResult = ::openSearchResult,
+                    )
+                }) { panes ->
+                    Box(Modifier.widened((panes?.widen ?: 0f).dp)) {
+                        DetailScreen(
+                            id, settings, back, openSettings, initialJumpMs = jumpMs,
+                            initialQuery = queryArg, initialJumpPlay = playArg != 0,
+                            contentMax = if (panes?.shared == true) (SettingsPanes.MAX_DETAIL + 2 * panes.widen).dp else GtSpace.maxContentWidth,
+                        ) { map = it }
                     }
                 }
             }
             composable("settings") { SettingsScreen(settings, back, { nav.navigate(it) }) }
             composable("settings/{section}") { entry ->
-                val section = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.of(entry.arguments?.getString("section")) ?: return@composable
+                val section = entry.arguments?.getString("section")
+                if (io.github.stopthinkingman.kirok.ui.settings.SettingsSection.of(section) == null) return@composable
                 SettingsScreen(settings, back, { nav.navigate(it) }, initial = section)
             }
-            composable("backup") { SettingsScreen(settings, back, { nav.navigate(it) }, initial = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.DRIVE) }
+            composable("backup") { SettingsScreen(settings, back, { nav.navigate(it) }, initial = io.github.stopthinkingman.kirok.ui.settings.SettingsSection.BACKUP.route) }
             composable("ask?ids={ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 val ids = entry.arguments?.getString("ids").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
                 io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
@@ -227,11 +244,19 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
             // v3.1 §2: device audio index (live MediaStore listing, nothing stored).
             composable("index") { io.github.stopthinkingman.kirok.ui.index.IndexScreen(back, openRecording = { id -> nav.navigate("detail/$id") }) }
             composable("recorder") {
-                io.github.stopthinkingman.kirok.ui.recorder.RecorderScreen(back, openDetail = { id -> nav.navigate("detail/$id") { popUpTo("home") } })
+                RecordingPanesLayout(use = { it.shared }, list = { panes ->
+                    HomeScreen(
+                        settings, ::select, openSettings, Modifier.fillMaxSize(), narrow = true, cardsEnd = panes?.end?.dp,
+                        openSearchResult = ::openSearchResult,
+                    )
+                }) {
+                    io.github.stopthinkingman.kirok.ui.recorder.RecorderScreen(back, openDetail = { id -> nav.navigate("detail/$id") { popUpTo("home") } })
+                }
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
+    if (recordingBar) RecordingBar(::openRecorder, if (mini == null) Modifier.navigationBarsPadding() else Modifier)
     mini?.let { m ->
         io.github.stopthinkingman.kirok.ui.components.NowPlayingBar(
             m,

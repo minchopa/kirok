@@ -105,7 +105,7 @@ internal fun GuessView(
     open?.let { (u, g) ->
         GtBottomSheet({ open = null }, "추측 보정") {
             Text("${g.fromText}  →  ${g.toText}", style = MaterialTheme.typography.titleMedium)
-            Text("출처: ${GuessRules.sourceLabel(g.source)} · 틀릴 수 있어요", style = MaterialTheme.typography.bodySmall)
+            Text("출처: ${GuessRules.sourceLabel(g.source)} · 틀릴 수 있습니다", style = MaterialTheme.typography.bodySmall)
             if (g.source == GuessRules.SOURCE_AI && !g.reason.isNullOrBlank()) Text("이유: ${g.reason}", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button({ onAccept(listOf(g.id)); open = null }) { Text("추측 수락") }
@@ -116,7 +116,7 @@ internal fun GuessView(
     }
     if (confirmAll) {
         GtConfirmDialog(
-            "추측 보정 모두 수락", "${guesses.size}곳을 바꿉니다. 원문은 보존되고 발화마다 되돌릴 수 있어요.", "모두 수락",
+            "추측 보정 모두 수락", "${guesses.size}곳을 바꿉니다. 발화마다 되돌릴 수 있습니다.", "모두 수락",
             { onAccept(guesses.map { it.id }); confirmAll = false }, { confirmAll = false },
             icon = GtIcons.info, destructive = false,
         )
@@ -210,7 +210,7 @@ private fun CorrectButtonRow(state: CorrectRules.Button, onCorrect: () -> Unit, 
     when (state) {
         CorrectRules.Button.Hidden -> Unit
         CorrectRules.Button.Ready -> Column(Modifier.padding(top = 8.dp)) {
-            Text("PC 구독 AI가 잘못 들린 곳의 후보를 추측으로 올립니다. 확인하고 수락한 것만 반영됩니다.", style = MaterialTheme.typography.bodySmall)
+            Text("PC 구독 AI가 잘못 들린 곳을 추측합니다. 수락한 것만 반영됩니다.", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onCorrect) { Text(CorrectRules.BUTTON) }
         }
         is CorrectRules.Button.Disabled -> Column(Modifier.padding(top = 8.dp)) {

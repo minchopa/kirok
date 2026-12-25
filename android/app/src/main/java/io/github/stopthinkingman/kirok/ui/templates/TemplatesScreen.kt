@@ -33,7 +33,7 @@ fun TemplatesScreen(settings: AppSettings, back: () -> Unit) {
     var importing by remember { mutableStateOf(false) }
     GtScaffold("요약 템플릿", navigationIcon = { GtBackButton(back) }) { padding ->
         Column(Modifier.padding(padding).gtContentWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!settings.bridgeCapabilities.customTemplate) GtBanner("PC 브리지를 업데이트하면 사용할 수 있어요", "편집·저장은 지금도 할 수 있습니다.", tone = Tone.INFO)
+            if (!settings.bridgeCapabilities.customTemplate) GtBanner("PC 브리지를 업데이트하면 사용할 수 있습니다", "편집·저장은 지금도 할 수 있습니다.", tone = Tone.INFO)
             GtListGroup(title = "내 템플릿 ${mine.size}/${SummaryTemplateEntity.MAX_TEMPLATES}") {
                 if (mine.isEmpty()) GtListRow("아직 없습니다", subtitle = "새로 만들거나 내장 템플릿을 복제하세요")
                 mine.forEach { t -> GtListRow(t.name, subtitle = t.instructions.take(60), icon = GtIcons.notes, chevron = true, onClick = { editing = t }) }

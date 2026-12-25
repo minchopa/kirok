@@ -62,6 +62,7 @@ import io.github.stopthinkingman.kirok.ui.components.GtConfirmDialog
 import io.github.stopthinkingman.kirok.ui.components.GtListRow
 import io.github.stopthinkingman.kirok.ui.components.GtTextField
 import io.github.stopthinkingman.kirok.ui.components.Tone
+import io.github.stopthinkingman.kirok.ui.settings.BackupGroups
 import io.github.stopthinkingman.kirok.ui.settings.SettingsGroup
 import io.github.stopthinkingman.kirok.ui.settings.SettingsPage
 import io.github.stopthinkingman.kirok.ui.settings.SettingsRow
@@ -75,7 +76,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Settings > 백업 및 복원 (BACKUP_PLAN §6.2). Numbers and states only; no internal terms. [onBack] is null in the right pane. */
+/** Settings > 백업 (BACKUP_PLAN §6.2). Numbers and states only; no internal terms. [onBack] is null in the right pane. */
 @Composable
 fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     val context = LocalContext.current
@@ -427,7 +428,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     folderPassword?.let { uri ->
         PasswordSheet(
             title = "백업 폴더 암호",
-            note = "이 기기에만 저장되어 원탭 백업에 쓰입니다. 다른 기기에서 복원할 때는 암호를 다시 입력합니다.",
+            note = "암호는 이 기기에만 저장됩니다. 다른 기기에서 복원할 때 필요합니다.",
             onDismiss = { folderPassword = null },
         ) { password ->
             folderPassword = null
@@ -463,49 +464,24 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
         }
     }
 
-    SettingsPage("백업 및 복원", onBack, messages) {
+    SettingsPage("백업", onBack, messages) {
         if (interrupted) {
             GtBanner("복원이 중단되었습니다. 다시 시도해 주세요", tone = Tone.WARNING)
             LaunchedEffect(Unit) { (context.applicationContext as KirokApp).restoreInterrupted = false }
         }
         val caps = settings.bridgeCapabilities
         val pcAvailable = settings.bridgeConfigured && caps.backup
-        SettingsGroup(
-            header = "PC 백업",
-            footer = when {
-                !settings.bridgeConfigured -> "PC 브리지를 먼저 연결해 주세요."
-                !caps.backup -> "PC 브리지에서 백업을 켜 주세요(config.yaml의 backup.enabled). kirok-bridge 0.5.0 이상이 필요합니다."
-                else -> "녹음이 끝나거나 바뀌면 몇 분 안에 PC로 백업합니다. Wi‑Fi 전용 설정을 따릅니다."
-            },
-        ) {
-            SettingsSwitchRow("PC 백업", settings.backupPcEnabled && pcAvailable, { on ->
-                if (on && !settings.backupPcIntroShown) intro = true
-                else scope.launch { repo.setBackupPcEnabled(on); if (on) WorkScheduler.enqueueBackup(context) }
-            }, subtitle = lastBackupText(context, settings), enabled = pcAvailable)
-            if (settings.backupPcEnabled && pcAvailable) {
-                SettingsSwitchRow("원본 오디오도 백업", settings.backupAudio && caps.backupAudio,
-                    { scope.launch { repo.setBackupAudio(it); if (it) WorkScheduler.enqueueBackup(context) } }, enabled = caps.backupAudio,
-                    subtitle = if (caps.backupAudio) audioEstimate?.let { "예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "계산 중…" else "PC 브리지에서 오디오 백업이 꺼져 있습니다")
-                if (settings.backupAudio && caps.backupAudio) SettingsSwitchRow("오디오는 Wi‑Fi에서만", settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
-                SettingsRow("지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
-            }
-        }
-        SettingsGroup(header = "백업 내용", footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
-            SettingsSwitchRow("첨부 사진도 백업", settings.backupPhotos, { on ->
-                scope.launch { repo.setBackupPhotos(on); if (settings.pcBackupActive) WorkScheduler.enqueueBackup(context) }
-            })
-        }
         if (!gmsAvailable) {
-            SettingsGroup(header = "Google Drive 백업") {
+            SettingsGroup(header = BackupGroups.DRIVE) {
                 SettingsRow(
                     "Google Drive 백업",
-                    subtitle = "이 기기에는 Google Play 서비스가 없어 Drive 백업을 쓸 수 없습니다. 파일 백업을 사용해 주세요",
+                    subtitle = "Google Play 서비스가 없어 쓸 수 없습니다. 파일 백업을 사용해 주세요",
                     enabled = false,
                 )
             }
         } else SettingsGroup(
-            header = "Google Drive 백업",
-            footer = "녹음이 바뀌면 1시간에 한 번까지 Google Drive의 'Kirok 백업' 폴더로 백업합니다.",
+            header = BackupGroups.DRIVE,
+            footer = "녹음이 바뀌면 최대 1시간에 한 번 내 Drive의 'Kirok 백업' 폴더에 저장합니다.",
         ) {
             val driveReconnect = settings.gdriveConnected && settings.gdriveNeedsReconnect
             SettingsRow(
@@ -513,7 +489,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                 subtitle = when {
                     driveReconnect -> "다시 연결이 필요합니다 · ${maskEmail(settings.gdriveAccount)}"
                     settings.gdriveConnected -> "연결됨 · ${maskEmail(settings.gdriveAccount)}"
-                    else -> "연결 후 자동 백업과 복원을 쓸 수 있습니다"
+                    else -> "연결하면 백업과 복원을 쓸 수 있습니다"
                 },
                 value = when {
                     !settings.gdriveConnected -> "연결"
@@ -535,9 +511,9 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     else requestEnableDrive()
                 }, subtitle = lastDriveBackupText(settings))
                 SettingsSwitchRow(
-                    "원본 오디오도 백업", settings.gdriveAudio,
+                    "Drive에 원본 오디오도 백업", settings.gdriveAudio,
                     { scope.launch { repo.setGdriveAudio(it); if (it && settings.gdriveBackupActive) WorkScheduler.enqueueDriveBackup(context) } },
-                    subtitle = "Wi‑Fi에서만" + (audioEstimate?.let { " · 예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "") + " (Drive 용량을 사용합니다)",
+                    subtitle = "Wi‑Fi에서만" + (audioEstimate?.let { " · 예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "") + " · Drive 용량 사용",
                 )
                 SettingsSwitchRow("음성 지문 포함", settings.gdriveVoice, { scope.launch { repo.setGdriveVoice(it) } })
                 SettingsRow(
@@ -550,7 +526,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     chevron = true,
                     onClick = { drivePasswordAction = "set" },
                 )
-                SettingsRow("지금 백업", onClick = {
+                SettingsRow("Drive에 지금 백업", onClick = {
                     WorkScheduler.enqueueDriveBackup(context, manual = true)
                     say("Google Drive 백업을 시작합니다")
                 })
@@ -564,6 +540,65 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                 SettingsRow("Drive 백업 삭제", subtitle = "이 기기의 백업 / 전체", chevron = true, onClick = { driveDeleteSheet = true })
                 SettingsRow("연결 해제", titleColor = Gt.colors.error, onClick = { driveDisconnectConfirm = true })
             }
+        }
+        SettingsGroup(
+            header = BackupGroups.PC,
+            footer = when {
+                !settings.bridgeConfigured -> "PC 브리지를 먼저 연결해 주세요."
+                !caps.backup -> "PC 브리지에서 백업을 켜 주세요(config.yaml의 backup.enabled). kirok-bridge 0.5.0 이상이 필요합니다."
+                else -> "녹음이 바뀌면 몇 분 안에 PC로 백업합니다. Wi‑Fi 전용 설정을 따릅니다."
+            },
+        ) {
+            SettingsSwitchRow("PC 백업", settings.backupPcEnabled && pcAvailable, { on ->
+                if (on && !settings.backupPcIntroShown) intro = true
+                else scope.launch { repo.setBackupPcEnabled(on); if (on) WorkScheduler.enqueueBackup(context) }
+            }, subtitle = lastBackupText(context, settings), enabled = pcAvailable)
+            if (settings.backupPcEnabled && pcAvailable) {
+                SettingsSwitchRow("PC에 원본 오디오도 백업", settings.backupAudio && caps.backupAudio,
+                    { scope.launch { repo.setBackupAudio(it); if (it) WorkScheduler.enqueueBackup(context) } }, enabled = caps.backupAudio,
+                    subtitle = if (caps.backupAudio) audioEstimate?.let { "예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "계산 중…" else "PC 브리지에서 오디오 백업이 꺼져 있습니다")
+                if (settings.backupAudio && caps.backupAudio) SettingsSwitchRow("오디오는 Wi‑Fi에서만", settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
+                SettingsRow("PC에 지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
+            }
+            if (pcAvailable && settings.backupDeviceId != null) SettingsRow("이 기기의 PC 백업 삭제", titleColor = Gt.colors.error, onClick = { deleteOwn = true })
+        }
+        SettingsGroup(header = BackupGroups.FILES, footer = "클라우드 앱이 파일을 올릴 때는 모바일 데이터를 쓸 수 있습니다.") {
+            SettingsRow("백업 파일 만들기", subtitle = "암호 설정 권장", enabled = !busy, onClick = { fileSheet = true })
+            SettingsRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let {
+                "지정됨" + when {
+                    !settings.backupKeyStored -> ""
+                    settings.backupKey.isEmpty() -> " · 암호를 다시 입력해 주세요"
+                    else -> " · 암호"
+                }
+            } ?: "지정하면 한 번 눌러 백업합니다",
+                chevron = true, onClick = { tree.launch(null) })
+            if (settings.backupSafTree != null) SettingsRow("폴더에 지금 백업", enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    runCatching { g.backup.backupToFolder(includeAudio = false) }
+                        .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
+                        .onFailure {
+                            say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
+                            // The saved key no longer decrypts: ask for the password again (nothing was written).
+                            if (it is BackupException.KeyLost) settings.backupSafTree?.let { t -> folderPassword = Uri.parse(t) }
+                        }
+                    busy = false
+                }
+            })
+        }
+        SettingsGroup(header = BackupGroups.CONTENT, footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
+            SettingsSwitchRow("첨부 사진도 백업", settings.backupPhotos, { on ->
+                scope.launch { repo.setBackupPhotos(on); if (settings.pcBackupActive) WorkScheduler.enqueueBackup(context) }
+            })
+        }
+        SettingsGroup(header = BackupGroups.RESTORE, footer = "이 기기의 기록은 지워지지 않습니다. 복원한 녹음은 자동으로 처리하지 않습니다.") {
+            SettingsRow("PC에서 복원", subtitle = "기기·시점 선택", enabled = pcAvailable, chevron = true, onClick = {
+                scope.launch {
+                    runCatching { g.backup.client(repo.current()).list() }
+                        .onSuccess { pcSets = it }.onFailure { say(BackupClient.messageKo(it)) }
+                }
+            })
+            SettingsRow("파일에서 복원", chevron = true, onClick = { open.launch(arrayOf("*/*")) })
         }
         driveArchives?.let { list ->
             DriveArchiveListSheet(list, settings.backupDeviceId, onPick = { restore.fromDriveArchive(it) }, onDismiss = { driveArchives = null })
@@ -582,42 +617,6 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                 chevron = true,
                 onClick = { driveDeleteSheet = false; driveDeleteKind = "all" },
             )
-        }
-        SettingsGroup(header = "파일·폴더 백업", footer = "클라우드 앱이 파일을 올릴 때는 모바일 데이터를 쓸 수 있습니다.") {
-            SettingsRow("백업 파일 만들기", subtitle = "암호 설정 권장", enabled = !busy, onClick = { fileSheet = true })
-            SettingsRow("백업 폴더 지정", subtitle = settings.backupSafTree?.let {
-                "지정됨" + when {
-                    !settings.backupKeyStored -> ""
-                    settings.backupKey.isEmpty() -> " · 암호를 다시 입력해 주세요"
-                    else -> " · 암호"
-                }
-            } ?: "한 번 지정하면 원탭으로 백업",
-                chevron = true, onClick = { tree.launch(null) })
-            if (settings.backupSafTree != null) SettingsRow("폴더에 지금 백업", enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    runCatching { g.backup.backupToFolder(includeAudio = false) }
-                        .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
-                        .onFailure {
-                            say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
-                            // The saved key no longer decrypts: ask for the password again (nothing was written).
-                            if (it is BackupException.KeyLost) settings.backupSafTree?.let { t -> folderPassword = Uri.parse(t) }
-                        }
-                    busy = false
-                }
-            })
-        }
-        SettingsGroup(header = "복원", footer = "복원해도 이 기기의 기록은 지워지지 않습니다. 복원한 녹음은 자동으로 전사·요약하지 않습니다.") {
-            SettingsRow("PC에서 복원", subtitle = "기기·시점 선택", enabled = pcAvailable, chevron = true, onClick = {
-                scope.launch {
-                    runCatching { g.backup.client(repo.current()).list() }
-                        .onSuccess { pcSets = it }.onFailure { say(BackupClient.messageKo(it)) }
-                }
-            })
-            SettingsRow("파일에서 복원", chevron = true, onClick = { open.launch(arrayOf("*/*")) })
-        }
-        if (pcAvailable && settings.backupDeviceId != null) SettingsGroup(header = "PC 백업 삭제") {
-            SettingsRow("이 기기의 백업 삭제", titleColor = Gt.colors.error, onClick = { deleteOwn = true })
         }
     }
 }

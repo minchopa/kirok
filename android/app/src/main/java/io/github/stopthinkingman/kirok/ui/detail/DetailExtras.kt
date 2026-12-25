@@ -307,7 +307,7 @@ fun PolishedView(
             val p = progress
             when {
                 quick -> Text(
-                    if (bridge) "기기에서 추임새·반복만 걷어낸 미리 보기입니다." else "PC 브리지(v0.3)가 없어 기기에서 추임새·반복만 걷어냅니다. 품질은 낮지만 오프라인에서 동작합니다.",
+                    if (bridge) "이 기기에서 추임새·반복만 지운 미리 보기입니다." else "PC 브리지가 없어 이 기기에서 추임새·반복만 지웁니다. 품질은 낮습니다.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 p != null -> Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,10 +316,10 @@ fun PolishedView(
                     TextButton(vm::cancelPolish) { Text("멈추기") }
                 }
                 coverage < 1f -> {
-                    Text("PC 구독 AI가 뜻은 그대로 두고 추임새·반복·말더듬만 정리합니다(비용 0원). 묶음마다 저장되어 중간에 끊겨도 이어서 합니다.", style = MaterialTheme.typography.bodySmall)
+                    Text("PC 구독 AI로 추임새·반복·말더듬만 정리합니다(비용 0원). 중간에 끊겨도 이어서 합니다.", style = MaterialTheme.typography.bodySmall)
                     Button({ vm.startPolish(eff) }) { Text(if (coverage > 0f) "이어서 정리하기" else "정리본 만들기") }
                 }
-                else -> Text("정리본은 읽기용입니다. 검색·질문·요약은 원문(교정본)을 씁니다.", style = MaterialTheme.typography.bodySmall)
+                else -> Text("읽기용입니다. 검색·질문·요약은 원문(교정본)을 씁니다.", style = MaterialTheme.typography.bodySmall)
             }
         }
         items(lines.size) { i ->

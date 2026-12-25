@@ -96,15 +96,15 @@ fun VoiceAddOtherScreen(settings: AppSettings, onBack: () -> Unit) {
 
     SettingsPage("다른 사람 목소리", onBack, messages = messages) {
         if (!settings.voiceIdEnabled) {
-            SettingsGroup(footer = "음성 지문을 켜면 다른 사람 목소리를 등록할 수 있어요.") {
-                SettingsRow("음성 지문이 꺼져 있어요", value = "켜기", chevron = true, onClick = { consent = true })
+            SettingsGroup(footer = "켜면 다른 사람 목소리를 등록할 수 있습니다.") {
+                SettingsRow("음성 지문이 꺼져 있습니다", value = "켜기", chevron = true, onClick = { consent = true })
             }
             if (consent) VoiceConsentSheet { consent = false }
             return@SettingsPage
         }
         if (!ready) {
             val waiting = model.installing()
-            SettingsGroup(footer = "음성 모델을 받으면 등록할 수 있어요.") {
+            SettingsGroup(footer = "음성 모델을 받으면 등록할 수 있습니다.") {
                 SettingsRow(model.voiceLabel(), value = if (waiting) null else "받기", chevron = !waiting, enabled = !waiting, onClick = { g.voiceModels.install(spec) })
             }
             return@SettingsPage
@@ -113,7 +113,7 @@ fun VoiceAddOtherScreen(settings: AppSettings, onBack: () -> Unit) {
             val list = rows
             when {
                 list == null -> SettingsRow("찾는 중…", enabled = false)
-                list.isEmpty() -> SettingsRow("등록할 화자가 없어요", enabled = false)
+                list.isEmpty() -> SettingsRow("등록할 화자가 없습니다", enabled = false)
                 else -> list.forEach { row ->
                     val key = "${row.recordingId}/${row.speaker}"
                     val name = names[key] ?: row.suggestion.orEmpty()

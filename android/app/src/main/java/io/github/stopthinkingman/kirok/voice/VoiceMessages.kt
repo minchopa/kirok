@@ -61,13 +61,13 @@ object VoiceMessages {
 
     /** Under the switches of the settings: what is on now, not what could be. */
     fun settingsFooter(enabled: Boolean, autoLearn: Boolean): String = listOfNotNull(
-        "등록한 목소리와 일치하면 화자 대신 이름을 표시합니다.",
+        "등록한 목소리면 이름을 표시합니다.",
         when {
             !enabled -> null
-            autoLearn -> "확실하게 일치한 목소리는 자동으로 보강됩니다. 통화 녹음은 자동 보강하지 않습니다."
-            else -> "자동 보강이 꺼져 있어, 직접 이름을 붙이거나 확인한 목소리만 기억합니다."
+            autoLearn -> "확실한 목소리는 자동으로 보강됩니다(통화 제외)."
+            else -> "자동 보강이 꺼져 있어, 이름을 붙이거나 확인한 목소리만 기억합니다."
         },
-        "음성 지문은 이 기기에 저장되며, 백업에 포함하면 등록된 목소리가 백업에도 저장됩니다.",
+        "이 기기에 저장되고, 백업에 포함하면 백업에도 저장됩니다.",
     ).joinToString(" ")
 
     /** Several speakers saved at once: the remembered names in one line, then each reason once. */

@@ -13,7 +13,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 
 - `applicationId` / `namespace`: `io.github.stopthinkingman.kirok` (debug 빌드는 `.debug` 접미사로 나란히 설치 가능)
 - `minSdk 33` / `targetSdk 36` / `compileSdk 36` (Google Play: 2026-08-31부터 새 앱·업데이트는 Android 16(API 36) 이상 타깃 필수)
-- 현재 버전: `versionCode 24` / `versionName 0.12.0`
+- 현재 버전: `versionCode 25` / `versionName 0.12.1`
 - 서버 주소·토큰·API 키는 모두 온보딩/설정에서 입력한다(코드에 개인 주소·기기명 없음).
 
 ## 구조
@@ -39,7 +39,7 @@ app/src/main/java/io/github/stopthinkingman/kirok/
                  RestoreAudioWorker(기기 SHA 일치 먼저 → Drive/PC에서 Range 이어받기)
   ui/            onboarding(동의 → 권한(건너뛰기 가능) → 엔진 선택 → 키 또는 PC 연결),
                  → 이전 기록 가져오기(복원), home(+시작 체크리스트 카드), detail, settings(+도움말),
-                 backup(설정 > 백업 및 복원, 복원 미리보기) …
+                 backup(설정 > 백업, 복원 미리보기) …
 ```
 
 처리 흐름: `DETECTED → (SKIPPED) → QUEUED → UPLOADING → TRANSCRIBING → TRANSCRIBED → SUMMARY_PENDING → SUMMARIZING → DONE`,
@@ -102,7 +102,7 @@ AGP 8.7은 API 36을 공식 지원 목록에 올리기 전 버전이라 `gradle.
 5. 게시 상태를 정한다.
    - 테스트: 대상 > 테스트 사용자에 본인 Google 계정을 추가하면 바로 쓸 수 있다. 테스트 상태에서는 연결이 주기적으로(약 7일) 만료되어 다시 연결해야 할 수 있다.
    - 프로덕션: 대상 > 게시 상태에서 프로덕션으로 전환하면 테스트 사용자 제한과 주기적 만료가 없어진다. `drive.file`처럼 비민감 범위만 쓰면 보통 별도 검증 심사 없이 전환된다.
-6. 앱의 설정 > Google Drive 백업에서 계정을 연결한다. "인증 설정 오류 (코드 10)"가 보이면 패키지 이름·SHA-1 조합이 등록되지 않은 것이다.
+6. 앱의 설정 > 백업에서 계정을 연결한다. "인증 설정 오류 (코드 10)"가 보이면 패키지 이름·SHA-1 조합이 등록되지 않은 것이다.
 
 같은 프로젝트에 여러 서명 클라이언트를 두면 그 빌드들은 서로가 만든 백업 파일을 본다. 프로젝트가 다르면 서로의 백업을 볼 수 없다.
 

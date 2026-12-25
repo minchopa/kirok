@@ -124,11 +124,11 @@ class CrossAskViewModel(app: Application) : AndroidViewModel(app) {
                 val s = g.settings.current()
                 // W2: re-checked with the latest settings right before anything leaves the phone.
                 if (!bridgeAllowedNow()) throw IllegalStateException(io.github.stopthinkingman.kirok.data.budget.WifiWait.ASK_BLOCKED)
-                if (!s.bridgeCapabilities.askMulti) throw IllegalStateException("PC 브리지(v0.3)로 업데이트하면 여러 녹음에 질문할 수 있어요")
+                if (!s.bridgeCapabilities.askMulti) throw IllegalStateException("PC 브리지를 업데이트하면 여러 녹음에 질문할 수 있습니다")
                 val sc = scope.value
                 val (docs, hits) = g.crossAsk.prepare(q, sc)
                 val plan = CrossAsk.plan(q, docs, hits)
-                if (plan.sources.isEmpty()) throw IllegalStateException("질문할 수 있는 녹음이 없어요 (전사된 녹음만, 삭제·제외한 녹음은 빠집니다)")
+                if (plan.sources.isEmpty()) throw IllegalStateException("질문할 수 있는 녹음이 없습니다(전사한 녹음만 됩니다)")
                 // Earlier answers built from now deleted/excluded recordings are never re-sent (§6.7).
                 val hist = threadId.value?.let { g.crossAsk.history(it, AskRequest.MAX_HISTORY_PAIRS, AskRequest.MAX_HISTORY_TEXT) }
                 val history = hist?.turns.orEmpty()
@@ -227,8 +227,8 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
                     FilterChip(scope.kind == CrossScope.RECENT, { vm.scope.value = CrossScope(CrossScope.RECENT, days = 30) }, { Text("최근 30일") })
                     if (preselected.isNotEmpty()) FilterChip(scope.kind == CrossScope.SELECTED, { vm.scope.value = CrossScope(CrossScope.SELECTED, ids = preselected) }, { Text("선택한 ${preselected.size}개") })
                 }
-                if (settings?.bridgeConfigured != true) Text("PC 브리지를 연결하면 질문할 수 있어요.", color = Gt.colors.textRed)
-                else if (settings?.bridgeCapabilities?.askMulti != true) Text("연결된 PC 브리지가 여러 녹음 질문을 지원하지 않습니다(v0.3 필요).", color = Gt.colors.textRed)
+                if (settings?.bridgeConfigured != true) Text("PC 브리지를 연결하면 질문할 수 있습니다.", color = Gt.colors.textRed)
+                else if (settings?.bridgeCapabilities?.askMulti != true) Text("여러 녹음에 질문하려면 PC 브리지 업데이트가 필요합니다(v0.3 이상).", color = Gt.colors.textRed)
             }
             if (showNotice) item {
                 GtCard(Modifier.fillMaxWidth()) {
@@ -257,12 +257,12 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
             waiting?.let { q -> item { Text("Q. $q", style = MaterialTheme.typography.titleSmall); Text("녹음을 찾고 답을 만드는 중…", style = MaterialTheme.typography.bodySmall) } }
             error?.let { e -> item { Text(e, color = Gt.colors.textRed) } }
             if (messages.isEmpty() && waiting == null) item {
-                Text("여러 녹음에 걸친 질문을 할 수 있어요. 기기에서 관련 녹음을 먼저 추린 뒤 발췌만 보내며, 답의 인용을 누르면 그 녹음의 해당 부분으로 이동합니다.", style = MaterialTheme.typography.bodySmall)
+                Text("관련된 발췌와 요약만 PC 브리지로 보냅니다. 답의 인용을 누르면 그 부분으로 이동합니다.", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
     if (history) GtBottomSheet({ history = false }, "지난 질문") {
-        if (threads.isEmpty()) Text("아직 대화가 없어요.")
+        if (threads.isEmpty()) Text("아직 대화가 없습니다.")
         threads.forEach { t ->
             GtListRow(t.title, subtitle = io.github.stopthinkingman.kirok.ui.common.Format.relative(t.updatedAtMs), onClick = { vm.openThread(t.id); history = false },
                 trailing = { TextButton({ vm.deleteThread(t.id) }) { Text("삭제") } })
@@ -270,11 +270,11 @@ fun CrossAskScreen(preselected: List<Long>, back: () -> Unit, openRecording: (Lo
     }
     when (picker) {
         "collection" -> GtBottomSheet({ picker = "" }, "컬렉션") {
-            if (collections.isEmpty()) Text("컬렉션이 없어요. 홈에서 만들 수 있습니다.")
+            if (collections.isEmpty()) Text("컬렉션이 없습니다. 홈에서 만들 수 있습니다.")
             collections.forEach { c -> GtListRow(c.name, onClick = { vm.scope.value = CrossScope(CrossScope.COLLECTION, collectionId = c.id); picker = "" }) }
         }
         "tag" -> GtBottomSheet({ picker = "" }, "태그") {
-            if (tags.isEmpty()) Text("태그가 없어요.")
+            if (tags.isEmpty()) Text("태그가 없습니다.")
             tags.forEach { t -> GtListRow("#$t", onClick = { vm.scope.value = CrossScope(CrossScope.TAG, tag = t); picker = "" }) }
         }
     }

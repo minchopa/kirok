@@ -51,7 +51,7 @@ fun TagsScreen(back: () -> Unit) {
     GtScaffold("태그", navigationIcon = { GtBackButton(back) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).gtContentWidth(), contentPadding = PaddingValues(16.dp)) {
             item {
-                Text("태그를 골라 이름을 바꾸거나 합치거나 지울 수 있어요. 녹음은 지워지지 않습니다.", style = MaterialTheme.typography.bodySmall)
+                Text("태그를 골라 이름을 바꾸거나 합치거나 지울 수 있습니다. 녹음은 지워지지 않습니다.", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton({ action = "rename" }, enabled = selected.size == 1) { Text("이름 바꾸기") }
                     TextButton({ action = "merge" }, enabled = selected.size >= 2) { Text("합치기") }
@@ -63,7 +63,7 @@ fun TagsScreen(back: () -> Unit) {
                     Checkbox(tag in selected, { on -> selected = if (on) selected + tag else selected - tag }, Modifier.namedByRow())
                 })
             }
-            if (counts.isEmpty()) item { Text("아직 태그가 없어요. 녹음 상세에서 태그를 붙일 수 있습니다.") }
+            if (counts.isEmpty()) item { Text("태그는 녹음 상세에서 붙입니다.") }
         }
     }
     when (action) {

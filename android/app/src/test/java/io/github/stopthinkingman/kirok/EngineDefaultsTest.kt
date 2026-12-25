@@ -45,7 +45,7 @@ class EngineDefaultsTest {
     /** The PC finds no speakers, this device does when it has the model and the switch is on. */
     @Test fun thePcCardSaysWhoSeparatesAndWhereTheRecordingGoes() {
         val card = EngineCards.cards.getValue(SttEngineId.LOCAL_COHERE)
-        assertTrue(card.speakers, "이 기기에서" in card.speakers && "모델 필요" in card.speakers)
+        assertTrue(EngineCards.PC_SPEAKERS in card.details)
         for (part in listOf("PC에서 나누지 않고", "모델을 받아", io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH)) assertTrue(part, part in EngineCards.PC_SPEAKERS)
         assertFalse("제공자 정책" in EngineCards.consentText(SttEngineId.LOCAL_COHERE))
         for (id in listOf(SttEngineId.GEMINI, SttEngineId.MAI_2_5, SttEngineId.AUTO)) assertTrue("제공자 정책" in EngineCards.consentText(id))

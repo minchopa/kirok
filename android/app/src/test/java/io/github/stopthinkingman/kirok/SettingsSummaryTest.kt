@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
+import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
 import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttCatalog
 import io.github.stopthinkingman.kirok.ui.settings.LicenseNotices
@@ -17,6 +18,7 @@ import java.io.File
 
 class SettingsSummaryTest {
     private val base = AppSettings(consentGiven = true)
+    private val pc = base.copy(bridgeUrl = "https://pc.invalid", bridgeToken = "t", bridgeCapabilities = BridgeCapabilities(backup = true))
 
     @Test
     fun engineValuesNameEachEngineAndZeroCostPreset() {
@@ -46,10 +48,10 @@ class SettingsSummaryTest {
     @Test
     fun backupSummaryPrefersReconnectWarningThenActiveTargets() {
         assertEquals("꺼짐", SettingsSummary.backup(base))
-        assertEquals("PC · 백업 전", SettingsSummary.backup(base.copy(backupPcEnabled = true)))
-        assertEquals("PC", SettingsSummary.backup(base.copy(backupPcEnabled = true, backupLastOkMs = 5)))
+        assertEquals("PC · 백업 전", SettingsSummary.backup(pc.copy(backupPcEnabled = true)))
+        assertEquals("PC", SettingsSummary.backup(pc.copy(backupPcEnabled = true, backupLastOkMs = 5)))
         assertEquals("폴더", SettingsSummary.backup(base.copy(backupSafTree = "content://tree")))
-        val drive = base.copy(gdriveAccount = "a", gdriveEnabled = true)
+        val drive = pc.copy(gdriveAccount = "a", gdriveEnabled = true)
         assertEquals("Google Drive", SettingsSummary.backup(drive))
         assertEquals("Drive · PC", SettingsSummary.backup(drive.copy(backupPcEnabled = true)))
         assertEquals("재연결 필요", SettingsSummary.backup(drive.copy(gdriveNeedsReconnect = true)))
@@ -57,17 +59,29 @@ class SettingsSummaryTest {
         assertEquals("꺼짐", SettingsSummary.backup(drive.copy(consentGiven = false)))
     }
 
+    /** Turned on once, but the bridge is gone or keeps no backups: the switch of the backup screen is off then as well. */
     @Test
-    fun backupRowsSplitDriveFromPcAndFolder() {
-        assertEquals("꺼짐", SettingsSummary.drive(base))
-        val drive = base.copy(gdriveAccount = "a", gdriveEnabled = true)
-        assertEquals("켜짐", SettingsSummary.drive(drive))
-        assertEquals("꺼짐", SettingsSummary.drive(drive.copy(gdriveEnabled = false)))
-        assertEquals("재연결 필요", SettingsSummary.drive(drive.copy(gdriveNeedsReconnect = true)))
-        assertEquals("꺼짐", SettingsSummary.pcAndFileBackup(base))
-        assertEquals("PC · 백업 전", SettingsSummary.pcAndFileBackup(base.copy(backupPcEnabled = true)))
-        assertEquals("PC · 폴더", SettingsSummary.pcAndFileBackup(base.copy(backupPcEnabled = true, backupLastOkMs = 1, backupSafTree = "t")))
-        assertEquals("폴더", SettingsSummary.pcAndFileBackup(base.copy(backupSafTree = "t")))
+    fun pcBackupCountsOnlyWithABridgeThatKeepsBackups() {
+        val on = pc.copy(backupPcEnabled = true, backupLastOkMs = 5)
+        assertEquals("PC", SettingsSummary.backupPlaces(on))
+        for (s in listOf(on.copy(bridgeUrl = "", bridgeToken = ""), on.copy(bridgeCapabilities = BridgeCapabilities.LEGACY))) {
+            assertEquals("꺼짐", SettingsSummary.backupPlaces(s))
+            assertEquals("백업 꺼짐", SettingsSummary.backupLine(s))
+            assertFalse(SettingsSummary.backupOk(s))
+        }
+    }
+
+    @Test
+    fun backupRowNamesEveryPlace() {
+        assertEquals("꺼짐", SettingsSummary.backupPlaces(base))
+        val drive = pc.copy(gdriveAccount = "a", gdriveEnabled = true)
+        assertEquals("Drive", SettingsSummary.backupPlaces(drive))
+        assertEquals("꺼짐", SettingsSummary.backupPlaces(drive.copy(gdriveEnabled = false)))
+        assertEquals("PC(백업 전)", SettingsSummary.backupPlaces(pc.copy(backupPcEnabled = true)))
+        assertEquals("폴더", SettingsSummary.backupPlaces(base.copy(backupSafTree = "t")))
+        val all = drive.copy(backupPcEnabled = true, backupLastOkMs = 1)
+        assertEquals("Drive · PC", SettingsSummary.backupPlaces(all))
+        assertEquals("Drive 재연결 필요 · PC · 폴더", SettingsSummary.backupPlaces(all.copy(gdriveNeedsReconnect = true, backupSafTree = "t")))
     }
 
     @Test
@@ -88,7 +102,7 @@ class SettingsSummaryTest {
         assertTrue(SettingsSummary.backupOk(saved))
         assertEquals("Drive 백업 재연결 필요", SettingsSummary.backupLine(saved.copy(gdriveNeedsReconnect = true)))
         assertFalse(SettingsSummary.backupOk(saved.copy(gdriveNeedsReconnect = true)))
-        assertEquals("PC 백업 켜짐 · 아직 백업 전", SettingsSummary.backupLine(phone.copy(backupPcEnabled = true)))
+        assertEquals("PC 백업 켜짐 · 아직 백업 전", SettingsSummary.backupLine(pc.copy(backupPcEnabled = true)))
         assertEquals("3명", SettingsSummary.voice(true, 3))
         assertEquals("꺼짐", SettingsSummary.voice(false, 3))
     }

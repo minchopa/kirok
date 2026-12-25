@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +42,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import io.github.stopthinkingman.kirok.ui.components.GtIconButton
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.ui.components.GtIcon
 import io.github.stopthinkingman.kirok.ui.theme.Gt
@@ -69,12 +72,12 @@ private val BadgeSize = 32.dp
 private val RowPadding = 18.dp
 private val RowMinHeight = 56.dp
 
-/** Type scale: page title 24sp, row title 17sp, secondary/value 14sp, section header & footer 13sp. */
+/** Type scale: page title 24sp, row title 17sp, secondary/value 14sp, footer 14sp, section header 13sp. */
 internal object SettingsType {
     val title = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, letterSpacing = (-0.2).sp)
     val secondary = TextStyle(fontSize = 14.sp, lineHeight = 19.sp)
     val header = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
-    val footer = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+    val footer = TextStyle(fontSize = 14.sp, lineHeight = 19.sp)
     val pageTitle = TextStyle(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
 }
 
@@ -166,9 +169,9 @@ fun SettingsCard(modifier: Modifier = Modifier, header: String? = null, footer: 
 
 /** Round colored badge with a white glyph. */
 @Composable
-fun SettingsIconBadge(@DrawableRes icon: Int, color: Color, modifier: Modifier = Modifier) {
-    Box(modifier.size(BadgeSize).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
-        GtIcon(icon, null, tint = Color.White, size = 20.dp)
+fun SettingsIconBadge(@DrawableRes icon: Int, color: Color, modifier: Modifier = Modifier, size: Dp = BadgeSize) {
+    Box(modifier.size(size).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+        GtIcon(icon, null, tint = Color.White, size = size * 0.625f)
     }
 }
 
@@ -237,7 +240,8 @@ fun SettingsSwitchRow(
 
 /** One choice of a list where exactly one is on. */
 @Composable
-fun SettingsChoiceRow(title: String, selected: Boolean, modifier: Modifier = Modifier, details: (@Composable ColumnScope.() -> Unit)? = null, onSelect: () -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+fun SettingsChoiceRow(title: String, selected: Boolean, modifier: Modifier = Modifier, badge: String? = null, subtitle: String? = null, onSelect: () -> Unit) {
     Row(
         modifier.fillMaxWidth().settingsAnchor(title).heightIn(min = RowMinHeight)
             .selectable(selected, role = Role.RadioButton, onClick = onSelect)
@@ -247,25 +251,31 @@ fun SettingsChoiceRow(title: String, selected: Boolean, modifier: Modifier = Mod
         RadioButton(selected, onClick = null)
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = SettingsType.title, color = Gt.colors.textPrimary)
-            details?.invoke(this)
+            // The badge goes below the title where the two do not fit on one line.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
+                Text(title, style = SettingsType.title, color = Gt.colors.textPrimary)
+                badge?.let { Text(it, Modifier.align(Alignment.CenterVertically), style = SettingsType.secondary.copy(fontWeight = FontWeight.SemiBold), color = Gt.colors.grouped.link) }
+            }
+            subtitle?.let { Text(it, style = SettingsType.secondary, color = Gt.colors.grouped.header) }
         }
     }
 }
 
-/** Entry of the category list. [selected] is null in the one-pane layout, where no category is open beside the list. */
+/** Entry of the category list. [selected] is null in the one-pane layout, where no category is open beside the list. Beside an open
+ * category the list has smaller icons and closer rows, with [inset] around their contents. */
 @Composable
-fun SettingsCategoryRow(title: String, @DrawableRes icon: Int, color: Color, value: String?, selected: Boolean?, onClick: () -> Unit) {
+fun SettingsCategoryRow(title: String, @DrawableRes icon: Int, color: Color, value: String?, selected: Boolean?, inset: Dp? = null, onClick: () -> Unit) {
+    val beside = inset != null
     val c = Gt.colors
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(if (selected == true) c.grouped.selected else Color.Transparent)
             .then(if (selected != null) Modifier.selectable(selected, role = Role.Tab, onClick = onClick) else Modifier.clickable(role = Role.Button, onClick = onClick))
-            .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = GtSpace.sm),
+            .heightIn(min = if (beside) 50.dp else 60.dp).padding(horizontal = inset ?: 14.dp, vertical = if (beside) GtSpace.xxs else GtSpace.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SettingsIconBadge(icon, color)
-        Spacer(Modifier.size(16.dp))
+        SettingsIconBadge(icon, color, size = if (beside) 26.dp else BadgeSize)
+        Spacer(Modifier.size(if (beside) 14.5.dp else 16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = SettingsType.title.copy(fontWeight = if (selected == true) FontWeight.Bold else FontWeight.Normal), color = c.textPrimary)
             value?.let { Text(it, style = SettingsType.secondary, color = c.grouped.header) }
@@ -301,12 +311,12 @@ fun SettingsSummaryCard(@DrawableRes icon: Int, title: String, lines: List<Summa
     }
 }
 
-/** Title line of a page or pane. [onBack] is null for the right pane, which has nowhere to go back to. */
+/** Title line of a page or pane. [onBack] is null for the right pane, which has nowhere to go back to. [start]: space before the bar's content. */
 @Composable
-internal fun SettingsTitleBar(title: String, onBack: (() -> Unit)?) {
+internal fun SettingsTitleBar(title: String, onBack: (() -> Unit)?, start: Dp? = null) {
     Row(
         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).heightIn(min = 64.dp)
-            .padding(start = if (onBack == null) 30.dp else 6.dp, end = GtSpace.lg, top = GtSpace.s6, bottom = GtSpace.s6),
+            .padding(start = start ?: if (onBack == null) 30.dp else 6.dp, end = GtSpace.lg, top = GtSpace.s6, bottom = GtSpace.s6),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         onBack?.let { GtIconButton(GtIcons.arrowBack, "뒤로", it) }
@@ -328,7 +338,7 @@ internal fun SettingsPage(
         ) { padding ->
             Column(
                 Modifier.padding(padding).consumeWindowInsets(padding).imePadding().gtContentWidth(SettingsPanes.MAX_DETAIL.dp).verticalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, bottom = GtSpace.x3),
+                    .padding(start = SettingsPanes.DETAIL_MARGIN.dp, end = SettingsPanes.DETAIL_MARGIN.dp, bottom = GtSpace.x3),
                 content = content,
             )
         }

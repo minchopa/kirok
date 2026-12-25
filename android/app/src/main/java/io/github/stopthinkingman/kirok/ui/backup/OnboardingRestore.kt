@@ -56,10 +56,10 @@ fun OnboardingRestoreStep(settings: AppSettings, onFinish: () -> Unit) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(restore::fromFile) }
 
     Text("이전 기록 가져오기", style = MaterialTheme.typography.titleMedium)
-    Text("다른 기기나 재설치 전에 만든 백업이 있으면 지금 복원할 수 있어요. 복원한 녹음은 자동으로 전사·요약하지 않습니다.")
+    Text("다른 기기나 재설치 전에 만든 백업을 복원합니다. 복원한 녹음은 자동으로 처리하지 않습니다.")
     found?.let { (set, snap) ->
         GtCard {
-            Text("이전 기록 ${snap.recordings}개를 찾았어요", style = MaterialTheme.typography.titleSmall)
+            Text("이전 기록 ${snap.recordings}개를 찾았습니다", style = MaterialTheme.typography.titleSmall)
             Text("${set.deviceName.ifBlank { "기기" }} · ${snap.createdAt.replace('T', ' ').removeSuffix("Z").take(16)}", style = Gt.type.caption)
             GtButton("PC에서 복원", { restore.fromPc(set.deviceId, snap.id) }, Modifier.fillMaxWidth())
         }
@@ -79,5 +79,5 @@ fun OnboardingRestoreStep(settings: AppSettings, onFinish: () -> Unit) {
     }
     GtButton("백업 파일에서 복원", { open.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
     GtButton(if (found != null) "나중에" else "시작하기", onFinish, Modifier.fillMaxWidth(), variant = if (found != null) ButtonVariant.Ghost else ButtonVariant.Primary)
-    Text("API 키와 PC 연결은 보안을 위해 백업되지 않습니다", style = Gt.type.caption)
+    Text("API 키와 PC 연결은 백업되지 않습니다", style = Gt.type.caption)
 }

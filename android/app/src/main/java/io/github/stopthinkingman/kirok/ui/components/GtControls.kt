@@ -294,23 +294,14 @@ fun GtSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: B
 }
 
 @Composable
-fun GtRadioCard(title: String, badge: String, cost: String, speakers: String, features: String, description: String, selected: Boolean, choose: () -> Unit) {
+fun GtRadioCard(title: String, badge: String?, line: String, selected: Boolean, choose: () -> Unit) {
     val border = if (selected) Modifier.border(2.dp, Gt.colors.accent, GtShapes.container) else Modifier
     GtCard(Modifier.fillMaxWidth().then(border).selectable(selected, role = Role.RadioButton, onClick = choose), selected) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
             RadioButton(selected, onClick = null)
             Text(title, Modifier.weight(1f), style = Gt.type.label)
+            badge?.let { GtBadge(it, if (selected) Tone.INFO else Tone.NEUTRAL) }
         }
-        GtBadge(badge, if (selected) Tone.INFO else Tone.NEUTRAL)
-        val parts = listOf(cost, speakers, features)
-        Row(Modifier.fillMaxWidth().padding(vertical = GtSpace.sm), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm)) {
-            listOf(GtIcons.speed, GtIcons.groups, GtIcons.notes).forEachIndexed { i, icon ->
-                androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-                    GtIcon(icon, null, tint = Gt.colors.accent, size = 16.dp)
-                    Text(parts[i], style = Gt.type.supporting)
-                }
-            }
-        }
-        Text(description, style = Gt.type.supporting, color = Gt.colors.textSecondary)
+        Text(line, Modifier.padding(top = GtSpace.xs), style = Gt.type.supporting, color = Gt.colors.textSecondary)
     }
 }

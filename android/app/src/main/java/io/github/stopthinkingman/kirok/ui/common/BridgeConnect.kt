@@ -122,7 +122,7 @@ private fun details(h: BridgeHealth): String {
     return (if (h.ok) "브리지 상태" else "연결됨(일부 문제)") + (h.version?.let { " · v$it" } ?: "") +
         (if (providers.isNotEmpty()) "\n$providers" else "") +
         (if (h.fallbackOrder.isNotEmpty()) "\nPC 기본 순서: ${h.fallbackOrder.joinToString(" → ")}" else "") +
-        (if (h.capabilities.ask) "\nAI 질문·마인드맵 지원" else "\n구 버전 브리지: 업데이트하면 AI 질문·마인드맵·신규 템플릿을 쓸 수 있어요")
+        (if (h.capabilities.ask) "\nAI 질문·마인드맵 지원" else "\n구 버전 브리지: AI 질문·마인드맵·새 템플릿은 업데이트 필요")
 }
 
 @Composable

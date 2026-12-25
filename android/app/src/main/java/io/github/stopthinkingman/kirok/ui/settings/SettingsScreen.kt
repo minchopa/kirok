@@ -53,8 +53,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Headers of the backup screen, in their order. Addresses and the search lead to them. */
+internal object BackupGroups {
+    const val DRIVE = "Google Drive"
+    const val PC = "PC"
+    const val FILES = "파일·폴더"
+    const val CONTENT = "백업 내용"
+    const val RESTORE = "복원"
+}
+
 /** Categories of 설정, opened directly as `settings/<route>`. */
-enum class SettingsSection(val route: String, val title: String, val group: String? = null) {
+enum class SettingsSection(val route: String, val title: String) {
     STT("stt", "전사 모델"),
     RECORDING("recording", "자동 처리 및 녹음"),
     SUMMARY("summary", "요약 및 템플릿"),
@@ -66,17 +75,27 @@ enum class SettingsSection(val route: String, val title: String, val group: Stri
     PRIVACY("privacy", "개인정보"),
     ABOUT("about", "앱 정보 및 업데이트"),
     LICENSES("licenses", "오픈소스 라이선스"),
-    DRIVE("drive-backup", "Google Drive 백업", "Google Drive 백업"),
-    PC_FILES("pc-file-backup", "PC 및 파일 백업", "PC 백업"),
+    BACKUP("backup", "백업"),
     DISPLAY("display", "화면 모드");
 
-    /** Categories with the same pane show one screen; [group] is where it opens. */
-    val pane: String get() = if (this == DRIVE || this == PC_FILES) BACKUP_PANE else route
     val path: String get() = "settings/$route"
 
     companion object {
-        const val BACKUP_PANE = "backup"
-        fun of(route: String?): SettingsSection? = entries.firstOrNull { it.route == route }
+        /** The two categories v0.12.0 had for backup: still in saved states and old links. */
+        const val OLD_DRIVE = "drive-backup"
+        const val OLD_PC_FILES = "pc-file-backup"
+        fun of(route: String?): SettingsSection? =
+            entries.firstOrNull { it.route == route } ?: BACKUP.takeIf { route == OLD_DRIVE || route == OLD_PC_FILES }
+
+        fun ofPath(path: String): Pair<SettingsSection, String?>? =
+            path.removePrefix("settings/").takeIf { it != path }?.let { r -> of(r)?.let { it to groupOf(r) } }
+
+        /** The part of the category an address leads to; null: its beginning. */
+        fun groupOf(route: String?): String? = when (route) {
+            OLD_DRIVE -> BackupGroups.DRIVE
+            OLD_PC_FILES -> BackupGroups.PC
+            else -> null
+        }
     }
 }
 
@@ -96,7 +115,7 @@ enum class SettingsSub(val route: String, val section: SettingsSection) {
 
 const val PRIVACY_POLICY_URL = "https://github.com/minchopa/kirok/blob/main/PRIVACY_POLICY.md"
 
-/** The cards of one category. Backup has its own screen, see [SettingsSection.pane]. */
+/** The cards of one category. Backup has its own screen. */
 @Composable
 internal fun SettingsSectionContent(section: SettingsSection, settings: AppSettings, messages: SnackbarHostState, open: (String) -> Unit) {
     when (section) {
@@ -112,7 +131,7 @@ internal fun SettingsSectionContent(section: SettingsSection, settings: AppSetti
         SettingsSection.PRIVACY -> PrivacySection(settings)
         SettingsSection.ABOUT -> AboutSection()
         SettingsSection.LICENSES -> LicensesSection()
-        SettingsSection.DRIVE, SettingsSection.PC_FILES -> Unit
+        SettingsSection.BACKUP -> Unit
     }
 }
 
@@ -138,7 +157,7 @@ private fun SttSection(settings: AppSettings, messages: SnackbarHostState) {
     val repo = LocalContext.current.graph.settings
     val save = rememberSave()
     EnginePanel(settings, messages = messages)
-    SettingsGroup(header = "예산", footer = if (settings.sttEngine.microsPerMinute == 0L) "로컬 전사는 예산을 쓰지 않아요." else null) {
+    SettingsGroup(header = "예산", footer = if (settings.sttEngine.microsPerMinute == 0L) "로컬 전사는 예산을 쓰지 않습니다." else null) {
         NumericRow("월간 전사 예산 (USD)", (settings.monthlyBudgetMicros / Money.MICROS_PER_USD.toDouble()).toString(), 1e12, true) {
             save { repo.setMonthlyBudgetMicros(Money.usdToMicros(it)) }
         }
@@ -201,7 +220,7 @@ private fun SummarySection(settings: AppSettings, templates: () -> Unit) {
         SettingsRow("요약 템플릿", value = "편집", chevron = true, onClick = templates)
         SettingsRow("요약 언어", value = language, chevron = true, onClick = { summaryLang = true })
     }
-    SettingsGroup(header = "요약 유형", footer = "통화 폴더는 통화 템플릿을 사용합니다.") {
+    SettingsGroup(header = "요약 유형") {
         SettingsSwitchRow("통화 폴더는 항상 통화로 고정", settings.lockCalls, { on -> save { repo.setLockCalls(on) } })
     }
     SettingsCard(header = "추가 요약") {
@@ -231,11 +250,11 @@ private fun DataSection(open: (String) -> Unit) {
     val g = LocalContext.current.graph
     val sources by g.sources.observe().collectAsState(initial = emptyList())
     val terms by g.glossary.observe().collectAsState(initial = emptyList())
-    SettingsGroup(footer = "새 녹음을 감지할 폴더를 관리합니다.") {
+    SettingsGroup {
         SettingsRow("감지 폴더", value = SettingsSummary.count(sources.count { it.removedAtMs == null && !it.isExclude }),
             chevron = true, onClick = { open(SettingsSub.FOLDERS.route) })
     }
-    SettingsGroup(footer = "이름·전문 용어·잘못 들리는 표기를 관리합니다.") {
+    SettingsGroup(footer = "용어집에 이름과 전문 용어를 넣으면 전사가 정확해집니다.") {
         SettingsRow("용어집", value = SettingsSummary.count(terms.size), chevron = true, onClick = { open(SettingsSub.GLOSSARY.route) })
         SettingsRow("태그 관리", chevron = true, onClick = { open(SettingsSub.TAGS.route) })
     }
@@ -246,7 +265,7 @@ private fun NetworkSection(settings: AppSettings) {
     val context = LocalContext.current
     val repo = context.graph.settings
     val save = rememberSave()
-    SettingsGroup(footer = "켜면 모바일 데이터(무제한 요금제 포함)·테더링에서는 전사·요약·질문을 보내지 않고, Wi‑Fi나 유선에 연결되면 이어서 처리합니다.") {
+    SettingsGroup(footer = "켜면 모바일 데이터(무제한 요금제 포함)와 테더링에서는 전사·요약·질문을 보내지 않습니다.") {
         SettingsSwitchRow("Wi‑Fi에서만 전사·요약", settings.wifiOnly, { on ->
             save {
                 repo.setWifiOnly(on)
@@ -255,7 +274,7 @@ private fun NetworkSection(settings: AppSettings) {
             }
         })
         NumericRow("셀룰러 한도 (MB)", (settings.cellularLimitBytes / 1_048_576).toString(), 1e12,
-            enabled = !settings.wifiOnly, subtitle = if (settings.wifiOnly) "Wi‑Fi 전용이 켜져 있어 적용되지 않음" else null) {
+            enabled = !settings.wifiOnly, subtitle = if (settings.wifiOnly) "Wi‑Fi 전용일 때는 적용되지 않음" else null) {
             save { repo.setCellularLimitBytes(it.toLong() * 1_048_576) }
         }
     }
@@ -386,7 +405,7 @@ private fun LicensesSection() {
         Text(LicenseNotices.THREE_D_SPEAKER_NOTICE + "\n\n" + LicenseNotices.APACHE_TEXT,
             style = Gt.type.caption.copy(fontWeight = io.github.stopthinkingman.kirok.ui.theme.GtType.W400), color = Gt.colors.textSecondary)
     }
-    SettingsGroup(footer = "모델은 앱에 포함되지 않으며, 필요할 때 SHA-256을 확인하며 내려받습니다.") {
+    SettingsGroup(footer = "모델은 앱에 들어 있지 않고 필요할 때 내려받습니다.") {
         SettingsRow("전체 고지 보기", chevron = true, onClick = { openUrl(context, LicenseNotices.FULL_NOTICES_URL) })
     }
 }

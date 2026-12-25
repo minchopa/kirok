@@ -29,8 +29,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.12.0"
+        versionCode = 25
+        versionName = "0.12.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -129,8 +129,6 @@ android {
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/previous-compilation-data.bin")
-        // The static-link sherpa AAR carries an x86 libonnxruntime.so too; x86 is not a shipped ABI.
-        jniLibs.pickFirsts += "lib/x86/libonnxruntime.so"
     }
 }
 
@@ -147,8 +145,9 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-val sherpaAar = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
-val sherpaAarSha256 = "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+// Our own build without the parts the app does not use: android/sherpa/README.md.
+val sherpaAar = file("libs/sherpa-onnx-kirok-2.0.4.aar")
+val sherpaAarSha256 = "db016f3ad3cbca5e23b9a7962df7fdf429cdd5f3adef420a3567d56189592e08"
 tasks.register("verifySherpaAar") {
     inputs.file(sherpaAar)
     doLast {
@@ -203,7 +202,7 @@ dependencies {
     // Safe tar.bz2 extraction for downloaded on-device transcription models.
     implementation(libs.commons.compress)
     // sherpa-onnx on-device transcription runtime (static-linked ONNX Runtime, no Maven coordinates).
-    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
+    implementation(files(sherpaAar))
 
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

@@ -66,6 +66,12 @@ private object MemoColors {
     val orange = Color(0xFFFF9500)
 }
 
+internal fun toneColor(tone: RecorderUiRules.Tone, muted: Color) = when (tone) {
+    RecorderUiRules.Tone.RED -> MemoColors.red
+    RecorderUiRules.Tone.ORANGE -> MemoColors.orange
+    RecorderUiRules.Tone.GRAY -> muted
+}
+
 /**
  * Voice Memos style recorder: `< 닫기` · 새 녹음 · status pill on top, a live red waveform with a center playhead,
  * a large tabular timer with one secondary line, and a rounded control dock (pause · record/stop · 완료).
@@ -187,11 +193,7 @@ private fun TopBar(status: Status, ink: Color, muted: Color, onClose: () -> Unit
         }
         if (room >= TITLE_DP.dp) Text("새 녹음", Modifier.align(Alignment.Center), style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = ink)
         RecorderUiRules.pill(status)?.let { p ->
-            val tone = when (p.tone) {
-                RecorderUiRules.Tone.RED -> MemoColors.red
-                RecorderUiRules.Tone.ORANGE -> MemoColors.orange
-                RecorderUiRules.Tone.GRAY -> muted
-            }
+            val tone = toneColor(p.tone, muted)
             Row(
                 Modifier.align(Alignment.CenterEnd).padding(start = 40.dp, end = 8.dp).clip(CircleShape).background(tone.copy(alpha = 0.14f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),

@@ -15,9 +15,11 @@ object LicenseNotices {
 
     val libraries = listOf(
         Entry("sherpa-onnx", "Apache-2.0", "https://github.com/k2-fsa/sherpa-onnx",
-            "sherpa-onnx-static-link-onnxruntime AAR (앱에 포함)"),
+            "2.0.4에서 앱이 쓰지 않는 기능을 빼고 직접 빌드해 앱에 포함 (수정 내용: android/sherpa/kirok.patch)"),
         Entry("ONNX Runtime", "MIT", "https://github.com/microsoft/onnxruntime",
             "sherpa-onnx AAR에 정적 링크 · Copyright (c) Microsoft Corporation"),
+        Entry("OpenFst · Kaldi 계열 · Eigen · KISS FFT · fastcluster 외", "Apache-2.0 / MPL-2.0 / BSD / MIT",
+            "https://github.com/minchopa/kirok/blob/main/THIRD_PARTY_NOTICES.md", "sherpa-onnx와 ONNX Runtime에 정적 링크된 라이브러리. 전체 목록과 고지는 링크 참고"),
         Entry("Symphonia", "MPL-2.0", "https://github.com/pdeljanov/Symphonia",
             "Rust 오디오 디코더 (AAC·MP3·WAV·FLAC), 수정 없이 libkirok_audio.so에 포함"),
         Entry("jni · libc 외 Rust 크레이트", "MIT / Apache-2.0", "https://crates.io/crates/jni",

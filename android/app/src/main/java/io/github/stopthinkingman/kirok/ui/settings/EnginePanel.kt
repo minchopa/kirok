@@ -24,34 +24,32 @@ import java.util.Date
 import java.util.Locale
 
 internal object EngineCards {
-    data class Card(val title: String, val badge: String, val cost: String, val speakers: String, val features: String,
-                    val description: String, val target: String) {
-        val facts get() = listOf(cost, speakers, features).joinToString(" · ")
-    }
-    val cards = mapOf(
-        SttEngineId.AUTO to Card("자동 선택 (Gemini + MAI 2.5)", "자동",
-            "약 $0.10~$0.19/시간", "2시간 이하 화자 분리", "용어 1,000개",
-            "15분 이하·2시간 초과는 Gemini, 15분~2시간 회의는 MAI 2.5로 자동 전환해 화자 분리와 비용을 모두 잡습니다.",
-            "Google, OpenRouter 및 Microsoft Azure 중 설정과 녹음 길이에 따라 선택된 서비스"),
-        SttEngineId.GEMINI to Card("Gemini Transcribe 1", "기본 · 긴 녹음 추천",
-            "약 $0.19/시간 · 최대 8시간", "15분 이하 화자 분리", "용어 1,000개",
-            "긴 회의·강의를 통째로 안정적으로 전사할 때 추천", "Google"),
-        SttEngineId.MAI_2_5 to Card("MAI-Transcribe 2.5", "가성비 · 회의 추천",
-            "약 $0.10/시간 · 초고속 배치", "다인원 화자 분리", "용어 사전 1,000개",
-            "저렴한 비용과 빠른 속도, 여러 명이 말하는 회의 전사에 강함 (OpenRouter/Azure 키 필요) · 최대 2시간. " +
-                "긴 녹음은 나눠 보낼 수 있고, 나눈 부분의 화자를 서로 잇지 못하면 이 기기에서 나눕니다(모델 필요).",
-            "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
-        SttEngineId.LOCAL_COHERE to Card("Cohere Transcribe 2.0 Nano (PC 로컬)", "무료 · PC 브리지",
-            "$0 무료 · 완전 로컬", "화자는 이 기기에서 구분(모델 필요)", "10ms 단어 타임스탬프",
-            "API 키·요금 없이 내 PC(CPU/GPU)에서 직접 전사 (PC 브리지 로컬 전사 설정 필요, 메모·단독 강의 추천)", "내 PC 브리지"),
-        SttEngineId.ON_DEVICE to Card("이 기기에서 전사(무료)", "무료 · 온디바이스",
-            "$0 무료 · 인터넷 불필요", "화자 분리 베타", "모델 선택·내려받기",
-            "API 키 없이 이 기기에서 모델을 골라 내려받아 직접 전사합니다. 요약은 PC가 있어야 합니다.", "이 기기 안"),
-    )
+    /** [line] is what one needs to choose: price, length, what it takes. [details] is behind "자세히". */
+    data class Card(val title: String, val badge: String?, val line: String, val details: List<String>, val target: String)
+
+    private const val TERMS = "용어집: 최대 1,000개"
 
     /** The PC sends words and times only; the speakers are found afterwards, here, when both conditions hold. */
-    const val PC_SPEAKERS = "화자는 PC에서 나누지 않고, 전사가 끝난 뒤 이 기기에서 나눕니다. 요약은 이를 기다리지 않습니다. " +
-        "화자 분리 모델을 받아 두고 설정 > 화자 · 음성 지문의 \"${io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH}\"가 켜져 있어야 해요."
+    const val PC_SPEAKERS = "화자는 PC에서 나누지 않고, 전사한 뒤 이 기기에서 나눕니다. 요약은 이를 기다리지 않습니다. " +
+        "화자 분리 모델을 받아 두고 설정 > 화자 · 음성 지문의 \"${io.github.stopthinkingman.kirok.network.stt.PHONE_SPEAKERS_SWITCH}\"를 켜 두어야 합니다."
+
+    val cards = mapOf(
+        SttEngineId.AUTO to Card("자동 선택 (Gemini + MAI 2.5)", null,
+            "약 $0.10~$0.19/시간 · API 키 필요",
+            listOf("15분 이하와 2시간 초과는 Gemini, 그 사이는 MAI 2.5로 전사합니다.", "화자 분리: 2시간 이하", TERMS),
+            "Google, OpenRouter 및 Microsoft Azure 중 설정과 녹음 길이에 따라 선택된 서비스"),
+        SttEngineId.GEMINI to Card("Gemini Transcribe 1", "긴 녹음 추천",
+            "약 $0.19/시간 · 최대 8시간 · API 키 필요", listOf("화자 분리: 15분 이하", TERMS), "Google"),
+        SttEngineId.MAI_2_5 to Card("MAI-Transcribe 2.5", "회의 추천",
+            "약 $0.10/시간 · 최대 2시간 · API 키 필요",
+            listOf("화자 분리: 여러 명", TERMS, "키는 OpenRouter나 Azure에서 만듭니다.",
+                "긴 녹음은 나눠 보낼 수 있습니다. 나눈 부분의 화자를 서로 잇지 못하면 이 기기에서 나눕니다(모델 필요)."),
+            "OpenRouter와 Microsoft Azure 또는 Azure 직접 연결"),
+        SttEngineId.LOCAL_COHERE to Card("Cohere Transcribe 2.0 Nano (PC 로컬)", "무료",
+            "$0 · 내 PC에서 전사 · PC 브리지 필요", listOf("혼자 말한 메모나 강의에 알맞습니다. 용어집은 적용되지 않습니다.", PC_SPEAKERS), "내 PC 브리지"),
+        SttEngineId.ON_DEVICE to Card("이 기기에서 전사(무료)", null,
+            "$0 · 인터넷 없이 전사 · 모델 내려받기 필요", listOf("화자 분리: 베타", "요약에는 PC가 필요합니다."), "이 기기 안"),
+    )
 
     fun consentText(id: SttEngineId): String =
         if (id == SttEngineId.LOCAL_COHERE) "녹음 오디오를 본인 PC의 브리지로 보내 PC에서 전사합니다. 외부 AI 서비스로는 보내지 않고 용어집도 보내지 않습니다. " +
@@ -62,9 +60,9 @@ internal object EngineCards {
         String.format(Locale.US, "$%.2f", (microsPerMinute * 60.0) / 1_000_000.0)
 
     private fun diarizeLabel(diarizeMaxMs: Long?): String = when {
-        diarizeMaxMs == null -> "화자 분리 지원"
-        diarizeMaxMs >= 3_600_000L -> "${diarizeMaxMs / 3_600_000L}시간 이하 화자 분리"
-        else -> "${diarizeMaxMs / 60_000L}분 이하 화자 분리"
+        diarizeMaxMs == null -> "화자 분리: 지원"
+        diarizeMaxMs >= 3_600_000L -> "화자 분리: ${diarizeMaxMs / 3_600_000L}시간 이하"
+        else -> "화자 분리: ${diarizeMaxMs / 60_000L}분 이하"
     }
 
     fun localModelLabel(raw: String?): String {
@@ -84,15 +82,15 @@ internal object EngineCards {
                 val m = s.resolvedGeminiModel
                 base.copy(
                     title = m.displayLabel,
-                    cost = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 최대 8시간",
-                    speakers = diarizeLabel(m.diarizeMaxMs),
+                    line = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 최대 8시간 · API 키 필요",
+                    details = listOf(diarizeLabel(m.diarizeMaxMs), TERMS),
                 )
             }
             SttEngineId.MAI_2_5 -> {
                 val m = s.resolvedMaiModel
                 base.copy(
                     title = m.displayLabel,
-                    cost = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 초고속 배치",
+                    line = "약 ${hourlyUsd(m.microsPerMinute)}/시간 · 최대 2시간 · API 키 필요",
                 )
             }
             else -> base
@@ -117,7 +115,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     fun select(id: SttEngineId) {
         scope.launch {
             repo.selectEngine(id)
-            if (s.sttEngine != id) messages?.showSnackbar("새로 시작하는 전사부터 적용돼요. 진행 중인 녹음은 그대로 끝나요.")
+            if (s.sttEngine != id) messages?.showSnackbar("새로 시작하는 전사부터 적용합니다.")
         }
     }
     pending?.let { id ->
@@ -131,7 +129,7 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
             ZeroCostModeCard(s, messages, onboarding)
             EngineCards.cards.keys.forEach { id ->
                 val card = EngineCards.cardFor(id, s)
-                GtRadioCard(card.title, card.badge, card.cost, card.speakers, card.features, card.description, s.sttEngine == id) { choose(id) }
+                GtRadioCard(card.title, card.badge, card.line, s.sttEngine == id) { choose(id) }
             }
         }
         Spacer(Modifier.height(GtSpace.md))
@@ -142,14 +140,18 @@ internal fun EnginePanel(s: AppSettings, onboarding: Boolean = false, messages: 
     SettingsGroup(Modifier.selectableGroup(), header = "전사 엔진") {
         EngineCards.cards.keys.forEach { id ->
             val card = EngineCards.cardFor(id, s)
-            SettingsChoiceRow(card.title, s.sttEngine == id, details = {
-                Text(card.badge, style = SettingsType.secondary.copy(fontWeight = GtType.W600), color = Gt.colors.grouped.link)
-                Text(card.facts, style = SettingsType.secondary, color = Gt.colors.textPrimary)
-                Text(card.description, style = SettingsType.secondary, color = Gt.colors.grouped.header)
-            }) { choose(id) }
+            SettingsChoiceRow(card.title, s.sttEngine == id, badge = card.badge, subtitle = card.line) { choose(id) }
         }
     }
     SettingsCard(header = "엔진 설정") { EngineOptions(s, false, messages, { guideSheet = it }) { localGuideOpen = true } }
+}
+
+/** How the chosen engine works, for who asks. */
+@Composable
+private fun EngineDetails(card: EngineCards.Card) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    TextButton({ open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "선택한 엔진 접기" else "선택한 엔진 자세히") }
+    if (open) card.details.forEach { Text(it, style = Gt.type.supporting) }
 }
 
 /** What the chosen engine needs: keys, models, connection. */
@@ -159,6 +161,7 @@ private fun EngineOptions(s: AppSettings, onboarding: Boolean, messages: Snackba
     val repo = context.graph.settings
     val scope = rememberCoroutineScope()
     val auto = s.sttEngine == SttEngineId.AUTO
+    EngineDetails(EngineCards.cardFor(s.sttEngine, s))
     if (auto) {
         Row(Modifier.fillMaxWidth().settingsAnchor("15분 이하도 비용 우선(MAI 2.5)").heightIn(min = GtSpace.touch)
             .toggleable(s.sttPreferCost, role = Role.Switch) { scope.launch { repo.setSttPreferCost(it) } },
@@ -188,8 +191,8 @@ private fun EngineOptions(s: AppSettings, onboarding: Boolean, messages: Snackba
             OutlinedTextField(value, { value = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text(if (azure) "Speech 리소스 키" else "OpenRouter API 키") },
                 visualTransformation = PasswordVisualTransformation())
-            Text(if (azure) "Azure 구독으로 지원 리전에 Speech 리소스를 만들고 키와 엔드포인트를 복사하세요. 지원 리전은 키 발급 안내에 있습니다."
-                else "OpenRouter에서 키를 만들고 크레딧을 충전하세요.", style = Gt.type.supporting)
+            Text(if (azure) "Azure Speech 리소스의 키와 엔드포인트가 필요합니다."
+                else "OpenRouter 키와 충전한 크레딧이 필요합니다.", style = Gt.type.supporting)
             val valid = value.isEmpty() || (value.length >= 8 && value.all { it.code in 33..126 } && (!azure || validAzureEndpoint(endpoint)))
             if (!valid) Text("키 형식과 HTTPS 리소스 주소를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
             Row {
@@ -213,12 +216,8 @@ private fun EngineOptions(s: AppSettings, onboarding: Boolean, messages: Snackba
         GtBadge(when {
             !s.bridgeConfigured -> "PC 브리지 미연결"
             ready -> "준비됨 · $modelLabel"
-            else -> "PC에서 로컬 전사가 꺼져 있어요"
+            else -> "PC에서 로컬 전사가 꺼져 있습니다"
         }, if (ready) Tone.SUCCESS else Tone.WARNING)
-        Text(
-            "Cohere Transcribe 2.0 Nano (PC 로컬)은 API 키 없이 내 PC에서 10ms 단어 타임스탬프로 전사합니다. 용어집은 적용되지 않아요. " + EngineCards.PC_SPEAKERS,
-            style = Gt.type.supporting,
-        )
         Row(horizontalArrangement = Arrangement.spacedBy(GtSpace.xs)) {
             if (s.bridgeConfigured) TextButton({
                 scope.launch {
@@ -226,13 +225,13 @@ private fun EngineOptions(s: AppSettings, onboarding: Boolean, messages: Snackba
                         val health = context.graph.bridgeProbe(s.bridgeUrl, s.bridgeToken).health()
                         repo.setBridgeCapabilities(s, health.capabilities)
                         messages?.showSnackbar(
-                            if (health.capabilities.transcribe) "PC 로컬 전사(${EngineCards.localModelLabel(health.capabilities.transcribeEngine)})가 준비됐어요."
-                            else "PC 브리지는 연결됐지만 로컬 전사가 꺼져 있어요.",
+                            if (health.capabilities.transcribe) "PC 로컬 전사(${EngineCards.localModelLabel(health.capabilities.transcribeEngine)})가 준비됐습니다."
+                            else "PC에서 로컬 전사가 꺼져 있습니다.",
                         )
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) {
                         repo.setBridgeCapabilities(s, s.bridgeCapabilities.copy(transcribe = false))
-                        messages?.showSnackbar("PC 브리지에 연결할 수 없어요. PC와 Tailscale 연결을 확인해 주세요.")
+                        messages?.showSnackbar("PC 브리지에 연결할 수 없습니다. PC와 Tailscale을 확인해 주세요.")
                     }
                 }
             }) { Text("연결 다시 확인") }
@@ -271,7 +270,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
                 val fmt = SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA)
                 "모델 목록 확인 · ${fmt.format(Date(s.modelCatalogFetchedMs))}"
             } else {
-                "기본 내장 모델 목록 사용 중"
+                "기본 모델 목록"
             }
             Text(fetchedText, style = Gt.type.supporting, modifier = Modifier.weight(1f))
             TextButton(
@@ -281,7 +280,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
                         refreshing = true
                         val ok = context.graph.refreshModelCatalog(force = true)
                         refreshing = false
-                        messages?.showSnackbar(if (ok) "최신 모델 목록을 반영했어요." else "모델 목록을 불러오지 못했어요.")
+                        messages?.showSnackbar(if (ok) "최신 모델 목록을 반영했습니다." else "모델 목록을 불러오지 못했습니다.")
                     }
                 },
             ) {
@@ -297,7 +296,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
                 onSave = {
                     scope.launch {
                         repo.setGeminiModelOverride(it)
-                        messages?.showSnackbar(if (it.isBlank()) "Gemini 기본 모델로 복원했어요." else "Gemini 모델을 ${it.trim()}(으)로 설정했어요.")
+                        messages?.showSnackbar(if (it.isBlank()) "Gemini 기본 모델로 복원했습니다." else "Gemini 모델을 ${it.trim()}(으)로 설정했습니다.")
                     }
                 },
             )
@@ -310,7 +309,7 @@ private fun ModelAdvancedSection(s: AppSettings, messages: SnackbarHostState?) {
                 onSave = {
                     scope.launch {
                         repo.setMaiModelOverride(it)
-                        messages?.showSnackbar(if (it.isBlank()) "MAI 기본 모델로 복원했어요." else "MAI 모델을 ${it.trim()}(으)로 설정했어요.")
+                        messages?.showSnackbar(if (it.isBlank()) "MAI 기본 모델로 복원했습니다." else "MAI 모델을 ${it.trim()}(으)로 설정했습니다.")
                     }
                 },
             )
@@ -354,7 +353,7 @@ private fun ModelOverrideEditor(
         placeholder = "비워두면 기본값 (${catalog.defaultModel})",
     )
     if (!valid) {
-        Text("영문·숫자·._:/- 만 입력할 수 있어요.", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting)
+        Text("영문·숫자·._:/- 만 입력할 수 있습니다.", color = MaterialTheme.colorScheme.error, style = Gt.type.supporting)
     }
     Row {
         TextButton(

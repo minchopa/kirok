@@ -162,7 +162,7 @@ object Notifications {
         NotificationCompat.Builder(context, CH_ACTION)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Google Drive 연결이 필요합니다")
-            .setContentText("설정 > 백업 및 복원에서 Google Drive를 다시 연결해 주세요")
+            .setContentText("설정 > 백업에서 Google Drive를 다시 연결해 주세요")
             .setAutoCancel(true)
             .setContentIntent(launchIntent(context, 30_003))
             .build(),
