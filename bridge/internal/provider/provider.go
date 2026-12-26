@@ -71,11 +71,11 @@ type Agy struct {
 func (a *Agy) Name() string { return config.ProviderAgy }
 
 // AgyDenySettings is passed via --settings so the model cannot use file,
-// shell, web or MCP tools (the user's agy has MCP servers configured,
-// e.g. a shared memory bank that must never receive transcripts).
-// Headless mode already auto-denies most of these; this makes it explicit
-// and also blocks reads inside the work dir.
-const AgyDenySettings = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)","search_web(*)","read_url_content(*)","browser(*)"]}}`
+// shell, web or MCP tools (the user's agy may have MCP servers, allow
+// rules, auto mode or always-proceed configured). Uses agy's documented
+// settings.json action names and forces strict/default mode so headless
+// runs never inherit permissive user settings.
+const AgyDenySettings = `{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"permissions":{"allow":[],"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)","unsandboxed(*)"]}}`
 
 func (a *Agy) Args(schema []byte) []string {
 	args := []string{
