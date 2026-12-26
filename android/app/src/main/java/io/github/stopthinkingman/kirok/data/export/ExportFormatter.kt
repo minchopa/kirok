@@ -88,6 +88,12 @@ object ExportFormatter {
                 appendLine()
                 sec.items.forEachIndexed { idx, it -> appendLine((if (sec.isTodo) "- [ ] $it" else "- $it") + evidence(i, o, s.evidenceFor(sec, idx))) }
             }
+            if (s.events.isNotEmpty()) {
+                appendLine()
+                appendLine("## ${SummaryResult.EVENTS_TITLE}")
+                appendLine()
+                s.events.forEach { appendLine("- ${it.line}") }
+            }
             if (s.keywords.isNotEmpty()) { appendLine(); appendLine(s.keywords.joinToString(" ") { "#$it" }) }
         }
         if (o.includeNote && !i.userNote.isNullOrBlank()) {
@@ -202,6 +208,11 @@ object ExportFormatter {
                 appendLine()
                 appendLine(sec.title)
                 sec.items.forEach { appendLine("• $it") }
+            }
+            if (s.events.isNotEmpty()) {
+                appendLine()
+                appendLine(SummaryResult.EVENTS_TITLE)
+                s.events.forEach { appendLine("• ${it.line}") }
             }
         }
         if (o.includeNote && !i.userNote.isNullOrBlank()) { appendLine(); appendLine(i.userNote.trim()) }

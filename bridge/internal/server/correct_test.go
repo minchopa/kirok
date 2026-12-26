@@ -87,7 +87,7 @@ func TestHealthAdvertisesCorrect(t *testing.T) {
 	_, m := do(t, "GET", ts.URL+"/v1/health", "Bearer "+token, nil)
 	c := m["capabilities"].(map[string]any)
 	lim := c["limits"].(map[string]any)
-	if m["version"] != "0.7.4" || c["correct"] != true || lim["correct_utterances"] != float64(60) {
+	if m["version"] != "0.8.0" || c["correct"] != true || lim["correct_utterances"] != float64(60) {
 		t.Fatalf("health: %v", m)
 	}
 }

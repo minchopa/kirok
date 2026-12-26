@@ -54,6 +54,7 @@ type Options struct {
 	Glossary        []GlossaryTerm
 	Language        string
 	IncludeEvidence bool
+	IncludeEvents   bool // see events.go
 
 	// evidenceMaxU is the largest [u<n>] marker in the transcript (set by
 	// PrepareEvidence); evidence numbers above it are dropped.
@@ -189,6 +190,10 @@ func Schema(template string, opts Options) ([]byte, error) {
 	if opts.IncludeEvidence {
 		props["evidence"] = evidenceSchema()
 		required = append(required, "evidence")
+	}
+	if opts.IncludeEvents {
+		props["events"] = eventsSchema()
+		required = append(required, "events")
 	}
 	if len(opts.SpeakerIDs) > 0 {
 		props["speaker_labels"] = arrOf(object(obj{"id": str(), "name": str(), "confidence": obj{"type": "string", "enum": []string{"high", "medium", "low"}}}, "id", "name", "confidence"))
@@ -328,6 +333,9 @@ func Prompt(template, transcript string, meta Meta, opts Options) (string, error
 	if opts.IncludeEvidence {
 		b.WriteString(evidenceGuidance)
 	}
+	if opts.IncludeEvents {
+		b.WriteString(eventsGuidance(meta.RecordedAt))
+	}
 	if len(opts.SpeakerIDs) > 0 {
 		b.WriteString(`
 [화자 식별]
@@ -433,6 +441,11 @@ func Validate(template string, opts Options, raw []byte) (json.RawMessage, error
 		// Broken evidence never fails the summary (same policy as mindmap).
 		if ev, ok := SanitizeEvidence(m["evidence"], opts.evidenceMaxU); ok {
 			out["evidence"] = ev
+		}
+	}
+	if opts.IncludeEvents {
+		if ev, ok := SanitizeEvents(m["events"]); ok {
+			out["events"] = ev
 		}
 	}
 	if len(opts.SpeakerIDs) > 0 {

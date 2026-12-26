@@ -95,7 +95,7 @@ fun DetailScreen(
     var termNotice by remember { mutableStateOf<Long?>(null) }
     var momentAt by rememberSaveable { mutableStateOf(0L) }
     var editingMoment by remember { mutableStateOf<io.github.stopthinkingman.kirok.data.db.MomentEntity?>(null) }
-    var calendarFor by remember { mutableStateOf<String?>(null) }
+    var calendarFor by remember { mutableStateOf<io.github.stopthinkingman.kirok.data.calendar.CalendarDraft?>(null) }
     var findOpen by rememberSaveable(initialQuery) { mutableStateOf(!initialQuery.isNullOrBlank()) }
     var findQuery by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.orEmpty()) }
     // Not saved: after a rotation the keyboard does not come back by itself.
@@ -524,7 +524,7 @@ private fun SummaryTab(
     hasTimedTranscript: Boolean,
     lead: (@Composable () -> Unit)?,
     onAdd: () -> Unit, onPhoto: (String) -> Unit, onOpenMoments: () -> Unit, onEditMoment: (io.github.stopthinkingman.kirok.data.db.MomentEntity) -> Unit,
-    onCopy: (String) -> Unit, onCalendar: (String) -> Unit,
+    onCopy: (String) -> Unit, onCalendar: (io.github.stopthinkingman.kirok.data.calendar.CalendarDraft) -> Unit,
     edit: () -> Unit,
 ) {
     var todoMenu by remember { mutableStateOf<String?>(null) }
@@ -605,6 +605,7 @@ private fun SummaryTab(
         s.memo?.body?.let { SectionCard("본문") { Text(it) } }
         s.brief?.oneLiner?.let { SectionCard("한 줄 결론") { Text(it) } }
         s.interview?.interviewee?.let { SectionCard("인터뷰 대상") { Text(it) } }
+        if (s.events.isNotEmpty()) EventsCard(s.events, onCalendar)
         s.sections().forEach { section ->
             SectionCard(section.title) {
                 section.items.forEachIndexed { i, item ->
@@ -616,7 +617,7 @@ private fun SummaryTab(
                         if (section.isTodo) Box {
                             GtIconButton(GtIcons.moreVert, "더보기", { todoMenu = key })
                             DropdownMenu(todoMenu == key, { todoMenu = null }) {
-                                if (key !in checks) DropdownMenuItem({ Text("일정 만들기") }, { todoMenu = null; onCalendar(item) })
+                                if (key !in checks) DropdownMenuItem({ Text("일정 만들기") }, { todoMenu = null; onCalendar(io.github.stopthinkingman.kirok.data.calendar.CalendarDraft.ofTodo(item)) })
                                 DropdownMenuItem({ Text("복사") }, { todoMenu = null; onCopy(item) })
                             }
                         }
@@ -626,6 +627,29 @@ private fun SummaryTab(
         }
         if (s.keywords.isNotEmpty()) Text(s.keywords.joinToString(" ") { "#$it" }, color = Gt.colors.textAccent)
         Spacer(Modifier.height(72.dp))
+    }
+}
+
+/** Appointments: a known date goes straight to the calendar app, any other asks for the date first. */
+@Composable
+private fun EventsCard(
+    events: List<io.github.stopthinkingman.kirok.data.model.SummaryEvent>,
+    onDraft: (io.github.stopthinkingman.kirok.data.calendar.CalendarDraft) -> Unit,
+) {
+    val context = LocalContext.current
+    SectionCard(SummaryResult.EVENTS_TITLE) {
+        events.forEachIndexed { i, e ->
+            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Gt.colors.border)
+            Text(e.title, style = Gt.type.label)
+            if (e.timeText.isNotEmpty()) Text(e.timeText, style = Gt.type.supporting)
+            if (e.note.isNotEmpty()) Text(e.note, style = Gt.type.supporting, color = Gt.colors.textSecondary)
+            // On a line of its own: with a large font on a narrow screen it wraps and is not cut off.
+            GtButton("캘린더에 추가", {
+                val entry = io.github.stopthinkingman.kirok.data.calendar.CalendarEntry.of(e, java.time.ZoneId.systemDefault())
+                if (entry == null) onDraft(io.github.stopthinkingman.kirok.data.calendar.CalendarDraft.ofEvent(e))
+                else io.github.stopthinkingman.kirok.util.CalendarIntents.launch(context, entry, clipLabel = "일정")
+            }, Modifier.padding(top = 4.dp), variant = ButtonVariant.Secondary)
+        }
     }
 }
 

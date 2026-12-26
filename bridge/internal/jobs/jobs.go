@@ -102,6 +102,7 @@ type Submission struct {
 	AutoIncludeInterview bool
 	SpeakerIDs           []summary.SpeakerID
 	IncludeEvidence      bool
+	IncludeEvents        bool
 }
 
 // Options returns the summary options of s (evidence prepared against the
@@ -109,7 +110,7 @@ type Submission struct {
 func (s Submission) Options() summary.Options {
 	o := summary.Options{
 		IncludeMindmap: s.IncludeMindmap, Custom: s.Custom, Notes: s.Notes, Glossary: s.Glossary,
-		AutoIncludeInterview: s.AutoIncludeInterview, SpeakerIDs: s.SpeakerIDs, Transcript: s.Transcript, Meta: s.Meta, Language: s.Language, IncludeEvidence: s.IncludeEvidence,
+		AutoIncludeInterview: s.AutoIncludeInterview, SpeakerIDs: s.SpeakerIDs, Transcript: s.Transcript, Meta: s.Meta, Language: s.Language, IncludeEvidence: s.IncludeEvidence, IncludeEvents: s.IncludeEvents,
 	}
 	summary.PrepareEvidence(&o, s.Transcript)
 	return o

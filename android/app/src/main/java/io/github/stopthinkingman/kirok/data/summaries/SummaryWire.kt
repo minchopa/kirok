@@ -22,8 +22,8 @@ object SummaryWire {
     fun template(row: SummaryEntity, type: RecordingType, asked: String): String =
         if (row.isPrimary && asked == RecordingType.AUTO.wire && type in AUTO_TYPES) asked else type.wire
 
-    /** The bridge knows no result of type `auto`: one that never got a type of its own is a memo, as it is stored. */
-    fun result(r: SummaryResult): JsonObject = buildJsonObject {
+    /** The bridge knows no result of type `auto`: one that never got a type of its own is a memo, as it is stored. [events]: the bridge knows them. */
+    fun result(r: SummaryResult, events: Boolean = false): JsonObject = buildJsonObject {
         val type = if (r.type == RecordingType.AUTO) RecordingType.MEMO.wire else r.type.wire
         put("title", r.title); put("type", type); put("summary", r.summary); strings("keywords", r.keywords)
         putJsonObject("${type}_details") {
@@ -58,6 +58,7 @@ object SummaryWire {
             }
         }
         r.mindmap?.let { put("mindmap", node(it)) }
+        if (events && r.events.isNotEmpty()) putJsonArray("events") { r.events.forEach { add(it.toJson()) } }
     }
 
     private val AUTO_TYPES = setOf(RecordingType.CALL, RecordingType.MEETING, RecordingType.LECTURE, RecordingType.MEMO, RecordingType.INTERVIEW)

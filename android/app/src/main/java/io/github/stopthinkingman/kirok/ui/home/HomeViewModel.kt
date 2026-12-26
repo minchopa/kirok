@@ -391,10 +391,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deliverSinks(ids: Collection<Long>) = viewModelScope.launch {
         var ok = 0
+        var excluded = 0
         var failed: String? = null
         for (id in ids) {
             try {
-                if (io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.deliverOne(g, id) > 0) ok++
+                val n = io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.deliverOne(g, id)
+                if (n > 0) ok++ else if (n == io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.EXCLUDED) excluded++
             } catch (e: Exception) {
                 failed = io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.errorMessage(e)
             }
@@ -404,8 +406,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             when {
                 failed != null && ok == 0 -> failed!!
                 failed != null -> "${ok}개를 PC에 저장했고 일부는 실패했어요 · $failed"
+                ok == 0 && excluded > 0 -> "PC 자동 저장에서 제외한 녹음이라 저장하지 않았습니다"
                 ok == 0 -> "PC에 저장할 요약이 없습니다"
-                else -> "${ok}개 녹음의 요약을 PC에 다시 저장하도록 요청했습니다"
+                else -> "${ok}개 녹음의 요약을 PC에 다시 저장하도록 요청했습니다" + if (excluded > 0) " · 제외한 녹음 ${excluded}개는 뺐습니다" else ""
             },
         ))
     }

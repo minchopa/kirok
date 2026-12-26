@@ -37,7 +37,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.7.4"
+var Version = "0.8.0"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -84,6 +84,7 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 		backupSem:    make(chan struct{}, backupMaxUploads),
 		backupTiming: backupTiming{readIdle: backupReadIdle, writeIdle: backupWriteIdle, chunk: backupChunk},
 	}
+	s.dispatcher.AddAfter(cfg.AfterSummary, cfg.Sinks.Markdown.Dir, AfterCLI(cfg))
 	s.backup = openBackup(cfg)
 	return s
 }
@@ -199,6 +200,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"notes":            true,
 			"glossary":         true,
 			"evidence":         true,
+			"events":           true,
 			"summary_language": true,
 			"ask_multi":        s.ask != nil,
 			"polish":           true,
@@ -237,6 +239,7 @@ type submitRequest struct {
 	Glossary        []summary.GlossaryTerm  `json:"glossary"`
 	Language        string                  `json:"language"`
 	IncludeEvidence bool                    `json:"include_evidence"`
+	IncludeEvents   bool                    `json:"include_events"`
 }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +258,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "template must be auto, call, meeting, lecture, memo, interview, brief or custom")
 		return
 	}
-	opts := summary.Options{SpeakerIDs: summary.DecodeSpeakers(req.SpeakerIDs), AutoIncludeInterview: req.AutoIncludeInterview, Custom: req.CustomTemplate, Notes: req.Notes, Glossary: req.Glossary, Language: req.Language, IncludeEvidence: req.IncludeEvidence}
+	opts := summary.Options{SpeakerIDs: summary.DecodeSpeakers(req.SpeakerIDs), AutoIncludeInterview: req.AutoIncludeInterview, Custom: req.CustomTemplate, Notes: req.Notes, Glossary: req.Glossary, Language: req.Language, IncludeEvidence: req.IncludeEvidence, IncludeEvents: req.IncludeEvents}
 	if err := summary.CheckOptions(req.Template, &opts); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -284,6 +287,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Glossary:        opts.Glossary,
 		Language:        opts.Language,
 		IncludeEvidence: opts.IncludeEvidence,
+		IncludeEvents:   opts.IncludeEvents,
 	})
 	var rateLimited *jobs.RateLimitedError
 	switch {
@@ -307,8 +311,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		log.Printf("summaries: idempotent hit job=%s status=%s", v.JobID, v.Status)
 	} else {
 		// Counts and sizes only: never template names, notes or glossary text.
-		log.Printf("summaries: queued job=%s template=%s mindmap=%t evidence=%t notes=%d glossary=%d lang=%q order=%v bytes=%d",
-			v.JobID, req.Template, req.IncludeMindmap, req.IncludeEvidence, len(opts.Notes), len(opts.Glossary), opts.Language, order, len(req.Transcript))
+		log.Printf("summaries: queued job=%s template=%s mindmap=%t evidence=%t events=%t notes=%d glossary=%d lang=%q order=%v bytes=%d",
+			v.JobID, req.Template, req.IncludeMindmap, req.IncludeEvidence, req.IncludeEvents, len(opts.Notes), len(opts.Glossary), opts.Language, order, len(req.Transcript))
 	}
 	if existing && v.Status == jobs.StatusDone {
 		writeJSON(w, http.StatusOK, v)
@@ -585,7 +589,7 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "bad_request", "template and recording identity required")
 		return
 	}
-	result, err := summary.Validate(req.Template, summary.Options{AutoIncludeInterview: true, IncludeMindmap: true, Custom: req.CustomTemplate}, req.Result)
+	result, err := summary.Validate(req.Template, summary.Options{AutoIncludeInterview: true, IncludeMindmap: true, IncludeEvents: req.IncludeEvents, Custom: req.CustomTemplate}, req.Result)
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid summary result")
 		return
@@ -593,6 +597,7 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	if record := s.payload(req.submitRequest); record != nil {
 		record.Provider = req.Provider
+		record.Resent = true
 		record.Result = result
 		n = s.dispatcher.Dispatch(*record)
 	}

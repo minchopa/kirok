@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -55,6 +56,8 @@ type Record struct {
 	ID, Variant, Provider, Transcript string
 	Meta                              summary.Meta
 	Result                            json.RawMessage
+	// Resent marks a summary saved again through /v1/sinks/deliver.
+	Resent bool
 }
 
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -84,6 +87,9 @@ type Sink interface {
 type worker struct {
 	Sink
 	calls, transcript bool
+	resent            bool // also takes summaries saved again
+	timeout           time.Duration
+	tries             int
 	queue             chan Record
 }
 
@@ -115,7 +121,11 @@ func (d *Dispatcher) add(s Sink, o Options, transcript bool) {
 	if o.IncludeTranscript != nil {
 		transcript = *o.IncludeTranscript
 	}
-	w := &worker{s, o.CallsEnabled(), transcript, make(chan Record, 32)}
+	d.start(&worker{Sink: s, calls: o.CallsEnabled(), transcript: transcript, resent: true, timeout: 20 * time.Second, tries: 4})
+}
+
+func (d *Dispatcher) start(w *worker) {
+	w.queue = make(chan Record, 32)
 	d.workers = append(d.workers, w)
 	d.wg.Go(func() {
 		for r := range w.queue {
@@ -167,6 +177,9 @@ func (d *Dispatcher) Dispatch(r Record) int {
 		if call && !w.calls {
 			continue
 		}
+		if r.Resent && !w.resent {
+			continue
+		}
 		item := r
 		if !w.transcript {
 			item.Transcript = ""
@@ -202,6 +215,12 @@ func (d *Dispatcher) Close() {
 	case <-time.After(10 * time.Second):
 	}
 	d.cancel()
+	// Cancelling kills a program that is still running. Wait for that, and
+	// for agy to delete its saved conversation (see provider.Agy).
+	select {
+	case <-done:
+	case <-time.After(25 * time.Second):
+	}
 }
 
 func (w *worker) send(parent context.Context, r Record) {
@@ -211,27 +230,48 @@ func (w *worker) send(parent context.Context, r Record) {
 		}
 	}()
 	var delay time.Duration
-	for i := 0; i < 4; i++ {
+	for i := 0; i < w.tries; i++ {
 		select {
 		case <-parent.Done():
 			return
 		case <-time.After(delay):
 		}
-		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+		ctx, cancel := context.WithTimeout(parent, w.timeout)
 		err := w.Deliver(ctx, r)
 		cancel()
 		if err == nil {
 			return
 		}
 		delay = time.Second << (2 * i)
-		code := "delivery_error"
 		if e, ok := err.(httpError); ok {
-			code = fmt.Sprintf("http_%d", e.status)
 			delay = max(delay, e.retry)
 			if e.status < 500 && e.status != 429 && e.status != 408 {
-				i = 4
+				i = w.tries
 			}
 		}
-		log.Printf("sink %s failed: %s", w.Name(), code)
+		log.Printf("sink %s failed: %s", w.Name(), ErrorCode(err))
 	}
+}
+
+// CodeError is a delivery failure whose text is safe to log.
+type CodeError string
+
+func (e CodeError) Error() string { return string(e) }
+
+// ErrorCode names the kind of err without any of its text, which may hold
+// addresses or file names.
+func ErrorCode(err error) string {
+	var code CodeError
+	var status httpError
+	switch {
+	case errors.As(err, &code):
+		return string(code)
+	case errors.As(err, &status):
+		return fmt.Sprintf("http_%d", status.status)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	return "delivery_error"
 }

@@ -4,7 +4,6 @@ import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 
 /** Pure rules for turning a summary to-do line into a calendar draft (title, due hint and time ranges). */
 object CalendarDraftRules {
@@ -78,18 +77,20 @@ object CalendarDraftRules {
     }
 
     /**
-     * All-day event convention: UTC midnight of the date through UTC midnight of the next day.
-     * Android CalendarContract.EXTRA_EVENT_ALL_DAY officially defines all-day begin/end in UTC, not local time.
+     * All-day event from [first] through [last]: midnight in [zone] through midnight after the last day. Calendar apps
+     * read the extras of ACTION_INSERT in the phone's zone (Google Calendar, Etar). UTC midnights, as rows of the
+     * calendar provider have them, are 09:00 in Korea there, and the event got a day too many.
      */
-    fun allDayRangeUtcMs(date: LocalDate): Pair<Long, Long> {
-        val start = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        val end = date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        return start to end
-    }
+    fun allDayRangeMs(first: LocalDate, last: LocalDate, zone: ZoneId): Pair<Long, Long> =
+        first.atStartOfDay(zone).toInstant().toEpochMilli() to last.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 
     /** Timed event in [zone], [durationMin] long (default one hour). */
     fun timedRangeMs(date: LocalDate, time: LocalTime, zone: ZoneId, durationMin: Long = 60): Pair<Long, Long> {
         val start = date.atTime(time).atZone(zone).toInstant().toEpochMilli()
         return start to (start + durationMin * 60_000L)
     }
+
+    /** "1시간", "1시간 30분", "45분". */
+    fun durationText(min: Long): String =
+        listOfNotNull((min / 60).takeIf { it > 0 }?.let { "${it}시간" }, (min % 60).takeIf { it > 0 }?.let { "${it}분" }).joinToString(" ")
 }

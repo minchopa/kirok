@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.data.export
 
 import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
+import io.github.stopthinkingman.kirok.data.model.SummaryResult
 import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
 import java.time.Instant
 import java.time.ZoneId
@@ -46,6 +47,10 @@ object PdfLayout {
             s.sections().forEach { sec ->
                 add(PdfBlock(PdfBlock.Kind.HEADING, sec.title))
                 sec.items.forEach { add(PdfBlock(if (sec.isTodo) PdfBlock.Kind.TODO else PdfBlock.Kind.BULLET, it)) }
+            }
+            if (s.events.isNotEmpty()) {
+                add(PdfBlock(PdfBlock.Kind.HEADING, SummaryResult.EVENTS_TITLE))
+                s.events.forEach { add(PdfBlock(PdfBlock.Kind.BULLET, it.line)) }
             }
         }
         if (o.includeNote && !i.userNote.isNullOrBlank()) {

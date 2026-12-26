@@ -89,39 +89,51 @@ func clean(s string) string {
 	return strings.Trim(b.String(), " .")
 }
 
-func (m markdown) Deliver(ctx context.Context, r Record) error {
-	dir := m.dir
+// openDir returns the absolute form of dir (which may start with ~/) and creates it.
+func openDir(dir string) (string, error) {
+	dir, err := absDir(dir)
+	if err != nil {
+		return "", err
+	}
+	return dir, os.MkdirAll(dir, 0700)
+}
+
+func absDir(dir string) (string, error) {
 	if strings.HasPrefix(dir, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return err
+			return "", err
 		}
 		dir = filepath.Join(home, dir[2:])
 	}
 	if !filepath.IsAbs(dir) {
-		return errors.New("absolute directory required")
+		return "", errors.New("absolute directory required")
 	}
-	dir = filepath.Clean(dir)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	doc := render(r)
+	return filepath.Clean(dir), nil
+}
+
+// noteName is the "<date> <title>" part of a file name.
+func noteName(r Record, title string) string {
 	date := "Kirok"
 	if t, err := time.Parse(time.RFC3339, r.Meta.RecordedAt); err == nil {
 		date = t.Format("2006-01-02 1504")
 	}
-	suffix := " " + clean(r.ID) + "-" + clean(r.Variant) + ".md"
-	var name string
+	return date + " " + clean(title)
+}
+
+// findNote returns the file in dir to write: the existing one that ends in
+// suffix (whatever its title), is ours and was not edited, with its header,
+// or else a name no file ends in yet.
+func findNote(dir, prefix, suffix string, ours func(header obj) bool) (string, obj, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	for i := 1; ; i++ {
 		ending := suffix
 		if i > 1 {
 			ending = strings.TrimSuffix(suffix, ".md") + fmt.Sprintf("-r%d.md", i)
 		}
-		name = date + " " + clean(doc.Title) + ending
 		found := false
 		for _, e := range entries {
 			if !strings.HasSuffix(e.Name(), ending) {
@@ -133,26 +145,28 @@ func (m markdown) Deliver(ctx context.Context, r Record) error {
 			}
 			old, err := os.ReadFile(filepath.Join(dir, e.Name()))
 			if err != nil {
-				return err
+				return "", nil, err
 			}
 			header, body, ok := strings.Cut(string(old), "\n---\n")
-			var meta map[string]any
-			if ok && yaml.Unmarshal([]byte(header), &meta) == nil && meta["kirok_body_sha"] == hash(body) && meta["kirok_id"] == r.ID && meta["template"] == r.Variant {
-				name = e.Name()
-				found = false
-				break
+			var meta obj
+			if ok && yaml.Unmarshal([]byte(header), &meta) == nil && meta["kirok_body_sha"] == hash(body) && ours(meta) {
+				return e.Name(), meta, nil
 			}
 		}
 		if !found {
-			break
+			return prefix + ending, nil, nil
 		}
 	}
+}
+
+// writeNote atomically writes dir/name (0600) with a YAML header.
+func writeNote(ctx context.Context, dir, name string, header obj, body string) error {
 	path := filepath.Join(dir, name)
 	if filepath.Dir(path) != dir {
 		return errors.New("unsafe path")
 	}
-	body := "# " + doc.Title + "\n\n" + doc.Body
-	header, err := yaml.Marshal(obj{"kirok_id": r.ID, "template": r.Variant, "title": doc.Title, "type": doc.Type, "provider": r.Provider, "recorded_at": r.Meta.RecordedAt, "duration_min": r.Meta.DurationSec / 60, "speakers": r.Meta.Speakers, "tags": []string{"kirok", doc.Type}, "kirok_body_sha": hash(body)})
+	header["kirok_body_sha"] = hash(body)
+	head, err := yaml.Marshal(header)
 	if err != nil {
 		return err
 	}
@@ -161,7 +175,7 @@ func (m markdown) Deliver(ctx context.Context, r Record) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = fmt.Fprintf(f, "---\n%s---\n%s", header, body)
+	_, err = fmt.Fprintf(f, "---\n%s---\n%s", head, body)
 	closeErr := f.Close()
 	if err != nil {
 		return err
@@ -173,4 +187,20 @@ func (m markdown) Deliver(ctx context.Context, r Record) error {
 		return ctx.Err()
 	}
 	return os.Rename(f.Name(), path)
+}
+
+func (m markdown) Deliver(ctx context.Context, r Record) error {
+	dir, err := openDir(m.dir)
+	if err != nil {
+		return err
+	}
+	doc := render(r)
+	name, _, err := findNote(dir, noteName(r, doc.Title), " "+clean(r.ID)+"-"+clean(r.Variant)+".md", func(h obj) bool {
+		return h["kirok_id"] == r.ID && h["template"] == r.Variant
+	})
+	if err != nil {
+		return err
+	}
+	header := obj{"kirok_id": r.ID, "template": r.Variant, "title": doc.Title, "type": doc.Type, "provider": r.Provider, "recorded_at": r.Meta.RecordedAt, "duration_min": r.Meta.DurationSec / 60, "speakers": r.Meta.Speakers, "tags": []string{"kirok", doc.Type}}
+	return writeNote(ctx, dir, name, header, "# "+doc.Title+"\n\n"+doc.Body)
 }

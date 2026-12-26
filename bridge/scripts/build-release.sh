@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=${1:-${VERSION:-0.7.4}}
+version=${1:-${VERSION:-0.8.0}}
 [[ $version =~ ^[a-zA-Z0-9._+-]+$ ]] || { echo 'Invalid version' >&2; exit 1; }
 mkdir -p dist
 files=()

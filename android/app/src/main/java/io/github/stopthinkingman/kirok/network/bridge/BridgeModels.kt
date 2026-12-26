@@ -32,6 +32,10 @@ import kotlinx.serialization.json.JsonElement
  *   Result JSON              → + "custom_details":{sections:[{heading,items}],action_items}, "evidence":[{section,index,sub,u}]
  *   POST /v1/polish, GET /v1/polish/{id} (Phase 2 UI)
  *   POST /v1/correct, GET /v1/correct/{id} (bridge 0.7.0, capabilities.correct)
+ *
+ * bridge 0.8.0 (capabilities.events):
+ *   POST /v1/summaries, /v1/sinks/deliver ← + "include_events":true, "recorded_at" with the phone's UTC offset
+ *   Result JSON              → + "events":[{title,date,start,end,end_date,when,note}] (all strings, "" = not known)
  */
 
 data class ProviderStatus(
@@ -87,6 +91,8 @@ data class BridgeCapabilities(
     @SerialName("provider_order") val providerOrder: Boolean = false,
     /** bridge 0.7.4 `/v1/automation/level`: a tool on the PC whose level can be changed. */
     @SerialName("automation_level") val automationLevel: Boolean = false,
+    /** bridge 0.8.0: `events` in the summary. */
+    val events: Boolean = false,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 
@@ -128,6 +134,8 @@ data class SummaryRequest(
     // ---- v0.5.0/bridge 0.6.0 sinks (M4)
     @SerialName("recording_id") val recordingId: String? = null,
     @SerialName("no_sink") val noSink: Boolean = false,
+    /** Only set (true) when the bridge advertises `capabilities.events`; then `meta.recorded_at` carries the phone's offset. */
+    @SerialName("include_events") val includeEvents: Boolean? = null,
 )
 
 @Serializable

@@ -21,7 +21,6 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,33 +29,35 @@ import androidx.compose.ui.platform.LocalContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 
+import io.github.stopthinkingman.kirok.data.calendar.CalendarDraft
 import io.github.stopthinkingman.kirok.data.calendar.CalendarDraftRules
+import io.github.stopthinkingman.kirok.data.calendar.CalendarEntry
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
 import io.github.stopthinkingman.kirok.ui.components.GtButton
 import io.github.stopthinkingman.kirok.ui.components.GtSwitch
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.util.CalendarIntents
 
-/** Calendar draft from a to-do: editable title, due-date hint, optional date and all-day/time choice. */
+/** Calendar draft from a to-do or from an event without a date: editable title, time hint, date and all-day/time choice. */
 @Composable
-fun CalendarDraftSheet(itemText: String, onDismiss: () -> Unit) {
+fun CalendarDraftSheet(draft: CalendarDraft, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val hint = remember(itemText) { CalendarDraftRules.dueHint(itemText) }
-    val initialEpochDay = remember(itemText) { CalendarDraftRules.dueDate(hint)?.toEpochDay() }
-    var title by rememberSaveable(itemText) { mutableStateOf(CalendarDraftRules.title(itemText)) }
-    var dateEpochDay by rememberSaveable(itemText) { mutableStateOf(initialEpochDay) }
-    var allDay by rememberSaveable(itemText) { mutableStateOf(true) }
-    var timeMinutes by rememberSaveable(itemText) { mutableStateOf(9 * 60) }
-    var showDate by rememberSaveable(itemText) { mutableStateOf(false) }
-    var showTime by rememberSaveable(itemText) { mutableStateOf(false) }
-    var launchError by rememberSaveable(itemText) { mutableStateOf<String?>(null) }
+    val key = draft.key
+    var title by rememberSaveable(key) { mutableStateOf(draft.title) }
+    var dateEpochDay by rememberSaveable(key) { mutableStateOf(draft.date?.toEpochDay()) }
+    var allDay by rememberSaveable(key) { mutableStateOf(draft.time == null) }
+    var timeMinutes by rememberSaveable(key) { mutableStateOf(draft.time?.let { it.hour * 60 + it.minute } ?: (9 * 60)) }
+    var showDate by rememberSaveable(key) { mutableStateOf(false) }
+    var showTime by rememberSaveable(key) { mutableStateOf(false) }
+    var launchError by rememberSaveable(key) { mutableStateOf<String?>(null) }
     val date = dateEpochDay?.let(LocalDate::ofEpochDay)
     val time = LocalTime.of(timeMinutes / 60, timeMinutes % 60)
     GtBottomSheet(onDismiss, "일정 초안") {
         OutlinedTextField(title, { title = it.take(100) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("제목") })
-        hint?.let { Text("기한: $it", color = Gt.colors.textSecondary, style = Gt.type.caption) }
+        draft.hint?.let { Text(it, color = Gt.colors.textSecondary, style = Gt.type.caption) }
         OutlinedButton({ showDate = true }, Modifier.fillMaxWidth()) {
             Text(date?.let { "날짜 $it" } ?: "날짜 선택")
         }
@@ -68,7 +69,7 @@ fun CalendarDraftSheet(itemText: String, onDismiss: () -> Unit) {
             OutlinedButton({ showTime = true }, Modifier.fillMaxWidth()) {
                 Text("시작 시각 ${"%02d:%02d".format(time.hour, time.minute)}")
             }
-            Text("길이 1시간", style = Gt.type.caption, color = Gt.colors.textSecondary)
+            Text("길이 ${CalendarDraftRules.durationText(draft.durationMin)}", style = Gt.type.caption, color = Gt.colors.textSecondary)
         }
         launchError?.let { Text(it, color = Gt.colors.textRed, style = Gt.type.caption) }
         GtButton(
@@ -76,7 +77,10 @@ fun CalendarDraftSheet(itemText: String, onDismiss: () -> Unit) {
             {
                 val d = date ?: return@GtButton
                 if (title.isNotBlank()) {
-                    when (CalendarIntents.launch(context, title.trim(), allDay, d, if (allDay) null else time)) {
+                    when (CalendarIntents.launch(
+                        context, CalendarEntry.of(title.trim(), allDay, d, if (allDay) null else time, ZoneId.systemDefault(), draft.durationMin, draft.description),
+                        clipLabel = if (draft.isEvent) "일정" else "할 일",
+                    )) {
                         CalendarIntents.LaunchResult.Started, CalendarIntents.LaunchResult.CopiedTitle -> {
                             launchError = null
                             onDismiss()
@@ -89,7 +93,7 @@ fun CalendarDraftSheet(itemText: String, onDismiss: () -> Unit) {
             Modifier.fillMaxWidth(),
             enabled = title.isNotBlank() && date != null,
         )
-        Text("제목과 날짜만 캘린더 앱으로 보냅니다. 저장은 캘린더 앱에서 직접 해 주세요.", style = Gt.type.caption, color = Gt.colors.textSecondary)
+        Text("${if (draft.description.isEmpty()) "제목, 날짜, 시각만" else "제목, 날짜, 시각, 메모와 말한 시간만"} 캘린더 앱으로 보냅니다. 저장은 캘린더 앱에서 직접 해 주세요.", style = Gt.type.caption, color = Gt.colors.textSecondary)
     }
     if (showDate) {
         val state = rememberDatePickerState(

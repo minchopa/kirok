@@ -202,7 +202,7 @@ func PrepareEvidence(o *Options, transcript string) {
 
 // HasExtras reports whether any v0.3 field is set.
 func (o Options) HasExtras() bool {
-	return o.AutoIncludeInterview || len(o.SpeakerIDs) > 0 || o.Meta.Counterparty != "" || o.Custom != nil || len(o.Notes) > 0 || len(o.Glossary) > 0 || o.Language != "" || o.IncludeEvidence
+	return o.AutoIncludeInterview || len(o.SpeakerIDs) > 0 || o.Meta.Counterparty != "" || o.Custom != nil || len(o.Notes) > 0 || len(o.Glossary) > 0 || o.Language != "" || o.IncludeEvidence || o.IncludeEvents
 }
 
 // ExtrasHash is a stable hash of the v0.3 inputs ("" when none are set),
@@ -220,7 +220,8 @@ func (o Options) ExtrasHash() string {
 		Auto         bool            `json:"a,omitempty"`
 		Speakers     []SpeakerID     `json:"s,omitempty"`
 		Counterparty string          `json:"p,omitempty"`
-	}{o.Custom, o.Notes, o.Glossary, o.Language, o.IncludeEvidence, o.AutoIncludeInterview, o.SpeakerIDs, o.Meta.Counterparty})
+		Events       bool            `json:"v,omitempty"`
+	}{o.Custom, o.Notes, o.Glossary, o.Language, o.IncludeEvidence, o.AutoIncludeInterview, o.SpeakerIDs, o.Meta.Counterparty, o.IncludeEvents})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

@@ -9,17 +9,23 @@ import io.github.stopthinkingman.kirok.network.bridge.SummaryMeta
 import io.github.stopthinkingman.kirok.network.bridge.SummaryRequest
 import io.github.stopthinkingman.kirok.util.Hashing
 import io.github.stopthinkingman.kirok.worker.summaryMeta
+import io.github.stopthinkingman.kirok.worker.withEvents
 import kotlinx.serialization.json.Json
 
 /** Explicit "PC에 다시 저장" / bulk save: re-delivers stored summary results to the bridge's automatic-save sinks. */
 object SummaryDelivery {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** [deliverOne] sent nothing: the user keeps this recording off the PC, also when it is asked for by hand or in bulk. */
+    const val EXCLUDED = -1
+
+    /** The number of summaries sent, or [EXCLUDED]. */
     suspend fun deliverOne(g: AppGraph, recordingId: Long): Int {
         val s = g.settings.current()
         if (!s.bridgeConfigured) throw BridgeException.NotConfigured()
         val rec = g.recordings.get(recordingId) ?: return 0
         if (rec.deletedAtMs != null) return 0
+        if (recordingId.toString() in s.noSinkIds) return EXCLUDED
         val rows = g.summaries.list(recordingId).filter { it.resultJson != null }
         if (rows.isEmpty()) return 0
         val parsed = rec.transcriptJson?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
@@ -59,9 +65,9 @@ object SummaryDelivery {
                 customTemplate = custom,
                 recordingId = audioSha,
                 noSink = false,
-            )
+            ).let { if (result.events.isEmpty()) it else it.withEvents(s.bridgeCapabilities, rec.recordedAtMs) }
             val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))
-            client.deliverToSinks(request, SummaryWire.result(result))
+            client.deliverToSinks(request, SummaryWire.result(result, events = request.includeEvents == true))
             delivered++
         }
         if (delivered > 0 && s.bridgeCapabilities.sinks.isNotEmpty()) g.settings.setPcSaved(recordingId, true)

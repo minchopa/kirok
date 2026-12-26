@@ -44,12 +44,15 @@ class CalendarDraftRulesTest {
         assertNull(CalendarDraftRules.dueDate(null))
     }
 
-    @Test fun allDayRangeIsUtcMidnightToNextMidnight() {
+    @Test fun allDayRangeIsMidnightInThePhonesZone() {
         val date = LocalDate.of(2026, 12, 25)
-        val (start, end) = CalendarDraftRules.allDayRangeUtcMs(date)
-        assertEquals(Instant.parse("2026-12-25T00:00:00Z").toEpochMilli(), start)
-        assertEquals(Instant.parse("2026-12-26T00:00:00Z").toEpochMilli(), end)
-        assertEquals(86_400_000L, end - start)
+        val (start, end) = CalendarDraftRules.allDayRangeMs(date, date, ZoneId.of("Asia/Seoul"))
+        assertEquals(Instant.parse("2026-12-24T15:00:00Z").toEpochMilli(), start)
+        assertEquals(Instant.parse("2026-12-25T15:00:00Z").toEpochMilli(), end)
+        // Three days, the clocks going forward on the second.
+        val (from, to) = CalendarDraftRules.allDayRangeMs(LocalDate.of(2027, 3, 13), LocalDate.of(2027, 3, 15), ZoneId.of("America/New_York"))
+        assertEquals(Instant.parse("2027-03-13T05:00:00Z").toEpochMilli(), from)
+        assertEquals(Instant.parse("2027-03-16T04:00:00Z").toEpochMilli(), to)
     }
 
     @Test fun timedRangeUsesZoneAndOneHourDefault() {

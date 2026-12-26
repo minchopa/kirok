@@ -387,7 +387,7 @@ class BridgeClient(
                 backupAudioMb = int((o["limits"] as? JsonObject)?.get("backup_audio_mb")),
                 sinks = (o["sinks"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
-                providerOrder = flag("provider_order"),
+                providerOrder = flag("provider_order"), events = flag("events"),
                 automationLevel = flag("automation_level"),
             )
         }

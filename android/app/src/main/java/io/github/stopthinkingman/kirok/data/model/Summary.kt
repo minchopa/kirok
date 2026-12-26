@@ -103,6 +103,8 @@ data class SummaryResult(
     val custom: CustomSection? = null,
     /** Validated evidence (empty for old results / old bridges → no chips). */
     val evidence: List<EvidenceRef> = emptyList(),
+    /** Appointments (bridge 0.8.0). Not part of [sections]: those carry the to-do checks, evidence and the mind map. */
+    @Serializable(with = StoredEvents::class) val events: List<SummaryEvent> = emptyList(),
 ) {
     /** Utterance numbers backing an item of a section (first one is shown on the chip). */
     fun evidenceFor(section: SummarySection, itemIndex: Int): List<Int> =
@@ -189,8 +191,13 @@ data class SummaryResult(
             it.sections.forEach { b -> section(b.heading, b.items) }
             section("할 일", it.actionItems)
         }
+        section(EVENTS_TITLE, events.map { it.line })
         if (keywords.isNotEmpty()) { appendLine(); appendLine(keywords.joinToString(" ") { "#$it" }) }
     }.trim()
+
+    companion object {
+        const val EVENTS_TITLE = "일정"
+    }
 }
 
 class SummaryParseException(message: String) : Exception(message)
@@ -323,6 +330,7 @@ object SummaryParser {
             brief = brief?.takeIf { type == RecordingType.BRIEF || explicit("brief") != null },
             mindmap = parseMindmap(obj["mindmap"], durationMs),
             custom = custom,
+            events = SummaryEvent.parse(obj["events"]),
         )
         return if (maxU == null) base else base.copy(evidence = parseEvidence(obj["evidence"], base, maxU))
     }

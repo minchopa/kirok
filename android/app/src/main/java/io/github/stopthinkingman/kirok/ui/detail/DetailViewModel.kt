@@ -615,7 +615,13 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     fun deliverToSinks() = viewModelScope.launch {
         try {
             val n = io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.deliverOne(g, id)
-            _events.tryEmit(DetailEvent.Message(if (n > 0) "PC에 다시 저장을 요청했습니다 (요약 ${n}개)" else "PC에 저장할 요약이 없습니다"))
+            _events.tryEmit(DetailEvent.Message(
+                when {
+                    n > 0 -> "PC에 다시 저장을 요청했습니다 (요약 ${n}개)"
+                    n == io.github.stopthinkingman.kirok.data.summaries.SummaryDelivery.EXCLUDED -> "PC 자동 저장에서 제외한 녹음입니다. 먼저 제외를 풀어 주세요"
+                    else -> "PC에 저장할 요약이 없습니다"
+                },
+            ))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

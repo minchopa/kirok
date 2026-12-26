@@ -55,17 +55,19 @@ type ProviderConfig struct {
 
 // Config is the on-disk bridge configuration.
 type Config struct {
-	Summary       SummaryConfig    `yaml:"summary"`
-	Updates       UpdatesConfig    `yaml:"updates"`
-	Transcribe    TranscribeConfig `yaml:"transcribe"`
-	Backup        BackupConfig     `yaml:"backup"`
-	Automation    AutomationConfig `yaml:"automation,omitempty"`
-	Sinks         sinks.Config     `yaml:"sinks,omitempty"`
-	Listen        string           `yaml:"listen"`
-	Token         string           `yaml:"token"`
-	PublicURL     string           `yaml:"public_url,omitempty"`
-	FallbackOrder []string         `yaml:"fallback_order"`
-	TimeoutSec    int              `yaml:"timeout_sec"`
+	Summary    SummaryConfig    `yaml:"summary"`
+	Updates    UpdatesConfig    `yaml:"updates"`
+	Transcribe TranscribeConfig `yaml:"transcribe"`
+	Backup     BackupConfig     `yaml:"backup"`
+	Sinks      sinks.Config     `yaml:"sinks,omitempty"`
+	Automation AutomationConfig `yaml:"automation,omitempty"`
+	// AfterSummary is the one tool that gets each new summary (default off).
+	AfterSummary  sinks.AfterConfig `yaml:"after_summary,omitempty"`
+	Listen        string            `yaml:"listen"`
+	Token         string            `yaml:"token"`
+	PublicURL     string            `yaml:"public_url,omitempty"`
+	FallbackOrder []string          `yaml:"fallback_order"`
+	TimeoutSec    int               `yaml:"timeout_sec"`
 	// AskOverallSec includes body reads and queue time (default 75).
 	AskOverallSec int `yaml:"ask_overall_sec"`
 	// AskTimeoutSec bounds each CLI run for /v1/ask (default 45).
@@ -177,6 +179,7 @@ func merge(dst, src *Config) {
 	dst.Backup = src.Backup
 	dst.Automation = src.Automation
 	dst.Sinks = src.Sinks
+	dst.AfterSummary = src.AfterSummary
 	dst.PublicURL = src.PublicURL
 	if len(src.FallbackOrder) > 0 {
 		dst.FallbackOrder = src.FallbackOrder
@@ -221,6 +224,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Automation.Validate(); err != nil {
+		return err
+	}
+	if err := c.validateAfterSummary(); err != nil {
 		return err
 	}
 	for _, p := range c.FallbackOrder {

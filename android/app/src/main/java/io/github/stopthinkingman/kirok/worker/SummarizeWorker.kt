@@ -36,6 +36,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal suspend fun verifyTemplates(
     settings: AppSettings, explicit: RecordingType, health: suspend () -> BridgeCapabilities,
@@ -293,7 +296,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             includeEvidence = if (numbered) true else null,
             recordingId = rec.audioSha256?.takeIf { it.isNotBlank() } ?: rec.id.toString(),
             noSink = rec.id.toString() in s.noSinkIds,
-        )
+        ).withEvents(caps, rec.recordedAtMs)
         val audioSha = rec.audioSha256 ?: Hashing.sha256Hex(rec.transcriptText.orEmpty())
         val request = base.copy(idempotencyKey = SummaryPlanner.requestKey(audioSha, base))
         return Built(request, if (numbered) effective!!.lastIndex else null, if (numbered) effective!!.map { it.wordStart } else null, if (caps.notes) SummaryPlanner.notesHash(notes) else null, requested)
@@ -315,3 +318,13 @@ internal fun RecordingEntity.summaryMeta(speakerNames: List<String>): SummaryMet
         speakers = speakerNames,
     )
 }
+
+/**
+ * Asks for the appointments when the bridge knows them (0.8.0), with the recording's time in the phone's own zone:
+ * "tomorrow" is a day of the place, not of UTC. Any other bridge gets the same bytes, and so the same key, as before.
+ */
+internal fun SummaryRequest.withEvents(caps: BridgeCapabilities, recordedAtMs: Long?, zone: ZoneId = ZoneId.systemDefault()): SummaryRequest =
+    if (!caps.events) this
+    else copy(includeEvents = true, meta = meta.copy(recordedAt = recordedAtMs?.let { LOCAL_TIME.format(Instant.ofEpochMilli(it).atZone(zone)) }))
+
+private val LOCAL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx", Locale.ROOT)

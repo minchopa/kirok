@@ -18,6 +18,7 @@ import (
 // metered API key (or an alternate billed backend).
 var StrippedEnv = []string{
 	"KIROK_NOTION_TOKEN",
+	"KIROK_WEBHOOK_SECRET",
 	"GEMINI_API_KEY",
 	"GOOGLE_API_KEY",
 	"ANTHROPIC_API_KEY",
