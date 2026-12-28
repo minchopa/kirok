@@ -7,14 +7,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import io.github.stopthinkingman.kirok.ui.components.GtChip
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 
 enum class AskProvider(val label: String, val wire: String) {
     AUTO("자동", ""),
-    AGY("제미나이(agy)", "agy"),
-    CLAUDE("Claude", "claude"),
-    CODEX("Codex", "codex"),
+    AGY(ProviderNames.AGY, "agy"),
+    CLAUDE(ProviderNames.CLAUDE, "claude"),
+    CODEX(ProviderNames.CODEX, "codex"),
 }
 
 @Composable

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.BuildConfig
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import io.github.stopthinkingman.kirok.network.bridge.ProviderStatus
 import io.github.stopthinkingman.kirok.network.stt.SttEngineId
 import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
@@ -148,7 +149,7 @@ internal fun ZeroCostModeCard(s: AppSettings, messages: SnackbarHostState?, onbo
                 probing -> "확인 중…"
                 healthError != null -> "PC에 연결할 수 없습니다"
                 providers == null -> "로그인 상태를 확인하지 못했습니다"
-                installedProviders.isNotEmpty() -> "준비됨 · " + installedProviders.joinToString(", ") { it.name }
+                installedProviders.isNotEmpty() -> "준비됨 · " + installedProviders.joinToString(", ") { ProviderNames.label(it.name) }
                 else -> "PC에서 구독 CLI를 설치하고 로그인해 주세요"
             }
             CheckLine("PC 구독 CLI", cliLabel, installedProviders.isNotEmpty())

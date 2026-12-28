@@ -14,7 +14,7 @@ class AskProviderTest {
         val json = Json { encodeDefaults = true }
         val order = listOf("codex", "agy", "claude")
         assertEquals(AskRequest("q", "text").provider, AskProvider.AUTO.wire)
-        assertEquals(listOf("자동", "제미나이(agy)", "Claude", "Codex"), AskProvider.entries.map { it.label })
+        assertEquals(listOf("자동", "Antigravity(Gemini)", "Claude", "Codex"), AskProvider.entries.map { it.label })
         for ((choice, wire) in AskProvider.entries.zip(listOf("", "agy", "claude", "codex"))) {
             for (sources in listOf(null, listOf(AskSourceWire("r1", "title")))) {
                 val req = AskRequest("q", if (sources == null) "text" else "", sources = sources,

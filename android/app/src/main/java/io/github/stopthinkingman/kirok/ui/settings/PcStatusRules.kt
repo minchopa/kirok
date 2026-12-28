@@ -27,6 +27,15 @@ object PcStatusRules {
 
     private fun hasOther(sinks: List<String>) = sinks.any { it.lowercase() !in SINK_LABELS }
 
+    /** All that is said about a CLI beside its name; its version stays on the PC. */
+    fun statusLine(p: ProviderStatus): String = when {
+        !p.installed -> "설치되지 않음"
+        !p.enabled -> "꺼짐"
+        p.loggedIn == false -> "로그인 필요"
+        p.loggedIn == true -> "로그인됨"
+        else -> "설치됨 · 로그인 확인 안 됨"
+    }
+
     /** The CLIs in the order they are tried; those outside the order come last and cannot be moved. */
     fun sorted(providers: List<ProviderStatus>, order: List<String>): List<ProviderStatus> =
         providers.sortedBy { p -> order.indexOf(p.name).let { if (it < 0) Int.MAX_VALUE else it } }

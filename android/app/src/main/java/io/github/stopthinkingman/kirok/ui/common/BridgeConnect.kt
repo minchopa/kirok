@@ -46,6 +46,7 @@ import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeErrorCodes
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -105,23 +106,22 @@ internal fun pairingError(raw: String): Int {
 
 internal fun bridgeBadge(h: BridgeHealth): String? {
     if (!h.ok) return null
-    val available = h.providers.filter { it.installed && it.enabled && it.loggedIn != false && it.message.isNullOrBlank() }.joinToString(" · ") { it.name }
+    val available = h.providers.filter { it.installed && it.enabled && it.loggedIn != false && it.message.isNullOrBlank() }.joinToString(" · ") { ProviderNames.label(it.name) }
     return if (available.isEmpty()) "연결 완료" else "연결 완료 ($available 사용 가능)"
 }
 
-private fun details(h: BridgeHealth): String {
+internal fun bridgeDetails(h: BridgeHealth): String {
     val providers = h.providers.joinToString("\n") { p ->
         val parts = listOfNotNull(
             if (p.installed) "설치됨" else "미설치",
             if (!p.enabled) "사용 안 함" else null,
-            p.version,
             when (p.loggedIn) { true -> "로그인됨"; false -> "로그인 필요"; null -> null },
         )
-        "• ${p.name}: ${parts.joinToString(" · ")}" + (p.message?.let { " ($it)" } ?: "")
+        "• ${ProviderNames.label(p.name)}: ${parts.joinToString(" · ")}" + (p.message?.let { " ($it)" } ?: "")
     }
     return (if (h.ok) "브리지 상태" else "연결됨(일부 문제)") + (h.version?.let { " · v$it" } ?: "") +
         (if (providers.isNotEmpty()) "\n$providers" else "") +
-        (if (h.fallbackOrder.isNotEmpty()) "\nPC 기본 순서: ${h.fallbackOrder.joinToString(" → ")}" else "") +
+        (if (h.fallbackOrder.isNotEmpty()) "\nPC 기본 순서: ${h.fallbackOrder.joinToString(" → ") { ProviderNames.label(it) }}" else "") +
         (if (h.capabilities.ask) "\nAI 질문·마인드맵 지원" else "\n구 버전 브리지: AI 질문·마인드맵·새 템플릿은 업데이트 필요")
 }
 
@@ -161,7 +161,7 @@ fun BridgeConnectSection(initialUrl: String, initialToken: String, onSaved: () -
             status = try {
                 val h = if (pending != null) pending.await() else context.graph.bridgeProbe(address, secret).health()
                 badge = h?.let(::bridgeBadge)
-                if (h == null) "연결 정보를 삭제했습니다" else details(h)
+                if (h == null) "연결 정보를 삭제했습니다" else bridgeDetails(h)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: BridgeException.Offline) {

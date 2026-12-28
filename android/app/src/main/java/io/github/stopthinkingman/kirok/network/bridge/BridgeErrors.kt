@@ -56,9 +56,9 @@ object BridgeErrorCodes {
     const val PROVIDER_UNAVAILABLE = "provider_unavailable"
 
     fun messageKo(code: String, detail: String? = null): String = when (code) {
-        AUTH_EXPIRED -> "PC의 AI CLI 로그인이 만료되었습니다. PC에서 claude/codex/agy에 다시 로그인해 주세요."
+        AUTH_EXPIRED -> "PC의 AI CLI 로그인이 만료되었습니다. PC에서 Claude, Codex, Antigravity(Gemini) 중 쓰는 도구에 다시 로그인해 주세요."
         RATE_LIMITED -> "구독 AI 사용 한도에 도달했습니다. 한도가 풀리면 자동으로 다시 요약합니다."
-        PROVIDER_UNAVAILABLE -> "PC에 사용 가능한 요약 AI(claude/codex/agy)가 없습니다. PC에 CLI 설치·로그인 상태를 확인해 주세요."
+        PROVIDER_UNAVAILABLE -> "PC에 사용 가능한 요약 AI가 없습니다. PC에 CLI 설치·로그인 상태를 확인해 주세요."
         "timeout" -> "PC에서 요약이 시간 안에 끝나지 않았습니다. 자동으로 다시 시도합니다."
         "invalid_output" -> "요약 AI가 올바른 형식의 결과를 돌려주지 않았습니다. '다시 요약'으로 다른 모델을 시도해 보세요."
         "queue_full" -> "PC 브리지 작업 대기열이 가득 찼습니다. 잠시 후 자동으로 다시 시도합니다."

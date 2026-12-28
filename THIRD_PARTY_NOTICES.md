@@ -1,6 +1,6 @@
 # Third-Party Notices — Kirok (키록)
 
-This notice applies to Kirok v0.15.0 (Android app 0.15.0, PC bridge 0.9.0).
+This notice applies to Kirok v0.15.1 (Android app 0.15.1, PC bridge 0.9.0).
 
 Kirok includes or supports the following third-party components for its on-device transcription and optional local voice fingerprint features. No model files are bundled in the APK or repository; they are downloaded on demand with pinned SHA-256 checksums.
 

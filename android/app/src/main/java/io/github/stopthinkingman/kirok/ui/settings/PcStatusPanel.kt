@@ -29,19 +29,11 @@ import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BridgeCapabilities
 import io.github.stopthinkingman.kirok.network.bridge.BridgeHealth
-import io.github.stopthinkingman.kirok.network.bridge.ProviderStatus
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private fun providerLine(p: ProviderStatus): String = when {
-    !p.installed -> "설치되지 않음"
-    !p.enabled -> "꺼짐"
-    p.loggedIn == false -> "로그인 필요"
-    p.loggedIn == true -> "로그인됨"
-    else -> "설치됨 · 로그인 확인 안 됨"
-}
 
 /** Settings > PC 브리지: subscription CLI status, their order and active automatic-save destinations. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -114,26 +106,22 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
             Text(error ?: if (loading) "확인 중…" else "CLI 상태를 확인하지 못했습니다", style = Gt.type.supporting)
         } else {
             providers.forEach { p ->
+                val label = ProviderNames.label(p.name)
                 Column {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         // The status goes below the name when the arrows leave too little room beside it.
                         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(GtSpace.sm, Alignment.Start)) {
-                            Text(p.name, style = Gt.type.body)
-                            Text(providerLine(p), style = Gt.type.supporting)
+                            Text(label, style = Gt.type.body)
+                            Text(PcStatusRules.statusLine(p), style = Gt.type.supporting)
                         }
                         if (canReorder && p.name in order) for (up in listOf(true, false)) {
                             val possible = !saving && !loading && PcStatusRules.moved(order, p.name, up) != null
                             IconButton(
                                 { move(p.name, up) }, enabled = possible,
-                                modifier = Modifier.size(GtSpace.touch).semantics { contentDescription = "${p.name} 순서 ${if (up) "위로" else "아래로"}" },
+                                modifier = Modifier.size(GtSpace.touch).semantics { contentDescription = "$label 순서 ${if (up) "위로" else "아래로"}" },
                             ) { Text(if (up) "▲" else "▼", Modifier.clearAndSetSemantics { }) }
                         }
                     }
-                    val facts = listOfNotNull(
-                        p.version,
-                        p.lastOkAt?.takeIf { it.isNotBlank() }?.let { "최근 성공 $it" },
-                    ).joinToString(" · ")
-                    if (facts.isNotBlank()) Text(facts, style = Gt.type.supporting)
                     p.lastError?.takeIf { it.isNotBlank() }?.let {
                         Text("최근 오류: $it", style = Gt.type.supporting, color = MaterialTheme.colorScheme.error)
                     }
@@ -141,13 +129,7 @@ internal fun PcSubscriptionStatus(s: AppSettings) {
             }
         }
         orderError?.let { Text(it, style = Gt.type.supporting, color = MaterialTheme.colorScheme.error) }
-        val caps = health?.capabilities ?: s.bridgeCapabilities
-        val sinks = caps.sinks
-        Text(
-            if (caps.transcribe) "PC 로컬 전사 켜짐 · ${EngineCards.localModelLabel(caps.transcribeEngine)}"
-            else "PC 로컬 전사 꺼짐 · PC 설정에서 켤 수 있습니다",
-            style = Gt.type.body,
-        )
+        val sinks = (health?.capabilities ?: s.bridgeCapabilities).sinks
         Text(PcStatusRules.sinksLine(sinks), style = Gt.type.body)
         PcStatusRules.sinksNote(sinks)?.let { Text(it, style = Gt.type.supporting) }
         Text(PcStatusRules.footer(canReorder), style = Gt.type.supporting)

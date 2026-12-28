@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok
 
 import io.github.stopthinkingman.kirok.network.bridge.BridgeClient
 import io.github.stopthinkingman.kirok.network.bridge.BridgeException
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import io.github.stopthinkingman.kirok.network.bridge.ProviderStatus
 import io.github.stopthinkingman.kirok.ui.settings.PcStatusRules
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,22 @@ class PcStatusRulesTest {
         }
         assertNull(PcStatusRules.sinksNote(listOf("markdown", "notion")))
         assertNull(PcStatusRules.sinksNote(emptyList()))
+    }
+
+    @Test fun namesAreReadableAndUnknownOnesStillShow() {
+        assertEquals(listOf("Antigravity(Gemini)", "Claude", "Codex"), order.map(ProviderNames::label))
+        assertEquals("Claude", ProviderNames.label(" CLAUDE "))
+        assertEquals("Newtool", ProviderNames.label("newtool"))
+        assertEquals("", ProviderNames.label(""))
+    }
+
+    @Test fun theStatusIsOnlyWhetherTheToolCanBeUsed() {
+        val p = ProviderStatus("claude", installed = true, loggedIn = true, version = "2.1.358 (Claude Code)", lastOkAt = "2026-12-17T10:00:00Z")
+        assertEquals("로그인됨", PcStatusRules.statusLine(p))
+        assertEquals("로그인 필요", PcStatusRules.statusLine(p.copy(loggedIn = false)))
+        assertEquals("설치됨 · 로그인 확인 안 됨", PcStatusRules.statusLine(p.copy(loggedIn = null)))
+        assertEquals("꺼짐", PcStatusRules.statusLine(p.copy(enabled = false)))
+        assertEquals("설치되지 않음", PcStatusRules.statusLine(p.copy(installed = false)))
     }
 
     @Test fun movesOnePlaceAndStopsAtTheEnds() {

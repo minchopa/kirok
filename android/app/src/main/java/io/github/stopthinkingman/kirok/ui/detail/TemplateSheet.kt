@@ -12,6 +12,7 @@ import io.github.stopthinkingman.kirok.data.db.SummaryTemplateEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.data.templates.TemplateKey
+import io.github.stopthinkingman.kirok.network.bridge.ProviderNames
 import io.github.stopthinkingman.kirok.ui.common.Format
 import io.github.stopthinkingman.kirok.ui.components.*
 import io.github.stopthinkingman.kirok.ui.theme.GtIcons
@@ -72,7 +73,7 @@ fun TemplateSheet(
         if (advanced) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 (listOf<String?>(null) + AppSettings.ALL_PROVIDERS).forEach { p ->
-                    FilterChip(provider == p, { provider = p }, { Text(p ?: "자동") })
+                    FilterChip(provider == p, { provider = p }, { Text(p?.let(ProviderNames::label) ?: "자동") })
                 }
             }
             GtListRow("마인드맵 포함", subtitle = if (!caps.mindmap) "브리지 업데이트 필요" else null) {
