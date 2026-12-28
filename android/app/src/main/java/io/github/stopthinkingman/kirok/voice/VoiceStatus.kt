@@ -51,6 +51,23 @@ object VoiceStatus {
         }
     }
 
+    /** The same in a word, for the header of the recording. [known]: the app has a voice for this name. */
+    enum class Brief(val label: String, val known: Boolean = false) {
+        WORKING("기억하는 중"), DONE("등록됨", true), PERSON("등록된 사람", true), FAILED("등록 실패"), NOT("미등록")
+    }
+
+    /** Read from [line], so that the header never says something else than the sheet. */
+    fun brief(f: Facts, registered: Set<String>): Brief {
+        val text = line(f, f.name, registered).text
+        return when {
+            f.working -> Brief.WORKING
+            f.linked -> Brief.DONE
+            !text.startsWith(NOT) -> Brief.PERSON
+            f.failed != null && text != line(f.copy(failed = null), f.name, registered).text -> Brief.FAILED
+            else -> Brief.NOT
+        }
+    }
+
     /**
      * Names that 저장 saves again although nobody changed them: the AI's guesses, which the user has now seen and kept, and
      * the user's own names whose voice was never stored. A voice the user deleted keeps its name with the origin 'voice':

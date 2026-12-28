@@ -141,11 +141,15 @@ fun FindReplaceSheet(eff: List<EffectiveUtterance>, vm: DetailViewModel, close: 
 
 /**
  * 화자 관리 (§6.4): all names at once; "합치기" = giving two speakers the same name. v0.4.1 voice registration + candidates.
+ * [only]: opened from this speaker's chip, shows this one alone; [onAll] shows the others too and keeps what is typed.
  * What is typed, and where the cursor is, belongs to a speaker and outlives a new activity ([SpeakerDraft]).
  */
 @Composable
-fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit) {
+fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: Map<String, String>, defaults: Map<String, String>, ai: Set<String>, counterpart: String?, vm: DetailViewModel, close: () -> Unit, only: String? = null, onAll: () -> Unit = {}, play: SpeakerPlay? = null) {
     val speakers = remember(eff) { EffectiveTranscript.speakers(eff) }
+    // Separated again meanwhile, that speaker may be gone: then all of them.
+    val single = only != null && only in speakers
+    val seen = if (single) listOf(only!!) else speakers
     val stats = remember(eff) { eff.groupBy { it.speaker }.mapValues { (_, us) -> us.size to us.sumOf { it.endMs - it.startMs } } }
     var held by rememberSaveable(stateSaver = SpeakerDraft.Saver) { mutableStateOf(SpeakerDraft(transcriptKey)) }
     val draft = held.kept(transcriptKey, speakers)
@@ -157,7 +161,7 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
     val facts by vm.voiceFacts.collectAsState()
     val registered = remember(profiles) { profiles.map { it.name }.toSet() }
     val again = remember(facts, registered) { VoiceStatus.again(facts, registered) }
-    val autos = speakers.mapNotNull { sp -> draft.auto(sp, aliases, ai, autoLearned, found)?.let { sp to it } }.toMap()
+    val autos = seen.mapNotNull { sp -> draft.auto(sp, aliases, ai, autoLearned, found)?.let { sp to it } }.toMap()
     val profilesById = remember(profiles) { profiles.associateBy { it.id } }
     val voiceFor = remember(speakerVoices) { speakerVoices.associateBy { it.speaker } }
     val candidates = remember(voiceFor, profilesById) {
@@ -165,7 +169,7 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
     }
     var presets by remember { mutableStateOf(listOfNotNull("나", counterpart)) }
     LaunchedEffect(Unit) { presets = (presets + vm.aliasPresets()).distinct().take(12) }
-    val target = draft.target ?: speakers.firstOrNull()
+    val target = if (single) only else draft.target ?: speakers.firstOrNull()
     val voiceOn = LocalContext.current.graph.settings.settings.collectAsState(null).value?.voiceIdEnabled
     // Asked for while fingerprints are off: first the consent, then this speaker. A message would be hidden behind this sheet.
     var asked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -184,16 +188,16 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
     LaunchedEffect(voiceOn, agreed) { if (voiceOn == true) agreed?.let { agreed = null; registerSelf(it) } }
     consentFor?.let { sp -> io.github.stopthinkingman.kirok.ui.voice.VoiceConsentSheet { yes -> consentFor = null; if (yes) agreed = sp } }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    GtBottomSheet(close, "화자 관리", sheet) {
+    GtBottomSheet(close, if (single) "이름과 목소리" else "화자 관리", sheet) {
         val fields = remember { mutableMapOf<String, FocusRequester>() }
         var settled by remember { mutableStateOf(false) }
         // The lines that come and go are in a box of their own. As neighbours of a field they moved it below its own
         // button and took the cursor out of it.
         Column {
             if (draft.dropped) Text(SpeakerDraft.DROPPED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            if (autos.isNotEmpty()) Text(if (again.keys.any { it in ai }) SpeakerDraft.GUESS_NOTE else SpeakerDraft.AUTO_NOTE, style = MaterialTheme.typography.bodySmall)
+            if (autos.isNotEmpty()) Text(if (again.keys.any { it in ai && it in seen }) SpeakerDraft.GUESS_NOTE else SpeakerDraft.AUTO_NOTE, style = MaterialTheme.typography.bodySmall)
         }
-        speakers.forEach { sp -> key(sp) { Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
+        seen.forEach { sp -> key(sp) { Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
             val name = draft.value(sp, aliases)
             val (n, ms) = stats[sp] ?: (0 to 0L)
             val voice = facts[sp]?.let { VoiceStatus.line(it, name, registered) }
@@ -216,12 +220,13 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
                     }
                 }
             }
+            if (single) SpeakerSaid(remember(eff, sp) { SpeakerStrip.said(eff, sp) }, play)
             val edit = rememberNameEdit(name)
             OutlinedTextField(
                 edit.value(name), { t -> edit.typed(t, 30).let { if (it != name) change { type(sp, it, aliases) } } },
                 Modifier.fillMaxWidth().focusRequester(fields.getOrPut(sp) { FocusRequester() }).onFocusChanged { if (it.isFocused) change { focus(sp) } },
                 singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
-                trailingIcon = { TextButton({ change { copy(target = sp) } }) { Text(if (target == sp) "선택됨" else "선택") } },
+                trailingIcon = if (single) null else ({ TextButton({ change { copy(target = sp) } }) { Text(if (target == sp) "선택됨" else "선택") } }),
             )
             // In a box of its own as well: its words and buttons change while names are typed.
             Column {
@@ -232,7 +237,7 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
                 }
             }
             val others = speakers.filter { it != sp }
-            if (others.isNotEmpty() && n <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (!single && others.isNotEmpty() && n <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 others.forEach { o ->
                     TextButton({ change { merge(sp, o, SpeakerLabels.display(o, defaults), aliases) } }) {
                         val mergeLabel = draft.value(o, aliases).ifBlank { defaults[o].orEmpty() }
@@ -252,15 +257,16 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
             runCatching { fields[sp]?.requestFocus() }
         }
         Text("자주 쓰는 이름", style = MaterialTheme.typography.labelMedium)
-        target?.let { Text("누르면 ‘선택됨’인 ${SpeakerLabels.display(it, defaults)} 칸에 들어갑니다", style = MaterialTheme.typography.bodySmall) }
+        if (!single) target?.let { Text("누르면 ‘선택됨’인 ${SpeakerLabels.display(it, defaults)} 칸에 들어갑니다", style = MaterialTheme.typography.bodySmall) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             presets.forEach { p -> AssistChip({ target?.let { sp -> change { type(sp, p, aliases) } } }, { Text(p) }) }
         }
         VoiceFooter()
         Button({
-            held.kept(transcriptKey, speakers).let { vm.saveAliases(it.toSave(), shown = it.untouched(aliases)) }
+            held.kept(transcriptKey, speakers).let { vm.saveAliases(it.toSave(), shown = it.untouched(aliases, seen)) }
             close()
         }, Modifier.fillMaxWidth()) { Text("저장") }
+        if (single && speakers.size > 1) TextButton(onAll, Modifier.fillMaxWidth()) { Text("모든 화자 보기") }
     }
 }
 

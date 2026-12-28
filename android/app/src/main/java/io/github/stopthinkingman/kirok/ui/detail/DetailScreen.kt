@@ -87,6 +87,7 @@ fun DetailScreen(
     var photoView by remember { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableStateOf("") }
+    var speakerFor by rememberSaveable { mutableStateOf<String?>(null) }
     var edited by remember { mutableStateOf<String?>(null) }
     if (edited != null) DisposableEffect(vm) { val done = vm.editing(io.github.stopthinkingman.kirok.data.library.WebEdit.TITLE); onDispose { done() } }
     var jump by remember { mutableStateOf<Long?>(null) }
@@ -134,6 +135,11 @@ fun DetailScreen(
     val speakerIds = remember(effective) { io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.ids(effective) }
     val defaults = remember(speakerIds, rawAliases) { SpeakerLabels.defaults(speakerIds, rawAliases) }
     val aliases = remember(speakerIds, rawAliases) { SpeakerLabels.names(speakerIds, rawAliases) }
+    val voiceFacts by vm.voiceFacts.collectAsState()
+    val voiceProfiles by vm.voiceProfiles.collectAsState()
+    val speakerItems = remember(effective, aliases, voiceFacts, voiceProfiles) {
+        SpeakerStrip.items(io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript.speakers(effective), aliases, voiceFacts, voiceProfiles.map { it.name }.toSet())
+    }
     val hasTimedTranscript = !d.transcript?.words.isNullOrEmpty()
     val timedTranscriptState = rememberUpdatedState(hasTimedTranscript)
     val summary = remember(d, selectedChip) { (selectedChip?.result ?: d.summary)?.copy(title = title) }
@@ -328,7 +334,7 @@ fun DetailScreen(
                     voiceHint?.let { hint ->
                         var textDp by remember { mutableFloatStateOf(0f) }
                         val density = LocalDensity.current
-                        Row(Modifier.padding(bottom = DetailUiRules.hintGap(textDp).dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(bottom = if (speakerItems.isEmpty()) DetailUiRules.hintGap(textDp).dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
                             AssistChip(
                                 { when (hint) {
                                     is VoiceHint.OneTap -> vm.acceptVoiceChip(hint.chip)
@@ -346,6 +352,15 @@ fun DetailScreen(
                             if (hint.closable) GtIconButton(GtIcons.close, "이 안내 닫기", { vm.closeVoiceHint() }, tint = Gt.colors.textSecondary, iconSize = 18.dp)
                         }
                     }
+                }
+                // On a low screen the map keeps the room it has.
+                if (speakerItems.isNotEmpty() && !(tab == 1 && cramped)) {
+                    val font = LocalDensity.current.fontScale
+                    SpeakerStripRow(
+                        speakerItems, count = tab == 1 || voiceHint !is VoiceHint.NameThem, wrap = !cramped && SpeakerStrip.wraps(speakerItems.size, viewport.value, font),
+                        onAll = { sheet = "speakers" }, onSpeaker = { speakerFor = it; sheet = "speaker" },
+                        Modifier.padding(bottom = DetailUiRules.hintGap(20 * font).dp),
+                    )
                 }
             }
             if (!cramped) tabs()
@@ -378,7 +393,7 @@ fun DetailScreen(
                     MindmapView(remember(summary) { MindmapBuilder.forSummary(summary) }, { sheet = "map" }, ::ask, ::copy, vm::jumpTo)
                 }
                 2 -> TranscriptTab(
-                    d.transcript, d.rec.durationMs, effective, moments, aliases, positionMs, playing, ::seek, { sheet = "speakers" }, vm, ::copy, ::ask, jump,
+                    d.transcript, d.rec.durationMs, effective, moments, aliases, positionMs, playing, ::seek, vm, ::copy, ::ask, jump,
                     findOpen = findOpen, findQuery = findQuery,
                     onFindQueryChange = { findQuery = it },
                     onFindClose = { findOpen = false; findQuery = ""; findFocus = false },
@@ -417,7 +432,9 @@ fun DetailScreen(
             }) { Text("다시 만들기") }
         }
         "replace" -> FindReplaceSheet(effective, vm, ::close)
-        "speakers" -> SpeakerSheet(remember(d.transcript) { d.transcript?.let(io.github.stopthinkingman.kirok.data.diarize.TranscriptKey::of).orEmpty() }, effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close)
+        "speakers", "speaker" -> SpeakerSheet(remember(d.transcript) { d.transcript?.let(io.github.stopthinkingman.kirok.data.diarize.TranscriptKey::of).orEmpty() }, effective, rawAliases, defaults, aiSpeakers, r.counterpart, vm, ::close,
+            only = speakerFor.takeIf { sheet == "speaker" }, onAll = { sheet = "speakers" },
+            play = if (missingAudio) null else SpeakerPlay(positionMs.takeIf { playing }, ::seek) { playback.toggle(playItem) })
         // What was asked when it opened: the hint is gone as soon as the names are saved.
         "me" -> {
             val asked = remember { voiceHint as? VoiceHint.WhoIsMe }
@@ -676,7 +693,6 @@ private fun TranscriptTab(
     positionMs: Long,
     playing: Boolean,
     onSeek: (Long) -> Unit,
-    onSpeakers: () -> Unit,
     vm: DetailViewModel, copy: (String) -> Unit, ask: (String) -> Unit, jump: Long?,
     findOpen: Boolean, findQuery: String, onFindQueryChange: (String) -> Unit, onFindClose: () -> Unit,
     findFocus: Boolean, onFindFocused: () -> Unit, onFindShown: (Boolean) -> Unit,
@@ -886,12 +902,8 @@ private fun TranscriptTab(
                 TranscriptViewChips(0, guesses.size, {}, { onGuessMode(true) }, { onPolishMode(true) }) {
                     FilterChip(only, { only = !only }, { ChipLabel("하이라이트만 보기") })
                 }
-                if (speakers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    speakers.forEach { sp ->
-                        AssistChip(onClick = onSpeakers, label = { Text(SpeakerLabels.display(sp, aliases), color = colors.speaker(palette.getValue(sp))) })
-                    }
-                    AssistChip(onClick = onSpeakers, label = { Text("화자 관리") })
-                } else {
+                // Who they are is in the header.
+                if (speakers.isEmpty()) {
                     val line = separationLine ?: SeparationRules.Line(io.github.stopthinkingman.kirok.network.stt.DiarizeNotes.of(t, durationMs))
                     Text(line.text + " · 발화 메뉴에서 화자를 지정할 수 있습니다", style = MaterialTheme.typography.labelSmall)
                 }

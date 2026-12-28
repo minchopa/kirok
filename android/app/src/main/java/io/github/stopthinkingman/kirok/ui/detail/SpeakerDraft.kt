@@ -79,9 +79,9 @@ data class SpeakerDraft(
         )
     }
 
-    /** Stored names that are left as they are; some are saved again for their voice ([io.github.stopthinkingman.kirok.voice.VoiceStatus.keep]). */
-    fun untouched(stored: Map<String, String>): Map<String, String> =
-        stored.filter { (sp, name) -> name.isNotBlank() && value(sp, stored).trim() == name.trim() } - toSave().keys
+    /** Stored names of the [seen] speakers that are left as they are; some are saved again for their voice ([io.github.stopthinkingman.kirok.voice.VoiceStatus.keep]). */
+    fun untouched(stored: Map<String, String>, seen: Collection<String> = stored.keys): Map<String, String> =
+        stored.filter { (sp, name) -> sp in seen && name.isNotBlank() && value(sp, stored).trim() == name.trim() } - toSave().keys
 
     fun toSave(): Map<String, String> =
         VoiceLearnRules.namesToSave(typed.mapValues { it.value.base }, typed.mapValues { it.value.text }, merged, handled)
