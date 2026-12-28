@@ -93,6 +93,9 @@ data class BridgeCapabilities(
     @SerialName("automation_level") val automationLevel: Boolean = false,
     /** bridge 0.8.0: `events` in the summary. */
     val events: Boolean = false,
+    /** bridge 0.9.0: the web library, and the readable files next to the PC backup. */
+    val library: Boolean = false,
+    val readable: Boolean = false,
 ) {
     fun supportsTemplate(wire: String): Boolean = wire in templates
 

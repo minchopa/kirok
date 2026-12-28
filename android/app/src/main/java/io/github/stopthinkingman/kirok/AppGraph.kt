@@ -28,7 +28,7 @@ class AppGraph(context: Context) {
         cancelSending = { io.github.stopthinkingman.kirok.report.ReportSending.cancel(appContext) },
     ) }
     val recordings: RecordingRepository by lazy {
-        RecordingRepository(db, dropFiles = ::dropSends) { ref ->
+        RecordingRepository(db, dropFiles = ::dropSends, web = { readable.trash.of(it.id, it.deletedAtMs ?: 0) }) { ref ->
             // A deleted recording takes its on-device checkpoint (recognized text) with it.
             if (ref.startsWith("dev:")) {
                 io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(appContext.filesDir, "stt-jobs"))
@@ -83,6 +83,10 @@ class AppGraph(context: Context) {
     val folderScanner: FolderScanner by lazy { FolderScanner(appContext) }
     /** v0.4.0 backup and restore (BACKUP_PLAN §5, §6). */
     val backup: io.github.stopthinkingman.kirok.data.backup.BackupRunner by lazy { io.github.stopthinkingman.kirok.data.backup.BackupRunner(appContext, this) }
+    /** v0.14.0 readable files (WEB_LIBRARY_PLAN §7). */
+    val readable by lazy { io.github.stopthinkingman.kirok.data.library.ReadableRunner(appContext, this) }
+    /** v0.14.0 "PC 웹 뷰어". */
+    val library by lazy { io.github.stopthinkingman.kirok.data.library.LibraryRunner(appContext, this, (appContext as KirokApp).appScope) }
     /** v0.6.0 Google Drive authorization (GDRIVE_BACKUP_PLAN §3.1: Play services AuthorizationClient). */
     val driveAuth: io.github.stopthinkingman.kirok.data.gdrive.DriveAuth by lazy {
         io.github.stopthinkingman.kirok.data.gdrive.PlayDriveAuth(appContext) {

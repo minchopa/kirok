@@ -40,7 +40,8 @@ class DeleteTombstoneTest {
         override suspend fun hasActiveUri(uri: String) = visible().any { it.mediaUri == uri }
         override suspend fun getRaw(id: Long) = rows[id]
         override suspend fun put(e: RecordingEntity) { rows[e.id] = e }
-        override suspend fun tombstones() = rows.values.filter { it.deletedAtMs != null }
+        var onTombstones: () -> Unit = {}
+        override suspend fun tombstones() = onTombstones().let { rows.values.filter { it.deletedAtMs != null } }
         override suspend fun deleteChildren(recordingId: Long) { children.remove(recordingId) }
         override suspend fun releaseBudget(recordingId: Long) { released += recordingId; reservations.remove(recordingId) }
 
@@ -238,6 +239,27 @@ class DeleteTombstoneTest {
         assertEquals(listOf(1L), d.purgePending().map { it.id })
         assertTrue(d.purgePending().isEmpty()) // idempotent
         assertNull(store.rows[2]!!.deletedAtMs)
+    }
+
+    /** Deleted on the web: its contents stay for 30 days, and it comes back as it was. */
+    @Test
+    fun whatTheWebDeletedIsNotWiped() = runBlocking {
+        val web = mutableMapOf(1L to RecordingDeleter.Web.KEPT)
+        val store = FakeStore().apply { (1L..3L).forEach { rows[it] = rec(it, RecordingState.DONE) } }
+        val d = RecordingDeleter(store, web = { web[it.id] ?: RecordingDeleter.Web.NO }) { now }
+        d.softDelete(listOf(1, 2))
+        // The web deletes 3 while the start of the app looks for what to wipe.
+        store.onTombstones = { store.onTombstones = {}; web[3] = RecordingDeleter.Web.KEPT; store.rows[3] = store.rows[3]!!.copy(deletedAtMs = now) }
+        assertEquals(listOf(2L), d.purgePending().map { it.id })
+        assertTrue(d.purge(listOf(1, 3)).isEmpty())
+        assertEquals("본문", store.rows[3]!!.transcriptText)
+        assertEquals(setOf(1L, 2L, 3L), d.reviveAll().map { it.id }.toSet())
+        for (id in listOf(1L, 3L)) rec(id, RecordingState.DONE).let { r -> assertEquals(r.copy(updatedAtMs = now), store.rows[id]!!.copy(createdAtMs = r.createdAtMs)) }
+        assertNull(store.rows[2]!!.transcriptText)
+        d.softDelete(listOf(1, 3))
+        web[1] = RecordingDeleter.Web.EXPIRED
+        assertEquals(listOf(1L), d.purgePending().map { it.id })
+        assertEquals("asked for by hand", listOf(3L), d.purge(listOf(3), now = true).map { it.id })
     }
 
     @Test

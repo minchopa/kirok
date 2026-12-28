@@ -40,6 +40,8 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
                 WorkScheduler.enqueueDriveBackup(applicationContext)
             }
         }
+        runCatching { g.deletes.purgeExpired() }
+        runCatching { if (g.settings.current().webLibraryActive) WorkScheduler.enqueueLibrarySync(applicationContext) }
         return Result.success()
     }
 

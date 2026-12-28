@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.ui.detail
 
+import io.github.stopthinkingman.kirok.data.library.EditsOnScreen
 import io.github.stopthinkingman.kirok.network.ReportCodes
 import io.github.stopthinkingman.kirok.report.ErrorReporter
 import io.github.stopthinkingman.kirok.report.ReportDomain
@@ -609,6 +610,9 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     /** §6.7: never send this recording in a multi-recording question. */
     fun setNoSink(excluded: Boolean) = viewModelScope.launch {
         g.settings.setSummaryNoSink(id, excluded)
+        // Taken out of the web library and the readable files, or put back.
+        g.library.changed()
+        io.github.stopthinkingman.kirok.worker.WorkScheduler.backupIfActive(g.appContext, g.settings.current())
         _events.tryEmit(DetailEvent.Message(if (excluded) "이 녹음은 PC 자동 저장에서 제외합니다" else "이 녹음은 PC 자동 저장에 포함합니다"))
     }
 
@@ -633,9 +637,16 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         g.db.recordings().setAskExcluded(id, excluded, System.currentTimeMillis())
         _events.tryEmit(DetailEvent.Message(if (excluded) "전체 질문에서 제외했습니다" else "전체 질문에 다시 포함합니다"))
     }
-    fun setTitle(t: String) = viewModelScope.launch { g.recordings.setTitle(id, t) }
-    fun setNote(n: String) = viewModelScope.launch { g.recordings.setNote(id, n) }
-    fun setTags(tags: List<String>) = viewModelScope.launch { g.recordings.setTags(id, tags) }
+    private var saving: kotlinx.coroutines.Job? = null
+    fun setTitle(t: String) = viewModelScope.launch { g.recordings.setTitle(id, t) }.also { saving = it }
+    fun setNote(n: String) = viewModelScope.launch { g.recordings.setNote(id, n) }.also { saving = it }
+    fun setTags(tags: List<String>) = viewModelScope.launch { g.recordings.setTags(id, tags) }.also { saving = it }
+
+    /** While [field] is open for editing, what the web changed in it waits; also until the last change is saved. */
+    fun editing(field: String): () -> Unit {
+        EditsOnScreen.begin(id, field)
+        return { (saving ?: kotlinx.coroutines.Job().apply { complete() }).invokeOnCompletion { EditsOnScreen.end(id, field) } }
+    }
     fun toggleHighlight(startMs: Long, endMs: Long, text: String) = viewModelScope.launch {
         val exists = highlights.value.any { it.startMs == startMs }
         g.recordings.toggleHighlight(id, startMs, endMs, text, exists)

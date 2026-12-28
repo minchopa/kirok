@@ -41,6 +41,8 @@ interface DriveStore {
     suspend fun getFile(id: String): DriveFile?
     suspend fun createFolder(name: String, parent: String?, props: Map<String, String>): String
     suspend fun startUpload(meta: UploadMeta, size: Long): String
+    /** New contents for the file [id]; the rest as [startUpload]. */
+    suspend fun startUpdate(id: String, meta: UploadMeta, size: Long): String = throw UnsupportedOperationException()
     suspend fun uploadFrom(
         sessionUri: String, file: File, offset: Long = 0L, deadlineMs: Long = Long.MAX_VALUE,
         canContinue: suspend () -> Boolean = { true },
@@ -224,10 +226,14 @@ class DriveClient(
         return id
     }
 
-    override suspend fun startUpload(meta: UploadMeta, size: Long): String {
-        val u = url(uploadBase, "/files", mapOf("uploadType" to "resumable"))
-        val req = Request.Builder().url(u)
-            .post(json.encodeToString(UploadMeta.serializer(), meta).toRequestBody(JSON))
+    override suspend fun startUpload(meta: UploadMeta, size: Long): String =
+        startSession(Request.Builder().url(url(uploadBase, "/files", mapOf("uploadType" to "resumable"))), "POST", meta, size)
+
+    override suspend fun startUpdate(id: String, meta: UploadMeta, size: Long): String =
+        startSession(Request.Builder().url(url(uploadBase, "/files/$id", mapOf("uploadType" to "resumable"))), "PATCH", meta, size)
+
+    private suspend fun startSession(to: Request.Builder, method: String, meta: UploadMeta, size: Long): String {
+        val req = to.method(method, json.encodeToString(UploadMeta.serializer(), meta).toRequestBody(JSON))
             .header("X-Upload-Content-Length", size.toString())
             .build()
         return call(req) { r ->

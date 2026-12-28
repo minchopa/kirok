@@ -4,6 +4,7 @@
 //	kirok-bridge pair    create/rotate the Bearer token and print a pairing QR
 //	kirok-bridge health  check the local agy / claude / codex CLIs
 //	kirok-bridge backup  status|prune|purge the phone backup store
+//	kirok-bridge web     print a one-time address to log in to the web viewer
 //	kirok-bridge after-summary  choose the tool that gets each new summary
 package main
 
@@ -36,12 +37,13 @@ commands:
   pair     create a pairing token and print the QR code / JSON payload
   health   check installed provider CLIs (agy, claude, codex)
   backup   status | prune | purge --device <id> | purge --all
+  web      print a one-time address to log in to the web viewer
   after-summary   show | set <tool> | test: what happens after each summary
 
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.8.0"
+var Version = "0.9.0"
 
 func main() {
 	if Version != "" {
@@ -64,6 +66,8 @@ func main() {
 		err = cmdHealth(os.Args[2:])
 	case "backup":
 		err = cmdBackup(os.Args[2:])
+	case "web":
+		err = cmdWeb(os.Args[2:])
 	case "after-summary":
 		err = cmdAfterSummary(os.Args[2:])
 	case "-h", "--help", "help":

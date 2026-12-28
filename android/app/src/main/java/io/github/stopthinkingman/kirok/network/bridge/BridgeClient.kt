@@ -389,6 +389,7 @@ class BridgeClient(
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
                 providerOrder = flag("provider_order"), events = flag("events"),
                 automationLevel = flag("automation_level"),
+                library = flag("library"), readable = flag("readable"),
             )
         }
     }

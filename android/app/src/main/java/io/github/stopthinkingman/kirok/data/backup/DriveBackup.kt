@@ -579,18 +579,14 @@ class DriveBackup(
             rootId = cached
             return cached
         }
-        val found = store.list(ROOT_Q, SPACE).firstOrNull { it.id.isNotBlank() && !it.trashed && it.id != stale && it.id != cached }?.id
-        val chosen = found ?: store.createFolder(ROOT_NAME, null, mapOf(APP_KIND to KIND_ROOT))
+        val chosen = findOrCreateRoot(store, setOfNotNull(stale, cached))
         rootId = chosen
         audioFolderId = null
         if (chosen != cfg.folderId) updates.onFolderId(chosen)
         return chosen
     }
 
-    private suspend fun isLiveFolder(id: String): Boolean {
-        val f = store.getFile(id) ?: return false
-        return !f.trashed && f.id.isNotBlank()
-    }
+    private suspend fun isLiveFolder(id: String): Boolean = isLive(store, id)
 
     private suspend fun ensureAudioFolder(cfg: DriveConfig): String {
         val root = resolveRoot(cfg)
@@ -635,6 +631,16 @@ class DriveBackup(
     )
 
     companion object {
+        private suspend fun isLive(store: DriveStore, id: String): Boolean = store.getFile(id)?.let { !it.trashed && it.id.isNotBlank() } == true
+
+        private suspend fun findOrCreateRoot(store: DriveStore, dead: Set<String>): String =
+            store.list(ROOT_Q, SPACE).firstOrNull { it.id.isNotBlank() && !it.trashed && it.id !in dead }?.id
+                ?: store.createFolder(ROOT_NAME, null, mapOf(APP_KIND to KIND_ROOT))
+
+        /** The live "Kirok 백업" folder for what is put next to the backups. */
+        suspend fun liveRoot(store: DriveStore, cached: String?): String =
+            cached?.takeIf { it.isNotBlank() && isLive(store, it) } ?: findOrCreateRoot(store, setOfNotNull(cached))
+
         /** Deletes every id; one failure does not stop the rest. Returns how many could not be deleted. */
         suspend fun deleteEach(ids: List<String>, delete: suspend (String) -> Unit): Int {
             var failed = 0

@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
-class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit = {}, dropJob: (String) -> Unit = {}) {
+class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit = {}, web: (RecordingEntity) -> RecordingDeleter.Web = { RecordingDeleter.Web.NO }, dropJob: (String) -> Unit = {}) {
     private val dao = db.recordings()
     private val index = SearchIndexer(db)
 
@@ -110,7 +110,7 @@ class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit
         }
         override suspend fun releaseBudget(recordingId: Long) = ledger.release(recordingId)
     }
-    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob, dropFiles = dropFiles)
+    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob, dropFiles = dropFiles, web = web)
 
     // ---- Star / note / title / tags
     suspend fun setStarred(ids: Collection<Long>, starred: Boolean, nowMs: Long = System.currentTimeMillis()) = db.withTransaction {

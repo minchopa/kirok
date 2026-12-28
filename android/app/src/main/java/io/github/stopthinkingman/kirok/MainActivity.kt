@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import android.content.Intent
@@ -65,6 +68,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // A recreated activity (rotation, dark mode) must not reopen the launch intent's recording again.
         if (savedInstanceState == null) handleIntent(intent)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { graph.library.whileVisible() } }
         setContent {
             if (BuildConfig.ENABLE_SELF_UPDATE) io.github.stopthinkingman.kirok.ui.StartUpdates()
             val settings by graph.settings.settings.collectAsState(initial = null)

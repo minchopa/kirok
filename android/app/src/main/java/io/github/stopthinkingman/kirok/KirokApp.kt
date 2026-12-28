@@ -78,6 +78,7 @@ class KirokApp : Application() {
             runCatching { graph.db.scanLedger().deleteOlderThan(System.currentTimeMillis() - io.github.stopthinkingman.kirok.data.db.ScanLedgerEntity.KEEP_MS) }
             // Deletions whose undo window was cut short by the process dying are finished now.
             runCatching { graph.deletes.purgePending() }
+            runCatching { graph.library.watch() }
             // Shares cancelled by a crash / process death leave copies nobody references (§9.2).
             runCatching { graph.imports.cleanupOrphans() }
             // §5.3: a recording whose process died is wrapped into M4A and listed as "복구된 녹음".
@@ -166,6 +167,7 @@ class KirokApp : Application() {
                         if (s.pcBackupActive && (graph.backup.dirtyCount() > 0 || s.backupAudio)) WorkScheduler.enqueueBackup(this@KirokApp)
                         // §4.3: Google Drive backup held for Wi-Fi / with audio waiting runs now.
                         if (s.gdriveBackupActive && (graph.backup.driveDirty(s) || s.gdriveAudio)) WorkScheduler.enqueueDriveBackup(this@KirokApp)
+                        if (s.webLibraryActive) WorkScheduler.enqueueLibrarySync(this@KirokApp)
                         // On-device model downloads waiting for Wi-Fi continue now.
                         runCatching { graph.sttModels.rekickWaiting() }
                     }

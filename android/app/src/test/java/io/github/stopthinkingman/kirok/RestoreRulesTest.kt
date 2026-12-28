@@ -185,6 +185,24 @@ class RestoreMergerTest {
         src.close(); dst.close()
     }
 
+    /** Deleted on the web less than 30 days ago: what is here is newer than the backup. */
+    @Test
+    fun aDeletedRecordingThatStillHasItsContentsOnlyComesBack() {
+        val src = BackupTestDb(); val dst = BackupTestDb()
+        recording(src, 1, note = "옛 메모"); BackupSamples.children(src, 1)
+        recording(dst, 7, sha = sha(1), deleted = 3, note = "새 메모"); BackupSamples.children(dst, 7)
+        val stage = ObjectStaging(tmp.newFolder())
+        val m = backupOf(src, stage)
+        fun restore(revive: Boolean) = RestoreEngine(dst, { stage.file(it).inputStream() }, tmp.newFolder()).apply(m, RestoreEngine.Options(reviveDeleted = revive))
+        assertEquals(1, restore(false).skippedDeleted)
+        assertEquals(3L, dst.query("SELECT deletedAtMs FROM recordings").single()["deletedAtMs"])
+        assertEquals(1, restore(true).filled)
+        val row = dst.query("SELECT * FROM recordings").single()
+        assertNull(row["deletedAtMs"]); assertEquals("새 메모", row["userNote"])
+        assertEquals(1L, dst.count("SELECT COUNT(*) FROM highlights WHERE recordingId = 7"))
+        src.close(); dst.close()
+    }
+
     /** U-7: insert refused by DbGuards (-1) → children never attached to another recording. */
     @Test
     fun refusedInsertNeverAttachesChildrenElsewhere() {

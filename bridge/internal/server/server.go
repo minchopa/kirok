@@ -1,5 +1,6 @@
 // Package server exposes the bridge HTTP API. Every /v1/* route requires
-// the paired Bearer token (constant-time compare).
+// the paired Bearer token (constant-time compare). /web/* is the browser
+// side with its own login (web.go).
 package server
 
 import (
@@ -21,8 +22,10 @@ import (
 	"github.com/Stopthinkingman/kirok/bridge/internal/config"
 	"github.com/Stopthinkingman/kirok/bridge/internal/correct"
 	"github.com/Stopthinkingman/kirok/bridge/internal/jobs"
+	"github.com/Stopthinkingman/kirok/bridge/internal/library"
 	"github.com/Stopthinkingman/kirok/bridge/internal/polish"
 	"github.com/Stopthinkingman/kirok/bridge/internal/provider"
+	"github.com/Stopthinkingman/kirok/bridge/internal/readable"
 	"github.com/Stopthinkingman/kirok/bridge/internal/sinks"
 	"github.com/Stopthinkingman/kirok/bridge/internal/summary"
 	"github.com/Stopthinkingman/kirok/bridge/internal/transcribe"
@@ -37,7 +40,7 @@ const MaxKeyLen = 256
 
 // Version is the bridge version reported by /v1/health. Override at build
 // time with -ldflags "-X main.Version=0.3.1".
-var Version = "0.8.0"
+var Version = "0.9.0"
 
 // HealthFunc reports provider status (injected for tests).
 type HealthFunc func(ctx context.Context) []provider.Status
@@ -54,6 +57,12 @@ type Server struct {
 	backup       *backup.Store
 	backupSem    chan struct{}
 	backupTiming backupTiming
+
+	// Both are nil when off. library and webAuth go together.
+	library  *library.Store
+	webAuth  *webAuth
+	readable *readable.Store
+	docSem   chan struct{}
 
 	hc *healthCache
 
@@ -86,6 +95,9 @@ func New(cfg *config.Config, m *jobs.Manager, a *ask.Executor, health HealthFunc
 	}
 	s.dispatcher.AddAfter(cfg.AfterSummary, cfg.Sinks.Markdown.Dir, AfterCLI(cfg))
 	s.backup = openBackup(cfg)
+	s.library, s.webAuth = openLibrary(cfg)
+	s.readable = openReadable(cfg)
+	s.docSem = make(chan struct{}, maxDocUploads)
 	return s
 }
 
@@ -141,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PUT /v1/automation/level", s.handlePutLevel)
 	}
 	s.registerBackup(mux)
+	s.registerLibrary(mux)
 	// Unauthenticated liveness probe; reveals nothing.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -149,9 +162,17 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) secure(next http.Handler) http.Handler {
+	var web http.Handler
+	if s.library != nil {
+		web = s.webHandler()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if web != nil && isWebPath(r.URL) {
+			web.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/healthz" && !s.authorized(r) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="kirok-bridge"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
@@ -208,6 +229,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"backup":           s.backup != nil,
 			"backup_audio":     s.backup != nil && s.backup.AllowAudio(),
 			"backup_format":    backup.Format,
+			"library":          s.library != nil,
+			"readable":         s.readable != nil,
 			"limits": map[string]int{
 				"notes": summary.MaxNotes, "glossary": summary.MaxGlossary,
 				"sources": ask.MaxSources, "custom_instructions": summary.MaxCustomInstructions,

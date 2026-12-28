@@ -62,6 +62,9 @@ object SettingsIndex {
         this += of(SettingsSection.STT, "예산", "월간 전사 예산 (USD)" to "한 달에 쓸 전사 비용")
         this += of(SettingsSection.BRIDGE, "연결", "PC 브리지 연결" to "주소, Bearer 토큰, QR 스캔, JSON 붙여넣기, 연결 테스트")
         this += of(SettingsSection.BRIDGE, "구독 CLI · 자동 저장", "구독 CLI 상태" to "로그인 상태와 순서, 자동 저장 대상")
+        this += of(SettingsSection.BRIDGE, "PC 웹 뷰어",
+            "PC 웹 뷰어" to "PC 브라우저에서 기록 보기와 고치기. 웹 보관함", "브라우저로 열기" to "PC 웹 뷰어를 켜면 보입니다",
+            "로그인 코드 보기" to "PC 웹 뷰어를 켜면 보입니다", "지금 동기화" to "PC 웹 뷰어를 켜면 보입니다")
         this += of(SettingsSection.BRIDGE, "PC 자동 처리",
             "추천만" to "업무 시작 자유도 1단계. PC에 자동 처리 도구를 연결하면 보입니다",
             "조사와 초안" to "업무 시작 자유도 2단계. PC에 자동 처리 도구를 연결하면 보입니다",
@@ -89,14 +92,17 @@ object SettingsIndex {
         this += of(SettingsSection.BACKUP, BackupGroups.DRIVE,
             "Google Drive 백업" to "계정 연결", "자동 백업" to "연결하면 보입니다", "Drive에 원본 오디오도 백업" to "Drive 용량을 사용합니다. 연결하면 보입니다",
             "음성 지문 포함" to "연결하면 보입니다", "백업 암호" to "연결하면 보입니다", "Drive에 지금 백업" to "연결하면 보입니다",
+            "읽기용 파일(.md·HTML)" to "앱 없이 읽는 사본. 연결하면 보입니다",
             "Google Drive에서 복원" to "기기·시점 선택. 연결하면 보입니다",
             "Drive 백업 삭제" to "이 기기의 백업 / 전체. 연결하면 보입니다", "연결 해제" to "Google Drive 연결 정보를 지웁니다. 연결하면 보입니다")
         this += of(SettingsSection.BACKUP, BackupGroups.PC,
             "PC 백업" to "녹음이 끝나거나 바뀌면 PC로 백업", "PC에 원본 오디오도 백업" to "PC 백업을 켜면 보입니다",
             "오디오는 Wi‑Fi에서만" to "PC에 원본 오디오 백업을 켜면 보입니다", "PC에 지금 백업" to "PC 백업을 켜면 보입니다",
+            "읽기용 파일(.md·HTML)" to "앱 없이 읽는 사본. PC 백업을 켜면 보입니다",
             "이 기기의 PC 백업 삭제" to "PC에 저장된 이 기기의 백업")
         this += of(SettingsSection.BACKUP, BackupGroups.FILES,
-            "백업 파일 만들기" to "암호 설정 권장", "백업 폴더 지정" to "한 번 지정하면 원탭으로 백업", "폴더에 지금 백업" to "백업 폴더를 지정하면 보입니다")
+            "백업 파일 만들기" to "암호 설정 권장", "백업 폴더 지정" to "한 번 지정하면 원탭으로 백업", "폴더에 지금 백업" to "백업 폴더를 지정하면 보입니다",
+            "읽기용 파일(.md·HTML)" to "앱 없이 읽는 사본. 백업 폴더를 지정하면 보입니다", "읽기용 파일 저장(.zip)" to "앱 없이 읽는 사본을 파일 하나로")
         this += of(SettingsSection.BACKUP, BackupGroups.CONTENT, "첨부 사진도 백업" to "PC 백업과 파일·폴더 백업에 모두 적용됩니다")
         this += of(SettingsSection.BACKUP, BackupGroups.RESTORE, "PC에서 복원" to "기기·시점 선택", "파일에서 복원" to "백업 파일을 골라 복원")
         this += of(SettingsSection.DATA, null,
@@ -109,7 +115,7 @@ object SettingsIndex {
         this += of(SettingsSection.HELP, "API 키 발급 안내", "API 키 발급 안내" to "Google Gemini, OpenRouter, Microsoft Azure 발급 방법")
         this += of(SettingsSection.HELP, "무료 PC 로컬 전사 안내", "무료 PC 로컬 전사 안내" to "Cohere Transcribe 2.0 Nano")
         this += of(SettingsSection.PRIVACY, null,
-            "개인정보처리방침" to "브라우저에서 엽니다", "삭제한 녹음 다시 표시" to "미처리 목록에 추가합니다", "데이터 전송 동의 철회" to "자동 감지와 전송을 중단합니다")
+            "개인정보처리방침" to "브라우저에서 엽니다", "삭제한 녹음 다시 표시" to "미처리 목록에 추가합니다", "웹에서 지운 녹음" to "30일 안에 되돌리기. 있으면 보입니다", "데이터 전송 동의 철회" to "자동 감지와 전송을 중단합니다")
         for ((row, about) in listOf(
             ReportConsentText.ROW to "오류 종류와 코드 위치 같은 기술 정보를 개발자에게 보냅니다. 켜기 전에 동의를 받습니다",
             ReportConsentText.ROW_WAITING to "오류 자동 보고를 켜면 보입니다",

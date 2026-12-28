@@ -59,6 +59,8 @@ type Config struct {
 	Updates    UpdatesConfig    `yaml:"updates"`
 	Transcribe TranscribeConfig `yaml:"transcribe"`
 	Backup     BackupConfig     `yaml:"backup"`
+	Web        WebConfig        `yaml:"web"`
+	Readable   ReadableConfig   `yaml:"readable"`
 	Sinks      sinks.Config     `yaml:"sinks,omitempty"`
 	Automation AutomationConfig `yaml:"automation,omitempty"`
 	// AfterSummary is the one tool that gets each new summary (default off).
@@ -95,6 +97,8 @@ func Default() *Config {
 		Updates:       UpdatesConfig{Repo: "minchopa/kirok", TimeoutSec: 120},
 		Transcribe:    TranscribeConfig{URL: "http://127.0.0.1:8000/v1/audio/transcriptions", Model: "CohereLabs/cohere-transcribe-2.0-nano", TranscriptMode: "clean", MaxBodyMB: 50, TimeoutSec: 600},
 		Backup:        DefaultBackup(),
+		Web:           DefaultWeb(),
+		Readable:      DefaultReadable(),
 		Listen:        "127.0.0.1:8787",
 		FallbackOrder: append([]string(nil), DefaultFallbackOrder...),
 		TimeoutSec:    180,
@@ -157,6 +161,8 @@ func Load(path string) (*Config, error) {
 	onDisk.Updates = cfg.Updates
 	onDisk.Transcribe = cfg.Transcribe
 	onDisk.Backup = cfg.Backup
+	onDisk.Web = cfg.Web
+	onDisk.Readable = cfg.Readable
 	if err := yaml.Unmarshal(data, &onDisk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -177,6 +183,8 @@ func merge(dst, src *Config) {
 	dst.Transcribe = src.Transcribe
 	dst.Transcribe.TranscriptMode = strings.ToLower(strings.TrimSpace(dst.Transcribe.TranscriptMode))
 	dst.Backup = src.Backup
+	dst.Web = src.Web
+	dst.Readable = src.Readable
 	dst.Automation = src.Automation
 	dst.Sinks = src.Sinks
 	dst.AfterSummary = src.AfterSummary

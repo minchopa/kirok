@@ -19,7 +19,10 @@ fun NoteSheet(initial: String, vm: DetailViewModel, close: () -> Unit) {
         }
     }
     LaunchedEffect(note) { delay(500); flush() }
-    DisposableEffect(Unit) { onDispose { flush() } }
+    DisposableEffect(Unit) {
+        val done = vm.editing(io.github.stopthinkingman.kirok.data.library.WebEdit.NOTE)
+        onDispose { flush(); done() }
+    }
     GtBottomSheet(close, "내 메모") {
         OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 5,
             supportingText = { Text(if (saved == note) "자동 저장" else "저장 중…") })

@@ -88,6 +88,7 @@ fun DetailScreen(
     var sheet by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableStateOf("") }
     var edited by remember { mutableStateOf<String?>(null) }
+    if (edited != null) DisposableEffect(vm) { val done = vm.editing(io.github.stopthinkingman.kirok.data.library.WebEdit.TITLE); onDispose { done() } }
     var jump by remember { mutableStateOf<Long?>(null) }
     // M2 단어 등록 추천: snackbar [등록] and the one-time notice before the first registration.
     val snackbar = remember { SnackbarHostState() }
@@ -445,6 +446,7 @@ fun DetailScreen(
 private fun TagSheet(vm: DetailViewModel, tags: List<String>, close: () -> Unit) {
     val all by vm.allTags.collectAsState()
     var input by remember { mutableStateOf("") }
+    DisposableEffect(vm) { val done = vm.editing(io.github.stopthinkingman.kirok.data.library.WebEdit.TAGS); onDispose { done() } }
     GtBottomSheet(close, "태그 · ${tags.size}/10") {
         tags.forEach { tag -> AssistChip({ vm.setTags(tags - tag) }, { Text("#$tag ×") }) }
         if (tags.size < 10) {
@@ -609,7 +611,7 @@ private fun SummaryTab(
         s.sections().forEach { section ->
             SectionCard(section.title) {
                 section.items.forEachIndexed { i, item ->
-                    val key = io.github.stopthinkingman.kirok.util.Hashing.sha256Hex(section.title + "/" + item)
+                    val key = io.github.stopthinkingman.kirok.data.library.LibraryDocs.todoKey(section.title, item)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (section.isTodo) Checkbox(key in checks, { vm.toggleTodo(key) })
                         Text(if (section.isTodo) item else "• $item", Modifier.weight(1f))

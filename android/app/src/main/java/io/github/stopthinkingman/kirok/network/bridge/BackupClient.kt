@@ -81,7 +81,7 @@ class BackupClient(
 
     private suspend fun gate() { if (!sendAllowed()) throw BridgeException.WifiOnlyHold() }
 
-    private fun base(): HttpUrl {
+    internal fun base(): HttpUrl {
         val u = baseUrl?.trim()?.trimEnd('/')?.plus("/")?.toHttpUrlOrNull()
         if (u == null || token.isNullOrBlank()) throw BridgeException.NotConfigured()
         return u
@@ -250,7 +250,7 @@ class BackupClient(
     private suspend fun call(req: Request): JsonObject = callRetrying(req).second
 
     /** Retries `429 busy` after `Retry-After` (default 5 s). */
-    private suspend fun callRetrying(req: Request): Pair<Int, JsonObject> {
+    internal suspend fun callRetrying(req: Request): Pair<Int, JsonObject> {
         var attempt = 0
         while (true) {
             try {

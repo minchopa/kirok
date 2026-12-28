@@ -122,7 +122,7 @@ internal fun SettingsSectionContent(section: SettingsSection, settings: AppSetti
         SettingsSection.STT -> SttSection(settings, messages)
         SettingsSection.RECORDING -> RecordingSection(settings)
         SettingsSection.SUMMARY -> SummarySection(settings) { open(SettingsSub.TEMPLATES.route) }
-        SettingsSection.BRIDGE -> BridgeSection(settings)
+        SettingsSection.BRIDGE -> BridgeSection(settings, messages)
         SettingsSection.VOICE -> VoiceSettingsGroup(settings, messages = messages, open = open)
         SettingsSection.DATA -> DataSection(open)
         SettingsSection.DISPLAY -> DisplaySection(settings)
@@ -233,7 +233,7 @@ private fun SummarySection(settings: AppSettings, templates: () -> Unit) {
 }
 
 @Composable
-private fun BridgeSection(settings: AppSettings) {
+private fun BridgeSection(settings: AppSettings, messages: SnackbarHostState) {
     val context = LocalContext.current
     SettingsCard(header = "연결") {
         BridgeConnectSection(settings.bridgeUrl, settings.bridgeToken) {
@@ -243,6 +243,7 @@ private fun BridgeSection(settings: AppSettings) {
     SettingsCard(header = "구독 CLI · 자동 저장") {
         PcSubscriptionStatus(settings)
     }
+    WebViewerGroup(settings, messages)
     AutomationLevelGroup(settings)
 }
 
@@ -354,7 +355,7 @@ private fun PrivacySection(settings: AppSettings) {
     if (revive) GtConfirmDialog("삭제한 녹음을 다시 표시할까요?", "미처리 목록에 추가합니다. 삭제한 전사문과 요약은 복원되지 않으며 자동 처리하지 않습니다.", "다시 표시", {
         revive = false
         save {
-            val count = context.graph.recordings.deleter.reviveAll().size
+            val count = context.graph.deletes.reviveAll()
             Toast.makeText(context, "${count}개를 다시 표시합니다", Toast.LENGTH_SHORT).show()
         }
     }, { revive = false }, destructive = false)
@@ -368,6 +369,7 @@ private fun PrivacySection(settings: AppSettings) {
     }, { withdraw = false }, destructive = true)
     SettingsGroup {
         SettingsRow("개인정보처리방침", chevron = true, onClick = { openUrl(context, PRIVACY_POLICY_URL) })
+        WebDeletedRow()
         SettingsRow("삭제한 녹음 다시 표시", chevron = true, onClick = { revive = true })
     }
     if (io.github.stopthinkingman.kirok.report.ReportSending.offered) io.github.stopthinkingman.kirok.ui.report.ReportSettings(settings)

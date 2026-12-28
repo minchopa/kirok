@@ -143,6 +143,12 @@ class SettingsRepository internal constructor(
         val GDRIVE_INTRO = booleanPreferencesKey("gdrive_intro_shown")
         val GDRIVE_LAST_FP = stringPreferencesKey("gdrive_last_fp")
         val GDRIVE_ACCOUNT = stringPreferencesKey("enc_gdrive_account")
+        // ---- v0.14.0 readable files, PC web library
+        val READABLE_PC = booleanPreferencesKey("readable_pc")
+        val READABLE_DRIVE = booleanPreferencesKey("readable_drive")
+        val READABLE_FOLDER = booleanPreferencesKey("readable_folder")
+        val WEB_LIBRARY = booleanPreferencesKey("web_library_enabled")
+        val WEB_LIBRARY_SYNC = longPreferencesKey("web_library_last_sync_ms")
         val SUMMARY_HOLD = stringPreferencesKey("summary_hold")
         val SEARCH_EXTRA_V1 = booleanPreferencesKey("search_extra_v1")
         // ---- v0.12.0 error reports: the consent belongs to this phone and is never restored
@@ -252,6 +258,9 @@ class SettingsRepository internal constructor(
             voiceAutoLearn = this[K.VOICE_AUTO_AGREED] == true && this[K.VOICE_AUTO_LEARN] != false,
             voiceAutoAgreed = this[K.VOICE_AUTO_AGREED] == true,
             voiceBackupPc = this[K.VOICE_BACKUP_PC] ?: false,
+            readablePc = this[K.READABLE_PC], readableDrive = this[K.READABLE_DRIVE], readableFolder = this[K.READABLE_FOLDER],
+            webLibraryEnabled = this[K.WEB_LIBRARY] ?: false,
+            webLibraryLastSyncMs = this[K.WEB_LIBRARY_SYNC] ?: 0,
             gdriveEnabled = this[K.GDRIVE_ENABLED] ?: false,
             gdriveAudio = this[K.GDRIVE_AUDIO] ?: false,
             gdriveVoice = this[K.GDRIVE_VOICE] ?: false,
@@ -537,6 +546,17 @@ class SettingsRepository internal constructor(
     suspend fun setVoiceAutoLearn(v: Boolean) = store.edit { it[K.VOICE_AUTO_LEARN] = v }
     suspend fun setVoiceBackupPc(v: Boolean) = store.edit { it[K.VOICE_BACKUP_PC] = v }
 
+    // ---- v0.14.0 readable files, PC web library
+    suspend fun setReadable(where: io.github.stopthinkingman.kirok.data.library.ReadableRunner.Where, on: Boolean) = store.edit {
+        it[when (where) {
+            io.github.stopthinkingman.kirok.data.library.ReadableRunner.Where.PC -> K.READABLE_PC
+            io.github.stopthinkingman.kirok.data.library.ReadableRunner.Where.DRIVE -> K.READABLE_DRIVE
+            io.github.stopthinkingman.kirok.data.library.ReadableRunner.Where.FOLDER -> K.READABLE_FOLDER
+        }] = on
+    }
+    suspend fun setWebLibrary(on: Boolean) = store.edit { it[K.WEB_LIBRARY] = on; if (!on) it.remove(K.WEB_LIBRARY_SYNC) }
+    suspend fun markWebLibrarySync(nowMs: Long) = store.edit { it[K.WEB_LIBRARY_SYNC] = nowMs }
+
     // ---- v0.6.0 Google Drive backup
     suspend fun setGdriveEnabled(v: Boolean) = store.edit { it[K.GDRIVE_ENABLED] = v }
     suspend fun setGdriveAudio(v: Boolean) = store.edit { it[K.GDRIVE_AUDIO] = v }
@@ -560,7 +580,7 @@ class SettingsRepository internal constructor(
         p.remove(K.GDRIVE_ENABLED); p.remove(K.GDRIVE_AUDIO); p.remove(K.GDRIVE_VOICE); p.remove(K.GDRIVE_PLAIN_OK)
         p.remove(K.GDRIVE_FOLDER_ID); p.remove(K.GDRIVE_LAST_SEQ); p.remove(K.GDRIVE_LAST_OK); p.remove(K.GDRIVE_LAST_TRY)
         p.remove(K.GDRIVE_FAIL_NOTIFIED); p.remove(K.GDRIVE_NEEDS_RECONNECT); p.remove(K.GDRIVE_INTRO)
-        p.remove(K.GDRIVE_LAST_FP); p.remove(K.GDRIVE_ACCOUNT)
+        p.remove(K.GDRIVE_LAST_FP); p.remove(K.GDRIVE_ACCOUNT); p.remove(K.READABLE_DRIVE)
     }
 
     /** Restorable settings only (allow-list, [io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy.RESTORABLE]). */

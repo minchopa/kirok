@@ -166,5 +166,5 @@ object DbGuards {
      * v0.11.0 recall of automatic voice samples — aux tables and triggers outside the Room schema (schemas/…/7.json unchanged). Needs the full current schema.
      */
     val ON_OPEN = STATEMENTS + io.github.stopthinkingman.kirok.data.backup.BackupTables.STATEMENTS +
-        io.github.stopthinkingman.kirok.voice.VoiceRecall.STATEMENTS
+        io.github.stopthinkingman.kirok.voice.VoiceRecall.STATEMENTS + io.github.stopthinkingman.kirok.data.library.LibraryScan.STATEMENTS
 }

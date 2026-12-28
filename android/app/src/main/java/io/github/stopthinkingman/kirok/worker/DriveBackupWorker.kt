@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.DriveBackup
+import io.github.stopthinkingman.kirok.data.library.ReadableRunner
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.gdrive.DriveErrors
 import io.github.stopthinkingman.kirok.data.backup.AudioFollowUp
@@ -72,7 +73,7 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                     if (manual) Result.success(workDataOf(KEY_RESULT to RESULT_UNAVAILABLE, KEY_REASON to r.reason))
                     else Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
                 }
-                is DriveBackup.Outcome.Done -> finish(r, started)
+                is DriveBackup.Outcome.Done -> finish(r, started, manual)
                 DriveBackup.Outcome.Held -> {
                     WorkScheduler.scheduleDriveOnWifi(applicationContext, g.settings.current().wifiOnly)
                     Result.success(workDataOf(KEY_RESULT to RESULT_HELD))
@@ -105,10 +106,11 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
-    private suspend fun finish(o: DriveBackup.Outcome.Done, started: Long): Result {
+    private suspend fun finish(o: DriveBackup.Outcome.Done, started: Long, manual: Boolean): Result {
         val ctx = applicationContext
         val g = ctx.graph
         val now = System.currentTimeMillis()
+        val readable = g.readable.run(ReadableRunner.Where.DRIVE, manual, BackupWorker.readableDeadline(started))
         if (o.audioPending > 0) {
             val wifiOnly = g.settings.current().wifiOnly
             WorkScheduler.scheduleDriveOnWifi(ctx, wifiOnly)
@@ -116,6 +118,11 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (AudioFollowUp(o.timedOut, held = !o.timedOut).soon(NetworkGate.route(ctx), wifiOnly)) WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
         } else if (g.backup.gdriveHasPendingWork() || g.backup.driveDirty(g.settings.current()) || now - started >= RUN_LIMIT_MS - 2_000) {
             WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
+        } else when (readable) {
+            ReadableRunner.Outcome.LEFT -> WorkScheduler.scheduleDriveFollowUp(ctx, 60_000)
+            ReadableRunner.Outcome.HELD -> WorkScheduler.scheduleDriveOnWifi(ctx, g.settings.current().wifiOnly)
+            ReadableRunner.Outcome.FAILED -> WorkScheduler.scheduleDriveFollowUp(ctx, BackupWorker.READABLE_RETRY_MS)
+            else -> Unit
         }
         return Result.success(
             workDataOf(
@@ -123,6 +130,7 @@ class DriveBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                 KEY_CURRENT to o.recordings,
                 KEY_AUDIO to o.audioUploaded,
                 KEY_ARCHIVE to o.archiveUploaded,
+                BackupWorker.KEY_READABLE to readable.name,
             ),
         )
     }

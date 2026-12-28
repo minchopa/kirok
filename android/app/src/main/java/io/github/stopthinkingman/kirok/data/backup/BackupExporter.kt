@@ -154,11 +154,19 @@ class BackupExporter(
         return runCatching { staging.put(f.readBytes()).first }.getOrNull()
     }
 
-    /** `SELECT *` first; a row too large for one cursor window is read again with the big text columns in slices (§2.7). */
-    private fun readRecording(id: Long): SqlRow? {
-        val whole = runCatching { sql.query("SELECT * FROM recordings WHERE id = ?", listOf(id)) }
-        whole.getOrNull()?.let { return it.firstOrNull() }
-        return runCatching {
+    private fun readRecording(id: Long): SqlRow? = runCatching { readRow(sql, id) }.getOrElse { failed += id; null }
+
+    companion object {
+        private val BIG = listOf("transcriptJson", "transcriptText", "summaryJson")
+        private const val SLICE = 256_000L
+
+        /**
+         * `SELECT *` first; a row too large for one cursor window is read again with the big text columns in slices (§2.7).
+         * Null: no such row. Throws when it cannot be read even so.
+         */
+        internal fun readRow(sql: BackupSql, id: Long): SqlRow? {
+            val whole = runCatching { sql.query("SELECT * FROM recordings WHERE id = ?", listOf(id)) }
+            whole.getOrNull()?.let { return it.firstOrNull() }
             val small = BackupRows.RECORDING_COLUMNS.filter { it !in BIG }
             val base = sql.query("SELECT ${small.joinToString(",") { "`$it`" }} FROM recordings WHERE id = ?", listOf(id)).firstOrNull()
                 ?: return null
@@ -177,13 +185,8 @@ class BackupExporter(
                 }
                 row[c] = if (isNull) null else sb.toString()
             }
-            row
-        }.getOrElse { failed += id; null }
-    }
-
-    companion object {
-        private val BIG = listOf("transcriptJson", "transcriptText", "summaryJson")
-        private const val SLICE = 256_000L
+            return row
+        }
 
         fun keyOf(r: RecordingEntity): String = r.audioSha256?.takeIf { it.isNotBlank() } ?: legacyKey(r.displayName, r.sizeBytes, r.durationMs, r.dateAddedSec)
 

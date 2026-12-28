@@ -45,6 +45,8 @@ import io.github.stopthinkingman.kirok.data.backup.BackupRunner
 import io.github.stopthinkingman.kirok.data.backup.DriveBackup
 import io.github.stopthinkingman.kirok.data.gdrive.TokenResult
 import io.github.stopthinkingman.kirok.data.gdrive.consentFailureReason
+import io.github.stopthinkingman.kirok.data.library.DriveReadable
+import io.github.stopthinkingman.kirok.data.library.ReadableRunner
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
@@ -54,6 +56,7 @@ import io.github.stopthinkingman.kirok.network.gdrive.DriveErrors
 import io.github.stopthinkingman.kirok.network.gdrive.DriveException
 import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.ui.components.ButtonVariant
+import io.github.stopthinkingman.kirok.ui.theme.GtIcons
 import io.github.stopthinkingman.kirok.ui.theme.Gt
 import io.github.stopthinkingman.kirok.ui.components.GtBanner
 import io.github.stopthinkingman.kirok.ui.components.GtBottomSheet
@@ -172,6 +175,70 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
         }
     }
 
+    // ---- readable files (WEB_LIBRARY_PLAN §7)
+    var readableAsk by remember { mutableStateOf<ReadableRunner.Where?>(null) }
+    var readableOff by remember { mutableStateOf<ReadableRunner.Where?>(null) }
+    /** Switched off by a new backup password: what is there is not encrypted. */
+    var readableLeft by remember { mutableStateOf<List<ReadableRunner.Where>>(emptyList()) }
+    fun turnReadable(where: ReadableRunner.Where, on: Boolean) = scope.launch {
+        repo.setReadable(where, on)
+        if (on) when (where) {
+            ReadableRunner.Where.PC -> WorkScheduler.enqueueBackup(context)
+            ReadableRunner.Where.DRIVE -> if (settings.gdriveBackupActive) WorkScheduler.enqueueDriveBackup(context)
+            ReadableRunner.Where.FOLDER -> Unit
+        }
+    }
+    fun clearReadable(places: List<ReadableRunner.Where>) = (context.applicationContext as KirokApp).appScope.launch {
+        val failed = places.count { runCatching { g.readable.clear(it) }.isFailure }
+        say(if (failed == 0) "읽기용 파일을 지웠습니다" else "읽기용 파일을 모두 지우지 못했습니다")
+    }
+    readableAsk?.let { where ->
+        GtConfirmDialog("읽기용 파일을 켤까요?", "읽기용 파일은 백업 암호로 암호화되지 않습니다.", "켜기",
+            { readableAsk = null; turnReadable(where, true) }, { readableAsk = null }, icon = GtIcons.description, destructive = false)
+    }
+    readableOff?.let { where ->
+        GtBottomSheet({ readableOff = null }, "읽기용 파일 끄기") {
+            GtListRow("끄고 만든 파일 지우기", titleColor = Gt.colors.error, onClick = {
+                readableOff = null
+                scope.launch { turnReadable(where, false).join(); clearReadable(listOf(where)) }
+            })
+            GtListRow("끄기만", subtitle = "만든 파일은 남습니다", onClick = { readableOff = null; turnReadable(where, false) })
+        }
+    }
+    if (readableLeft.isNotEmpty()) GtConfirmDialog("읽기용 파일도 지울까요?", "암호화되지 않는 파일이라 이제 만들지 않습니다.", "지우기",
+        { clearReadable(readableLeft); readableLeft = emptyList() }, { readableLeft = emptyList() }, destructive = true)
+    /** [folder]: the folder is the same as before, so its files are still ours to delete. */
+    suspend fun storeKey(encoded: String?, folder: Boolean = true) {
+        val before = repo.current()
+        repo.setBackupKey(encoded)
+        val after = repo.current()
+        readableLeft = listOfNotNull(
+            ReadableRunner.Where.DRIVE.takeIf { before.gdriveConnected && before.gdriveLastOkMs > 0 && before.readableDriveOn && !after.readableDriveOn },
+            ReadableRunner.Where.FOLDER.takeIf { folder && before.backupSafTree != null && before.readableFolderOn && !after.readableFolderOn },
+        )
+    }
+    val readableRow: @Composable (ReadableRunner.Where, Boolean) -> Unit = { where, on ->
+        val old = where == ReadableRunner.Where.PC && !settings.bridgeCapabilities.readable
+        SettingsSwitchRow("읽기용 파일(.md·HTML)", on && !old, { v ->
+            if (!v) readableOff = where
+            else if (settings.backupKeyStored && where != ReadableRunner.Where.PC) readableAsk = where
+            else turnReadable(where, true)
+        }, enabled = !old, subtitle = if (old) io.github.stopthinkingman.kirok.ui.settings.BRIDGE_TOO_OLD else "앱 없이 읽는 사본 · 암호화 안 됨")
+    }
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val n = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { g.readable.zip(it) } }
+                say("읽기용 파일을 저장했습니다 · 녹음 ${n}개")
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                say((e as? BackupException)?.message ?: "읽기용 파일을 저장하지 못했습니다")
+            } finally { busy = false }
+        }
+    }
+
     val driveInfos by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(WorkScheduler.GDRIVE_BACKUP) }.collectAsState(initial = null)
     var driveHandled by remember { mutableStateOf<Set<java.util.UUID>?>(null) }
     LaunchedEffect(driveInfos) {
@@ -185,7 +252,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
             when (out.getString(DriveBackupWorker.KEY_RESULT)) {
                 DriveBackupWorker.RESULT_DONE -> {
                     val audio = out.getInt(DriveBackupWorker.KEY_AUDIO, 0)
-                    say("Google Drive 백업 완료 · 녹음 ${out.getInt(DriveBackupWorker.KEY_CURRENT, 0)}개" + if (audio > 0) " · 오디오 ${audio}개" else "")
+                    say("Google Drive 백업 완료 · 녹음 ${out.getInt(DriveBackupWorker.KEY_CURRENT, 0)}개" + (if (audio > 0) " · 오디오 ${audio}개" else "") + readableNote(out.getString(BackupWorker.KEY_READABLE)))
                 }
                 DriveBackupWorker.RESULT_HELD -> say("Wi‑Fi에 연결되면 Google Drive에 백업합니다")
                 DriveBackupWorker.RESULT_EMPTY -> driveEmptyConfirm = true
@@ -212,7 +279,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
             handled = handled.orEmpty() + info.id
             val out = info.outputData
             when (out.getString(BackupWorker.KEY_RESULT)) {
-                BackupWorker.RESULT_DONE -> say("PC 백업 완료 · 녹음 ${out.getInt(BackupWorker.KEY_CURRENT, 0)}개")
+                BackupWorker.RESULT_DONE -> say("PC 백업 완료 · 녹음 ${out.getInt(BackupWorker.KEY_CURRENT, 0)}개" + readableNote(out.getString(BackupWorker.KEY_READABLE)))
                 BackupWorker.RESULT_HELD -> say("Wi‑Fi에 연결되면 백업합니다")
                 BackupWorker.RESULT_EMPTY -> confirm = "이 기기에 녹음이 없습니다" to "PC에 있는 이전 백업 대신 빈 기록을 백업할까요? 이전 백업은 보존 개수만큼 남습니다."
                 BackupWorker.RESULT_SHRINK -> confirm = "녹음이 크게 줄었습니다" to
@@ -302,8 +369,8 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     driveDeleteKind?.let { kind ->
         GtConfirmDialog(
             if (kind == "own") "이 기기의 Google Drive 백업을 삭제할까요?" else "Google Drive 백업을 모두 삭제할까요?",
-            if (kind == "own") "Google Drive에 있는 이 기기의 기록 백업 파일을 지웁니다. 다른 기기의 백업과 원본 오디오는 그대로입니다."
-            else "Google Drive의 'Kirok 백업' 폴더에 있는 모든 기록 백업과 원본 오디오를 지웁니다. 이 작업은 되돌릴 수 없습니다.",
+            if (kind == "own") "Google Drive에 있는 이 기기의 기록 백업과 읽기용 파일을 지웁니다. 다른 기기의 백업과 원본 오디오는 그대로입니다."
+            else "Google Drive의 'Kirok 백업' 폴더에 있는 모든 기록 백업과 읽기용 파일, 원본 오디오를 지웁니다. 이 작업은 되돌릴 수 없습니다.",
             "삭제", {
                 driveDeleteKind = null
                 scope.launch {
@@ -312,11 +379,12 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                         val client = DriveClient(g.http, g.driveAuth)
                         val failed = withContext(Dispatchers.IO) {
                             if (kind == "own") {
-                                val mine = client.list(DriveBackup.ARCHIVE_Q).filter { it.appProperties[DriveBackup.APP_DEVICE] == s.backupDeviceId }
+                                val mine = (client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveReadable.FILE_Q)).filter { it.appProperties[DriveBackup.APP_DEVICE] == s.backupDeviceId }
                                 DriveBackup.deleteEach(mine.map { it.id }) { client.delete(it) }
                             } else {
                                 val all = client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveBackup.AUDIO_Q) +
-                                    client.list(DriveBackup.AUDIO_ROOT_Q) + client.list(DriveBackup.ROOT_Q)
+                                    client.list(DriveBackup.AUDIO_ROOT_Q) + client.list(DriveReadable.FILE_Q) + client.list(DriveReadable.FOLDER_Q) +
+                                    client.list(DriveBackup.ROOT_Q)
                                 DriveBackup.deleteEach(all.map { it.id }) { client.delete(it) }
                             }
                         }
@@ -344,7 +412,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                 scope.launch {
                     val key = withContext(Dispatchers.Default) { BackupCrypto.newKey(password) }
                     password.fill(' ')
-                    repo.setBackupKey(key.encode())
+                    storeKey(key.encode())
                     repo.setGdrivePlainOk(false)
                     if (action == "enable") {
                         repo.setGdriveEnabled(true)
@@ -439,7 +507,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
                 }
                 repo.setBackupSafTree(uri.toString())
-                repo.setBackupKey(key?.encode())
+                storeKey(key?.encode(), folder = settings.backupSafTree == uri.toString())
                 say("백업 폴더를 지정했습니다")
             }
         }
@@ -526,6 +594,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     chevron = true,
                     onClick = { drivePasswordAction = "set" },
                 )
+                readableRow(ReadableRunner.Where.DRIVE, settings.readableDriveOn)
                 SettingsRow("Drive에 지금 백업", onClick = {
                     WorkScheduler.enqueueDriveBackup(context, manual = true)
                     say("Google Drive 백업을 시작합니다")
@@ -558,6 +627,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     { scope.launch { repo.setBackupAudio(it); if (it) WorkScheduler.enqueueBackup(context) } }, enabled = caps.backupAudio,
                     subtitle = if (caps.backupAudio) audioEstimate?.let { "예상 ${Formatter.formatShortFileSize(context, it)}" } ?: "계산 중…" else "PC 브리지에서 오디오 백업이 꺼져 있습니다")
                 if (settings.backupAudio && caps.backupAudio) SettingsSwitchRow("오디오는 Wi‑Fi에서만", settings.backupAudioWifiOnly, { scope.launch { repo.setBackupAudioWifiOnly(it) } })
+                readableRow(ReadableRunner.Where.PC, settings.readablePcOn)
                 SettingsRow("PC에 지금 백업", onClick = { WorkScheduler.enqueueBackup(context, manual = true); say("백업을 시작합니다") })
             }
             if (pcAvailable && settings.backupDeviceId != null) SettingsRow("이 기기의 PC 백업 삭제", titleColor = Gt.colors.error, onClick = { deleteOwn = true })
@@ -572,11 +642,12 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                 }
             } ?: "지정하면 한 번 눌러 백업합니다",
                 chevron = true, onClick = { tree.launch(null) })
+            if (settings.backupSafTree != null) readableRow(ReadableRunner.Where.FOLDER, settings.readableFolderOn)
             if (settings.backupSafTree != null) SettingsRow("폴더에 지금 백업", enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
                     runCatching { g.backup.backupToFolder(includeAudio = false) }
-                        .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개") }
+                        .onSuccess { say("폴더에 백업했습니다 · 녹음 ${it}개" + readableNote(g.readable.run(ReadableRunner.Where.FOLDER, manual = true).name)) }
                         .onFailure {
                             say((it as? BackupException)?.message ?: "폴더에 백업하지 못했습니다")
                             // The saved key no longer decrypts: ask for the password again (nothing was written).
@@ -584,6 +655,9 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                         }
                     busy = false
                 }
+            })
+            SettingsRow("읽기용 파일 저장(.zip)", subtitle = "앱 없이 읽는 사본 · 암호화 안 됨", enabled = !busy, onClick = {
+                saveZip.launch("Kirok-읽기용-${java.time.LocalDate.now().toString().replace("-", "")}.zip")
             })
         }
         SettingsGroup(header = BackupGroups.CONTENT, footer = "PC 백업과 파일·폴더 백업에 모두 적용됩니다.") {
@@ -620,6 +694,8 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
         }
     }
 }
+
+private fun readableNote(outcome: String?): String = if (outcome == ReadableRunner.Outcome.FAILED.name) " · 읽기용 파일은 저장하지 못했습니다" else ""
 
 private fun lastBackupText(context: android.content.Context, s: AppSettings): String = when {
     s.backupLastOkMs > 0 -> "마지막 백업 " + DateUtils.getRelativeTimeSpanString(s.backupLastOkMs, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)

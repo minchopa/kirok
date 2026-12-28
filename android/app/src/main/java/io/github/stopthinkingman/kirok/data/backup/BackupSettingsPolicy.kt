@@ -44,6 +44,7 @@ object BackupSettingsPolicy {
         // M2: one-time notice before the first suggested glossary registration (not restored).
         "term_notice_shown",
         // Error reports: agreed to on this phone only.
+        "readable_pc", "readable_drive", "readable_folder", "web_library_enabled", "web_library_last_sync_ms",
         "error_report_enabled", "error_report_consent_at", "error_report_consent_ver",
     )
 

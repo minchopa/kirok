@@ -164,9 +164,20 @@ data class AppSettings(
     val gdriveLastFp: String = "",
     /** Secret: the connected Google account email (display + account pinning); never logged or exported. */
     val gdriveAccount: String = "",
+    // ---- v0.14.0 readable files and the PC web library (null: never chosen)
+    val readablePc: Boolean? = null,
+    val readableDrive: Boolean? = null,
+    val readableFolder: Boolean? = null,
+    val webLibraryEnabled: Boolean = false,
+    val webLibraryLastSyncMs: Long = 0,
     /** v0.10.0 one-shot searchExtra backfill completed (device-bound, never restored). */
     val searchExtraV1: Boolean = false,
 ) {
+    // The readable files are not encrypted: with a backup password they have to be asked for.
+    val readablePcOn: Boolean get() = readablePc ?: true
+    val readableDriveOn: Boolean get() = readableDrive ?: !backupKeyStored
+    val readableFolderOn: Boolean get() = readableFolder ?: !backupKeyStored
+    val webLibraryActive: Boolean get() = consentGiven && webLibraryEnabled && bridgeConfigured && bridgeCapabilities.library
     /** PC backup is on and the connected bridge can store it. */
     val pcBackupActive: Boolean get() = consentGiven && backupPcEnabled && bridgeConfigured && bridgeCapabilities.backup
 

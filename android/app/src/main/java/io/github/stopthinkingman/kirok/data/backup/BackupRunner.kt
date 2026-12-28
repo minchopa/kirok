@@ -459,6 +459,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
                 Applied(r, photos)
             } finally {
                 graph.settings.setRestoreInProgress(false)
+                graph.library.changed()
                 val now = graph.settings.current()
                 io.github.stopthinkingman.kirok.worker.WorkScheduler.resumeAfterRestore(context, now.consentGiven && now.onboardingDone)
                 runCatching { graph.separation.repair() }

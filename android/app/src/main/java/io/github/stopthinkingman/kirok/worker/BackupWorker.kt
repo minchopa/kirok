@@ -14,6 +14,7 @@ import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.BackupRunner
 import io.github.stopthinkingman.kirok.data.backup.DriveRestoreRules
 import io.github.stopthinkingman.kirok.data.backup.PcBackup
+import io.github.stopthinkingman.kirok.data.library.ReadableRunner
 import io.github.stopthinkingman.kirok.network.gdrive.DriveFile
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.BackupClient
@@ -46,7 +47,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             when (val r = g.backup.backupPc(manual, confirmed, deadlineMs = started + RUN_LIMIT_MS)) {
                 BackupRunner.Run.Busy -> Result.retry()
                 BackupRunner.Run.Inactive, BackupRunner.Run.Restoring -> Result.success(workDataOf(KEY_RESULT to RESULT_INACTIVE))
-                is BackupRunner.Run.Finished -> finish(r.outcome)
+                is BackupRunner.Run.Finished -> finish(r.outcome, manual, started)
             }
         } catch (e: CancellationException) {
             throw e
@@ -62,7 +63,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }
 
-    private suspend fun finish(o: PcBackup.Outcome): Result {
+    private suspend fun finish(o: PcBackup.Outcome, manual: Boolean, started: Long): Result {
         val ctx = applicationContext
         val g = ctx.graph
         return when (o) {
@@ -74,6 +75,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             is PcBackup.Outcome.ShrinkConfirm ->
                 Result.success(workDataOf(KEY_RESULT to RESULT_SHRINK, KEY_PREVIOUS to o.previous, KEY_CURRENT to o.current))
             is PcBackup.Outcome.Done -> {
+                val readable = g.readable.run(ReadableRunner.Where.PC, manual, readableDeadline(started))
                 if (o.audioPending > 0) {
                     val s = g.settings.current()
                     val wifiOnly = s.wifiOnly || s.backupAudioWifiOnly
@@ -83,7 +85,10 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 }
                 // Edits made while this run was serializing are still marked: one more (debounced) pass.
                 else if (g.backup.dirtyCount() > 0) WorkScheduler.scheduleBackupFollowUp(ctx)
-                Result.success(workDataOf(KEY_RESULT to RESULT_DONE, KEY_CURRENT to o.recordings, KEY_AUDIO to o.audioUploaded))
+                else if (readable == ReadableRunner.Outcome.LEFT) WorkScheduler.scheduleBackupFollowUp(ctx, 60_000)
+                else if (readable == ReadableRunner.Outcome.HELD) WorkScheduler.scheduleBackupOnWifi(ctx, g.settings.current().wifiOnly)
+                else if (readable == ReadableRunner.Outcome.FAILED) WorkScheduler.scheduleBackupFollowUp(ctx, READABLE_RETRY_MS)
+                Result.success(workDataOf(KEY_RESULT to RESULT_DONE, KEY_CURRENT to o.recordings, KEY_AUDIO to o.audioUploaded, KEY_READABLE to readable.name))
             }
         }
     }
@@ -114,6 +119,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         const val RESULT_INACTIVE = "inactive"
         const val RESULT_ERROR = "error"
         const val RUN_LIMIT_MS = 8 * 60 * 1000L
+        const val KEY_READABLE = "readable"
+        const val READABLE_RETRY_MS = 60 * 60 * 1000L
+
+        /** The readable files come last, but audio that takes many runs must not keep them away: a minute is always theirs. */
+        fun readableDeadline(started: Long, now: Long = System.currentTimeMillis()) = maxOf(started + RUN_LIMIT_MS, now + 60_000)
         const val STALE_MS = 7 * 86_400_000L
     }
 }

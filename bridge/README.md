@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.8.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.8.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.9.0 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.9.0" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -142,11 +142,11 @@ providers:
   # disabled: true 로 특정 제공자 제외
 ```
 
-`backup:` 섹션(기본 OFF)은 [백업](#백업-v050-기본-off)을 참고하세요. `kirok-bridge pair`가 설정 파일을 다시 써도 모든 섹션이 유지됩니다.
+`web:`과 `readable:` 섹션은 [웹에서 보기](#웹에서-보기와-읽기용-폴더-v090)를, `backup:` 섹션(기본 OFF)은 [백업](#백업-v050-기본-off)을 참고하세요. `kirok-bridge pair`가 설정 파일을 다시 써도 모든 섹션이 유지됩니다.
 
 ## HTTP API
 
-`/v1/*`는 모두 `Authorization: Bearer <token>`이 필요합니다(상수 시간 비교). 인증 없이 열린 것은 내용이 없는 `GET /healthz` (`{"ok":true}`)뿐입니다.
+`/v1/*`는 모두 `Authorization: Bearer <token>`이 필요합니다(상수 시간 비교). 인증 없이 열린 것은 내용이 없는 `GET /healthz` (`{"ok":true}`)와 웹 화면 파일(`/web/`)뿐입니다. 웹은 [따로 로그인](#웹에서-보기와-읽기용-폴더-v090)합니다.
 
 백업 API(`/v1/backups/*`, v0.5.0)는 [백업](#백업-v050-기본-off) 절에 정리했습니다.
 
@@ -587,9 +587,62 @@ updates:
 - `GET /v1/updates/latest`는 태그, 제목, 본문과 허용된 에셋의 이름, 바이트 크기, 브리지 상대 URL을 반환합니다.
 - `GET /v1/updates/asset/{name}`은 최신 릴리스에 있는 150 MiB 이하의 `.apk`와 `SHA256SUMS`만 스트리밍합니다. 이전 릴리스의 파일이 404를 반환하면 최신 목록을 다시 조회하세요.
 
+## 웹에서 보기와 읽기용 폴더 (v0.9.0)
+
+앱 0.14.0에서 켜면 폰의 녹음 글이 이 PC로 오고, 브라우저에서 보고 고칠 수 있습니다. 원본은 폰입니다. 웹에서 고치거나 지운 것은 폰이 다음에 동기화할 때 반영합니다. 음성은 오지 않습니다.
+
+### 열기
+
+```sh
+kirok-bridge web
+```
+
+나온 주소를 브라우저에 붙여 넣습니다. 주소는 5분 안에 한 번만 쓸 수 있고, 로그인은 30일 동안 유지됩니다. 앱의 "로그인 코드"를 써도 됩니다. `serve`에 `--listen`을 썼다면 여기에도 같은 값을 붙입니다.
+
+### 읽기용 폴더
+
+PC 백업을 쓰면 녹음마다 `.md`와 `.html` 파일이 `~/Kirok`에 생깁니다. `index.html`부터 열면 됩니다. 두 번째 폰의 파일은 하위 폴더에 들어갑니다. 직접 고친 파일은 덮어쓰거나 지우지 않고 `이름 (고친 사본).md`로 남깁니다.
+
+### 설정과 끄는 법
+
+```yaml
+web:
+  enabled: true        # false면 웹과 보관함을 끔
+  dir: ~/.local/share/kirok-bridge/library
+readable:
+  enabled: true        # false면 읽기용 파일을 받지 않음
+  dir: ~/Kirok
+```
+
+설정이 없으면 위 값으로 켜져 있지만, 폰에서 켜기 전에는 녹음을 저장하지 않습니다. 바꾼 뒤에는 브리지를 재시작하세요. 꺼도 이미 받은 파일은 남으니 필요 없으면 폴더를 지우세요.
+
+두 폴더는 서로, 그리고 `sinks.markdown.dir`, `backup.dir`, `after_summary.dir`과 겹칠 수 없습니다. 겹치거나 폴더가 심볼릭 링크이면 그 기능만 꺼지고 로그에 `web: disabled` 또는 `readable: disabled`가 남습니다. 마크다운 폴더에는 아무것도 쓰지 않습니다.
+
+### 보안
+
+- 두 폴더의 글은 암호화하지 않습니다. 동기화 폴더 안에 두면 그 서비스로 올라갑니다.
+- 밖에서는 `tailscale serve`의 HTTPS 주소로만 접속하세요. Funnel은 쓰지 마세요.
+- 웹 로그인으로는 `/v1/*`를 쓸 수 없고, 페어링 토큰으로는 `/web/api/*`를 쓸 수 없습니다.
+- 로그인 실패가 1분에 10번이면 잠시 막습니다. `kirok-bridge pair --rotate` 후 재시작하면 모든 브라우저가 로그아웃됩니다.
+
+### API (Bearer 인증)
+
+| 메서드·경로 | 본문 / 응답 |
+|---|---|
+| `GET /v1/library/{device}` | `{"docs":{"<uid>":"<sha256>"},"edits":[…]}` |
+| `PUT /v1/library/{device}/docs/{uid}` | 문서 JSON(≤8MiB), `X-Content-SHA256` 필수. 204 |
+| `DELETE /v1/library/{device}/docs/{uid}` · `/v1/library/{device}` | 204(없어도) |
+| `POST /v1/library/{device}/edits/{id}/result` | `{"rev","outcome","fields","reason"}`. 204, `rev`가 다르면 409 `rev_mismatch` |
+| `PUT /v1/library/{device}/info` | `{"name","synced_at"}`. 204 |
+| `POST /v1/web/login-code` | `{"code","expires_at","url","local_url"}` |
+| `GET /v1/readable/{device}` | `{"files":{"<이름>":"<sha256>"}}` |
+| `PUT`, `DELETE /v1/readable/{device}/{name}` | `.md`나 `.html` 파일 하나(≤32MiB), `PUT`은 `X-Content-SHA256` 필수. 204 |
+
+꺼져 있으면 503 `library_disabled` 또는 `readable_disabled`입니다. `/v1/health`의 `capabilities.library`와 `capabilities.readable`로 알 수 있습니다.
+
 ## 백업 (v0.5.0, 기본 OFF)
 
-폰(Android 0.4.0 이상)이 `설정 > 백업`에서 이 PC로 백업하고 복원할 수 있게 합니다. 백업은 브리지가 녹음 내용을 디스크에 영구 저장하는 유일한 기능입니다. 통화 녹음도 가려내지 않고 포함되며(싱크와 다름), 외부로 보내지 않고 이 PC의 백업 폴더에만 둡니다. 싱크(`sinks`)와 무관하며 `no_sink`는 백업에 영향이 없습니다.
+폰(Android 0.4.0 이상)이 `설정 > 백업`에서 이 PC로 백업하고 복원할 수 있게 합니다. 통화 녹음도 가려내지 않고 포함되며(싱크와 다름), 외부로 보내지 않고 이 PC의 백업 폴더에만 둡니다. 싱크(`sinks`)와 무관하며 `no_sink`는 백업에 영향이 없습니다.
 
 ```yaml
 backup:

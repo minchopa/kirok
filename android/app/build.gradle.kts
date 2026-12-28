@@ -29,8 +29,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.13.0"
+        versionCode = 29
+        versionName = "0.14.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -131,6 +131,27 @@ android {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/previous-compilation-data.bin")
     }
 }
+
+// The viewer of the readable files is the one the PC bridge serves: the same three files, never a copy in the repository.
+abstract class ViewerAssets : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val files: ConfigurableFileCollection
+    @get:OutputDirectory
+    abstract val out: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dir = out.get().dir("viewer").asFile
+        dir.deleteRecursively()
+        dir.mkdirs()
+        files.forEach { it.copyTo(dir.resolve(it.name)) }
+    }
+}
+val viewerAssets = tasks.register<ViewerAssets>("viewerAssets") {
+    val dir = rootProject.projectDir.parentFile.resolve("bridge/internal/web/assets")
+    files.from(listOf("index.html", "viewer.js", "viewer.css").map(dir::resolve))
+}
+androidComponents.onVariants { it.sources.assets?.addGeneratedSourceDirectory(viewerAssets, ViewerAssets::out) }
 
 // By variant: a field of the build type "release" would reach the Play edition too, and "perf", which is made from it.
 androidComponents {

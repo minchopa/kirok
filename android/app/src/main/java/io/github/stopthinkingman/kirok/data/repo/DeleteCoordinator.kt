@@ -50,15 +50,37 @@ class DeleteCoordinator(
     fun undo(batch: DeletedBatch) {
         synchronized(pending) { pending.remove(batch.ids)?.cancel() }
         scope.launch {
-            val back = repo.deleter.undo(batch.ids)
-            if (back.isNotEmpty()) runCatching {
-                // A separation, or a summary waiting for one, that the deletion stopped.
-                val separation = context.graph.separation
-                separation.appOpened()
-                separation.summaries.releaseDue()
-            }
-            if (back.any { it.state == RecordingState.QUEUED || it.state == RecordingState.RETRYING }) WorkScheduler.enqueueTranscribe(context)
+            cameBack(repo.deleter.undo(batch.ids))
         }
+    }
+
+    private suspend fun cameBack(back: List<RecordingEntity>) {
+        if (back.isNotEmpty()) runCatching {
+            // A separation, or a summary waiting for one, that the deletion stopped.
+            val separation = context.graph.separation
+            separation.appOpened()
+            separation.summaries.releaseDue()
+        }
+        if (back.any { it.state == RecordingState.QUEUED || it.state == RecordingState.RETRYING }) WorkScheduler.enqueueTranscribe(context)
+    }
+
+    // ---- deleted on the web (WEB_LIBRARY_PLAN §4)
+
+    private val trash get() = context.graph.readable.trash
+
+    /** Back as they were. */
+    suspend fun restore(ids: Collection<Long>) = cameBack(repo.deleter.undo(ids))
+
+    /** The web brought them back: what follows an undo. */
+    suspend fun restoredOnWeb(ids: Collection<Long>) = cameBack(ids.mapNotNull { repo.get(it) }.filter { it.deletedAtMs == null })
+
+    suspend fun purgeNow(ids: Collection<Long>) = cleanup(repo.deleter.purge(ids, now = true))
+
+    /** After 30 days. */
+    suspend fun purgeExpired() = trash.expired().let { if (it.isNotEmpty()) cleanup(repo.deleter.purge(it)) }
+
+    suspend fun reviveAll(): Int {
+        return repo.deleter.reviveAll().also { all -> cameBack(all.filter { it.stateReason != RecordingDeleter.REVIVED_REASON }) }.size
     }
 
     private suspend fun purge(ids: List<Long>) {

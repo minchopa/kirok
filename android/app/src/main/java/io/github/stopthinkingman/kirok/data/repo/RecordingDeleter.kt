@@ -110,8 +110,12 @@ class RecordingDeleter(
     private val dropJob: (String) -> Unit = {},
     /** Gets the id of each such row: what it has sent, and the pieces it was cut into. */
     private val dropFiles: (Long) -> Unit = {},
+    /** Whether a hidden row was deleted on the web, asked in the transaction that would wipe it. */
+    private val web: (RecordingEntity) -> Web = { Web.NO },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /** Deleted on the web: [KEPT] for 30 days, then [EXPIRED]. [NO]: deleted on the phone. */
+    enum class Web { NO, KEPT, EXPIRED }
 
     suspend fun softDelete(ids: Collection<Long>): SoftDeleteResult = store.tx {
         val deleted = mutableListOf<Long>()
@@ -139,11 +143,15 @@ class RecordingDeleter(
         }
     }
 
-    /** Wipes the contents of soft-deleted rows. Returns the purged rows (to release URI grants, notifications). */
-    suspend fun purge(ids: Collection<Long>): List<RecordingEntity> = wiping { jobs ->
+    /**
+     * Wipes the contents of soft-deleted rows. Returns the purged rows (to release URI grants, notifications). What the web
+     * deleted stays for its 30 days unless the user wants it gone [now].
+     */
+    suspend fun purge(ids: Collection<Long>, now: Boolean = false): List<RecordingEntity> = wiping { jobs ->
         ids.mapNotNull { id ->
             val cur = store.getRaw(id) ?: return@mapNotNull null
             if (cur.deletedAtMs == null || isPurged(cur)) return@mapNotNull null
+            if (!now && web(cur) == Web.KEPT) return@mapNotNull null
             cur.interactionId?.let { jobs += it }
             store.deleteChildren(id)
             // Unconditional: a worker may have reserved budget between our state check and the hide.
@@ -165,7 +173,7 @@ class RecordingDeleter(
         if (!store.hasActiveUri(uri)) release()
     }
 
-    /** Leftovers from an earlier session (app killed during the undo window). */
+    /** Leftovers from an earlier session (app killed during the undo window), and what the web deleted 30 days ago. */
     suspend fun purgePending(): List<RecordingEntity> =
         purge(store.tombstones().filter { !isPurged(it) }.map { it.id })
 
@@ -177,6 +185,10 @@ class RecordingDeleter(
         ids.mapNotNull { id ->
             val cur = store.getRaw(id) ?: return@mapNotNull null
             if (cur.deletedAtMs == null) return@mapNotNull null
+            if (!isPurged(cur) && web(cur) != Web.NO) {
+                // Its contents are still here: back as it was.
+                return@mapNotNull cur.copy(deletedAtMs = null, updatedAtMs = clock()).also { store.put(it) }
+            }
             val base = if (isPurged(cur)) cur else { cur.interactionId?.let { jobs += it }; store.deleteChildren(id); purged(cur, clock()) }
             base.copy(deletedAtMs = null, stateReason = REVIVED_REASON, updatedAtMs = clock()).also { store.put(it) }
         }

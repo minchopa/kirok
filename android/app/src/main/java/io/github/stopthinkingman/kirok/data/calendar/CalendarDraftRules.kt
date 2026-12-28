@@ -55,6 +55,20 @@ object CalendarDraftRules {
         return body.replace(Regex("""[\r\n]+"""), " ").trim().take(MAX_TITLE)
     }
 
+    /** A task line taken apart: nothing of it is lost, a part of the metadata that is neither owner nor due stays in the text. */
+    data class Task(val text: String, val owner: String, val due: String)
+
+    fun task(itemText: String): Task {
+        val (body, meta) = splitMeta(itemText)
+        if (meta == null) return Task(body, "", "")
+        val segments = metaSegments(meta)
+        val owner = segments.firstOrNull { it.startsWith("담당:") }
+        val due = segments.firstOrNull { it.startsWith("기한:") }
+        val rest = segments - setOfNotNull(owner, due)
+        return Task(body + if (rest.isEmpty()) "" else " (${rest.joinToString(", ")})",
+            owner?.removePrefix("담당:")?.trim().orEmpty(), due?.removePrefix("기한:")?.trim().orEmpty())
+    }
+
     /** The raw text after "기한: " inside the trailing metadata parentheses, or null. */
     fun dueHint(itemText: String): String? {
         val meta = splitMeta(itemText).second ?: return null

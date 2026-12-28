@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.data.backup
 
+import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.long
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.str
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.with
@@ -202,6 +203,13 @@ class RestoreEngine(
                     }
                     RestoreMerger.Action.FILL, RestoreMerger.Action.REVIVE -> {
                         val revive = local!!.deletedAtMs != null
+                        if (revive && !RecordingDeleter.isPurged(local) && local.transcriptText != null) {
+                            // Deleted, but its contents are still here (30 days after a deletion on the web).
+                            sql.exec("UPDATE recordings SET deletedAtMs = NULL, updatedAtMs = ? WHERE id = ?", listOf(now, local.id))
+                            remap.recordings[oldId] = local.id
+                            filled++
+                            continue
+                        }
                         val next = RestoreMerger.fill(local, normalized, revive)
                         updateRecording(next)
                         TombstoneTables.PURGED.forEach { t -> sql.exec("DELETE FROM `$t` WHERE recordingId = ?", listOf(local.id)) }

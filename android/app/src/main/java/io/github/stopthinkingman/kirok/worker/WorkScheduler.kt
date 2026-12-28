@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.graph
 import android.content.Context
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -240,6 +241,22 @@ object WorkScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(RESTORE_AUDIO + "_next", ExistingWorkPolicy.REPLACE, req)
     }
 
+    // ---- v0.14.0 PC web library
+
+    const val LIBRARY_SYNC = "kirok_library_sync"
+    const val LIBRARY_DELAY_MS = 30_000L
+
+    /** KEEP: changes that come one after another are one round. */
+    fun enqueueLibrarySync(context: Context, delayMs: Long = 0, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
+        val req = OneTimeWorkRequestBuilder<LibrarySyncWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(LIBRARY_SYNC, policy, req)
+    }
+
+    fun cancelLibrarySync(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(LIBRARY_SYNC)
+
     // ---- v0.6.0 Google Drive backup (GDRIVE_BACKUP_PLAN §4.3)
 
     /** Debounce rule for [enqueueDriveBackup]: automatic = KEEP + 10 min, "지금 백업" = REPLACE now. */
@@ -319,7 +336,7 @@ object WorkScheduler {
     /** Unique works cancelled while a restore writes the DB (§6.4 ①), plus the Drive ones (§4.3). */
     val RESTORE_CANCEL_WORKS = listOf(
         TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SUMMARIZE_RETRY_KICK, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
-        GDRIVE_BACKUP, GDRIVE_FOLLOWUP,
+        GDRIVE_BACKUP, GDRIVE_FOLLOWUP, LIBRARY_SYNC,
     )
 
     /** §6.4 ①: nothing transcribes, summarizes, scans or backs up while a restore writes the DB. */
@@ -388,6 +405,17 @@ class SummarizeKickWorker(context: Context, params: WorkerParameters) : Coroutin
 class BackupKickWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         WorkScheduler.enqueueBackup(applicationContext)
+        return Result.success()
+    }
+}
+
+/** One round with the web library while the app is not on the screen; the next one comes with the 15-minute pass. */
+class LibrarySyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val r = applicationContext.graph.library.sync(System.currentTimeMillis() + BackupWorker.RUN_LIMIT_MS)
+        // The first round may be long, and the web may have changed something while this one ran.
+        if (r == io.github.stopthinkingman.kirok.data.library.LibraryRunner.Outcome.LEFT)
+            WorkScheduler.enqueueLibrarySync(applicationContext, WorkScheduler.LIBRARY_DELAY_MS, policy = ExistingWorkPolicy.APPEND_OR_REPLACE)
         return Result.success()
     }
 }

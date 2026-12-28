@@ -125,6 +125,17 @@ class DriveClientTest {
     }
 
     @Test
+    fun aChangedFileIsPatchedUnderTheSameRules() = runBlocking {
+        dispatch { MockResponse().setResponseCode(200).setHeader("Location", server.url("/upload-session").toString()) }
+        client().startUpdate("FAKE-file", UploadMeta("a.md", appProperties = mapOf("kirokKind" to "readable")), 5)
+        val r = requests.single()
+        assertEquals("PATCH", r.method)
+        assertEquals("/upload/drive/v3/files/FAKE-file", r.requestUrl!!.encodedPath)
+        assertEquals("5", r.getHeader("X-Upload-Content-Length"))
+        assertFalse(r.body.readUtf8().contains("parents"))
+    }
+
+    @Test
     fun chunksUseEightMiBBoundariesAndContentRange() = runBlocking {
         val f = tmp.newFile("big")
         RandomAccessFile(f, "rw").use { it.setLength(DriveClient.CHUNK_SIZE + 1) }
