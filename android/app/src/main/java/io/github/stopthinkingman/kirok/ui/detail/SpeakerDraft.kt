@@ -79,6 +79,10 @@ data class SpeakerDraft(
         )
     }
 
+    /** Stored names that are left as they are; some are saved again for their voice ([io.github.stopthinkingman.kirok.voice.VoiceStatus.keep]). */
+    fun untouched(stored: Map<String, String>): Map<String, String> =
+        stored.filter { (sp, name) -> name.isNotBlank() && value(sp, stored).trim() == name.trim() } - toSave().keys
+
     fun toSave(): Map<String, String> =
         VoiceLearnRules.namesToSave(typed.mapValues { it.value.base }, typed.mapValues { it.value.text }, merged, handled)
 
@@ -93,6 +97,7 @@ data class SpeakerDraft(
             true -> SelfTap.REGISTER
         }
 
+        const val GUESS_NOTE = "AI가 추정한 이름도 저장하면 그 목소리로 기억합니다. 틀리면 먼저 고쳐 주세요."
         const val AUTO_NOTE = "‘자동’은 앱이 붙인 이름입니다. 틀리면 바로 고칠 수 있어요."
 
         /** A voice that may be a registered one. */

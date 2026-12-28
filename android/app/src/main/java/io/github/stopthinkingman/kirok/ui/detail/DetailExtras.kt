@@ -29,6 +29,7 @@ import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.model.TranscriptFormatter
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveTranscript
 import io.github.stopthinkingman.kirok.data.transcript.EffectiveUtterance
+import io.github.stopthinkingman.kirok.voice.VoiceStatus
 import io.github.stopthinkingman.kirok.ui.common.rememberNameEdit
 import io.github.stopthinkingman.kirok.ui.components.*
 import io.github.stopthinkingman.kirok.ui.theme.GtSpace
@@ -153,6 +154,9 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
     val profiles by vm.voiceProfiles.collectAsState()
     val autoLearned by vm.autoLearnedSpeakers.collectAsState()
     val found by vm.foundByVoice.collectAsState()
+    val facts by vm.voiceFacts.collectAsState()
+    val registered = remember(profiles) { profiles.map { it.name }.toSet() }
+    val again = remember(facts, registered) { VoiceStatus.again(facts, registered) }
     val autos = speakers.mapNotNull { sp -> draft.auto(sp, aliases, ai, autoLearned, found)?.let { sp to it } }.toMap()
     val profilesById = remember(profiles) { profiles.associateBy { it.id } }
     val voiceFor = remember(speakerVoices) { speakerVoices.associateBy { it.speaker } }
@@ -187,17 +191,18 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
         // button and took the cursor out of it.
         Column {
             if (draft.dropped) Text(SpeakerDraft.DROPPED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            if (autos.isNotEmpty()) Text(SpeakerDraft.AUTO_NOTE, style = MaterialTheme.typography.bodySmall)
+            if (autos.isNotEmpty()) Text(if (again.keys.any { it in ai }) SpeakerDraft.GUESS_NOTE else SpeakerDraft.AUTO_NOTE, style = MaterialTheme.typography.bodySmall)
         }
         speakers.forEach { sp -> key(sp) { Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
             val name = draft.value(sp, aliases)
             val (n, ms) = stats[sp] ?: (0 to 0L)
+            val voice = facts[sp]?.let { VoiceStatus.line(it, name, registered) }
             Column(verticalArrangement = Arrangement.spacedBy(GtSpace.md)) {
                 Text("${SpeakerLabels.display(sp, defaults)} · 발화 ${n}개 · ${TranscriptFormatter.timestamp(ms)}", style = MaterialTheme.typography.labelMedium)
                 val guess = autos[sp]
                 if (guess != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(guess.by, Modifier.align(androidx.compose.ui.Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    if (guess.asks || guess.undo) AssistChip(
+                    if (guess.asks && voice?.canTry != true || guess.undo) AssistChip(
                         { if (guess.undo) change { undo(sp) } else { change { handle(sp) }; vm.saveAliases(mapOf(sp to name)) } },
                         { Text(if (guess.undo) "되돌리기" else "맞아요") },
                     )
@@ -218,9 +223,13 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
                 singleLine = true, placeholder = { Text(SpeakerLabels.display(sp, defaults)) },
                 trailingIcon = { TextButton({ change { copy(target = sp) } }) { Text(if (target == sp) "선택됨" else "선택") } },
             )
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
-                TextButton({ asked = sp }) { Text("내 목소리로 등록") }
+            // In a box of its own as well: its words and buttons change while names are typed.
+            Column {
+                Text(voice?.text.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    if (voice?.canTry == true) TextButton({ change { handle(sp) }; vm.saveAliases(mapOf(sp to name)) }) { Text("목소리 기억하기") }
+                    TextButton({ asked = sp }) { Text("내 목소리로 등록") }
+                }
             }
             val others = speakers.filter { it != sp }
             if (others.isNotEmpty() && n <= 5) Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -249,7 +258,7 @@ fun SpeakerSheet(transcriptKey: String, eff: List<EffectiveUtterance>, aliases: 
         }
         VoiceFooter()
         Button({
-            vm.saveAliases(held.kept(transcriptKey, speakers).toSave())
+            held.kept(transcriptKey, speakers).let { vm.saveAliases(it.toSave(), shown = it.untouched(aliases)) }
             close()
         }, Modifier.fillMaxWidth()) { Text("저장") }
     }

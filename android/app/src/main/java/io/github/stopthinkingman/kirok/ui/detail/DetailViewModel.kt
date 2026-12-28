@@ -230,6 +230,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         val states = speakers.map { sp ->
             io.github.stopthinkingman.kirok.voice.VoiceLearnRules.SpeakerState(
                 sp, aliasBy[sp]?.alias.orEmpty(), aliasBy[sp]?.profileId, voiceBy[sp]?.decision, voiceBy[sp]?.matchedProfileId,
+                guessed = aliasBy[sp]?.origin == "ai",
             )
         }
         val oneTap = io.github.stopthinkingman.kirok.voice.VoiceLearnRules.oneTapChip(
@@ -257,9 +258,18 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun acceptVoiceChip(chip: io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip) = viewModelScope.launch {
-        g.voiceLearner.nameAndLearn(id, chip.speaker, chip.name)
-    }
+    fun acceptVoiceChip(chip: io.github.stopthinkingman.kirok.voice.VoiceLearnRules.Chip) = saveAliases(mapOf(chip.speaker to chip.name))
+
+    private val voiceProgress = combine(g.voiceLearner.working, g.voiceLearner.failed, g.voiceModels.anyChange()) { w, f, _ -> w to f }
+
+    /** What the speaker sheet says about each voice. Empty until it is known. */
+    val voiceFacts: StateFlow<Map<String, io.github.stopthinkingman.kirok.voice.VoiceStatus.Facts>> = combine(
+        combine(data, g.settings.settings) { d, s -> d to s },
+        g.recordings.observeAliases(id), g.voiceStore.observeSpeakerVoices(id), g.voiceStore.observeProfiles(), voiceProgress,
+    ) { (d, s), aliasRows, voices, profiles, (working, failed) ->
+        if (d == null) emptyMap()
+        else g.voiceLearner.facts(d.rec, d.effective, s, aliasRows, voices, profiles, working, failed)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     /** Goes on when the screen is left. */
     fun registerPair(me: String, other: String, otherName: String) { g.voiceLearner.registerPairInBackground(id, me, other, otherName) }
@@ -477,8 +487,8 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
     }
     suspend fun aliasPresets(): List<String> = g.db.speakerAliases().topAliases()
     /** Names save immediately; each named speaker's voice is remembered in the background (no checkbox). */
-    fun saveAliases(names: Map<String, String>) {
-        if (names.isNotEmpty()) g.voiceLearner.renameInBackground(id, names)
+    fun saveAliases(names: Map<String, String>, shown: Map<String, String> = emptyMap()) {
+        if (names.isNotEmpty() || shown.isNotEmpty()) g.voiceLearner.renameInBackground(id, names, shown)
     }
 
     fun acceptVoiceCandidate(speaker: String, profileId: Long) = viewModelScope.launch {
@@ -492,9 +502,7 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         _events.tryEmit(DetailEvent.Message("음성 지문 후보를 제외했습니다"))
     }
 
-    fun registerSelfVoice(speaker: String) = viewModelScope.launch {
-        g.voiceLearner.registerSelf(id, speaker)
-    }
+    fun registerSelfVoice(speaker: String) { g.voiceLearner.registerSelfInBackground(id, speaker) }
 
     // ---- moments (§6.3)
     fun addMoment(tMs: Long, text: String?) = viewModelScope.launch {

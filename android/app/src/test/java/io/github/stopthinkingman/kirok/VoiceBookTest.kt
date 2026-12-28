@@ -102,6 +102,20 @@ class VoiceBookTest {
         assertNotNull(book.register(1, "A", "다온", saved = true)); assertEquals(1L, all())
     }
 
+    /** P1: turned off and on, or the voice deleted, while this one was being computed. */
+    @Test fun aRequestThatWasTakenBackStoresNothing() = runBlocking {
+        voice(1, "A", vec(1.0), decision = "none", matched = null, alias = null)
+        db.exec("INSERT INTO speaker_aliases (recordingId, speaker, alias, origin) VALUES (1, 'A', '다온', 'user')")
+        var asked = 0
+        assertNull(book.register(1, "A", "다온", saved = true) { asked++; assertFalse("inside the transaction", db.c.autoCommit); false })
+        assertEquals(listOf(1L, 0L, 0L), listOf(asked.toLong(), all(), db.count("SELECT COUNT(*) FROM voice_profiles")))
+        assertNotNull(book.register(1, "A", "다온", saved = true) { true })
+        profile(5, "가람")
+        voice(2, "A", vec(0.95), matched = 5)
+        assertFalse(book.learnAuto(2, "A", 5, 2) { false })
+        assertEquals(0L, count("auto", 5))
+    }
+
     /** A name found by voice in v0.10.1: nobody wrote down that it was the app's, so it counts as the user's. Its voice does not. */
     @Test fun aNameOfUnknownOriginConfirmsNoVoice() = runBlocking {
         profile(1, "가람")

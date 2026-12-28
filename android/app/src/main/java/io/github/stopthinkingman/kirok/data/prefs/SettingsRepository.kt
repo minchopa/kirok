@@ -124,6 +124,7 @@ class SettingsRepository internal constructor(
         val VOICE_ID = booleanPreferencesKey("voice_id_enabled")
         val VOICE_MODEL = stringPreferencesKey("voice_model_id")
         val VOICE_PENDING = stringPreferencesKey("v110_voice_pending")
+        val VOICE_OFF_COUNT = intPreferencesKey("v152_voice_off_count")
         val VOICE_OFF_TOLD = booleanPreferencesKey("v110_voice_off_told")
         val VOICE_RESTORED_CLOSED = booleanPreferencesKey("v110_voice_restored_closed")
         val VOICE_CHIP_CLOSED = stringPreferencesKey("v110_voice_chip_closed")
@@ -516,20 +517,26 @@ class SettingsRepository internal constructor(
     /** The only place that turns it on. Called by VoiceLearner alone, which is called by the consent screen alone (VoiceConsentPathTest). */
     suspend fun turnVoiceOn(agreed: Boolean) = store.edit { it[K.VOICE_ID] = true; if (agreed) it[K.VOICE_AUTO_AGREED] = true }
     /** Off, and in the same step nothing is left to learn later. */
-    suspend fun turnVoiceOff() = store.edit { it[K.VOICE_ID] = false; it.remove(K.VOICE_PENDING) }
+    suspend fun turnVoiceOff() = store.edit { it[K.VOICE_ID] = false; it.remove(K.VOICE_PENDING); it[K.VOICE_OFF_COUNT] = (it[K.VOICE_OFF_COUNT] ?: 0) + 1 }
+    /** Goes up each time it is turned off: what began before must not store anything after it is turned on again. */
+    suspend fun voiceOffCount(): Int = store.data.first()[K.VOICE_OFF_COUNT] ?: 0
 
-    /** Names whose voice is learned once the model is there. */
+    /** Names whose voice is still to be learned. */
     suspend fun voicePending(): List<PendingVoice> = VoicePending.parse(store.data.first()[K.VOICE_PENDING])
     /** Only while on: what was named while off is never learned later. False: off. */
-    suspend fun addVoicePending(p: PendingVoice): Boolean {
+    suspend fun addVoicePending(vararg p: PendingVoice): Boolean {
         var on = false
-        store.edit { on = it[K.VOICE_ID] == true; if (on) it[K.VOICE_PENDING] = VoicePending.encode(VoicePending.add(VoicePending.parse(it[K.VOICE_PENDING]), p)) }
+        store.edit { on = it[K.VOICE_ID] == true; if (on) it[K.VOICE_PENDING] = VoicePending.encode(p.fold(VoicePending.parse(it[K.VOICE_PENDING]), VoicePending::add)) }
         return on
     }
     /** [change] of the entry that [p] still is; null removes it. An entry written again meanwhile is left alone. */
     suspend fun changeVoicePending(p: PendingVoice, change: PendingVoice?) = store.edit {
         val all = VoicePending.parse(it[K.VOICE_PENDING])
         if (p in all) it[K.VOICE_PENDING] = VoicePending.encode(all.mapNotNull { e -> if (e == p) change else e })
+    }
+
+    suspend fun dropVoicePending(gone: Collection<PendingVoice>) = store.edit {
+        it[K.VOICE_PENDING] = VoicePending.encode(VoicePending.parse(it[K.VOICE_PENDING]).filterNot(gone.toSet()::contains))
     }
 
     suspend fun setVoiceOffTold() = store.edit { it[K.VOICE_OFF_TOLD] = true }

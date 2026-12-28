@@ -33,6 +33,9 @@ class VoiceModelManager(private val store: SttModelManager) {
         if (isReady(spec)) ModelState.Ready else states[spec.storeId]?.takeIf { it != ModelState.Ready } ?: ModelState.Absent
     }
 
+    /** Emits at once and whenever a model was installed or removed; ask [isReady] then. */
+    fun anyChange(): Flow<Unit> = store.states.map { }
+
     companion object {
         /** Where versions before v0.11.0 kept a model: `filesDir/models/<id>.onnx`. */
         fun legacyFile(filesDir: File, storeId: String): File? =

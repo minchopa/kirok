@@ -202,6 +202,10 @@ interface SpeakerAliasDao {
     @Query("UPDATE speaker_aliases SET alias = :alias WHERE profileId = :profileId AND origin = 'voice'")
     suspend fun renameVoiceAliases(profileId: Long, alias: String)
 
+    /** The voice of this name was deleted. Where it was never learned, the name now says so too: only an explicit tap learns it. */
+    @Query("UPDATE speaker_aliases SET origin = 'voice' WHERE alias = :name AND origin = 'user' AND profileId IS NULL")
+    suspend fun markVoiceDeleted(name: String)
+
     @Query("UPDATE speaker_aliases SET profileId = NULL WHERE profileId = :profileId")
     suspend fun clearProfileLinks(profileId: Long)
 

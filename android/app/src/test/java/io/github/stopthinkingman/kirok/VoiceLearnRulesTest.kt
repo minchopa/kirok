@@ -112,6 +112,7 @@ class VoiceLearnRulesTest {
         assertNull(chip(speakers = listOf(me, me.copy(speaker = "S2")))) // both look like me
         assertNull(chip(speakers = listOf(me, other.copy(aliasProfileId = 7L)))) // already remembered
         assertNull(chip(speakers = listOf(me, other.copy(alias = "박지영")))) // named something else
+        assertNotNull(chip(speakers = listOf(me, other.copy(alias = "박지영", guessed = true)))) // only the AI said so
         assertNull(chip(speakers = listOf(me, other.copy(decision = VoiceMatcher.DECISION_AUTO, matchedProfileId = 7L))))
         assertNull(chip(speakers = listOf(me, other.copy(decision = VoiceMatcher.DECISION_UNRELIABLE))))
         assertNull(chip(learnable = setOf("S1"))) // only my side could be learned (e.g. partner too short)

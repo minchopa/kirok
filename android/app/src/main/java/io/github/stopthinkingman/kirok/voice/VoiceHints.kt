@@ -49,11 +49,18 @@ object VoiceHints {
     }
 
     private fun nameThem(i: Input): VoiceHint.NameThem? {
-        val open = i.speakers.filter { it.alias.isBlank() || VoiceLearnRules.isDefaultLabel(it.alias) }
+        val nameless = i.speakers.filter { it.alias.isBlank() || VoiceLearnRules.isDefaultLabel(it.alias) }
+        // A guess looks like a name, but its voice is not stored until the user saves it.
+        val open = nameless + i.speakers.filter { it.speaker in i.guessed && it !in nameless }
         if (open.isEmpty()) return null
         // "다음부터 자동 표시" only when naming one of them can really teach the voice.
         val learns = i.enabled && open.any { VoiceLearnRules.learnable(it.decision, i.hasAudio, VoiceLearnRules.spansFor(i.utterances, it.speaker).totalMs) }
-        return VoiceHint.NameThem("화자 ${i.speakers.size}명 · " + if (learns) "이름을 붙이면 다음부터 자동 표시" else "이름을 붙일 수 있어요")
+        if (nameless.isEmpty() && !learns) return null
+        return VoiceHint.NameThem("화자 ${i.speakers.size}명 · " + when {
+            !learns -> "이름을 붙일 수 있어요"
+            nameless.isEmpty() -> "이름을 확인하면 목소리를 기억해요"
+            else -> "이름을 붙이면 다음부터 자동 표시"
+        })
     }
 
     /** The middle [CLIP_MS] of the longest stretch in which [speaker] speaks alone. */

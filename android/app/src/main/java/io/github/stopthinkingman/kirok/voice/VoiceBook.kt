@@ -42,11 +42,13 @@ class VoiceBook(
      * Enrolls the stored vector of a speaker the user named and links the name to the profile. Null: off, or no usable
      * vector. [saved]: the name was saved before its voice was computed, which takes seconds. If the speaker is called
      * something else by now, the user has changed it: neither the name nor the voice of the earlier one is stored.
+     * [still]: the request has not been taken back ([PendingVoice]).
      */
     suspend fun register(
         recordingId: Long, speaker: String, aliasRaw: String, isSelf: Boolean = false, decision: String? = null, saved: Boolean = false,
+        still: suspend () -> Boolean = { true },
     ): Long? = tx.run {
-        if (!enabled()) return@run null
+        if (!enabled() || !still()) return@run null
         if (saved && sql.string("SELECT alias FROM speaker_aliases WHERE recordingId = ? AND speaker = ?", listOf(recordingId, speaker)) != VoiceStore.cleanName(aliasRaw)) return@run null
         val sv = speakerVoice(recordingId, speaker) ?: return@run null
         if (sv.decision == VoiceMatcher.DECISION_UNRELIABLE) return@run null

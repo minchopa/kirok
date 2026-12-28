@@ -24,6 +24,8 @@ class VoiceStore(
     /** The setting, asked again inside the transaction of every write: a run may outlive the switch. */
     private val enabled: suspend () -> Boolean,
     autoEnabled: suspend () -> Boolean,
+    private val pending: suspend () -> List<PendingVoice>,
+    private val dropPending: suspend (List<PendingVoice>) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val index = SearchIndexer(db)
@@ -64,12 +66,22 @@ class VoiceStore(
         enabled, autoEnabled, index, clock,
     )
 
+    /**
+     * Whoever asked for a voice of [names] before now must not store it any more. Inside the transaction that deletes or
+     * renames: a registration is either finished before it, or finds its permission gone.
+     */
+    private suspend fun revoke(names: Set<String>?) {
+        val gone = VoicePending.revoked(pending(), names) { p -> db.speakerAliases().list(p.recordingId).firstOrNull { it.speaker == p.speaker }?.alias }
+        if (gone.isNotEmpty()) dropPending(gone)
+    }
+
     suspend fun renameProfile(profileId: Long, rawName: String) = db.withTransaction {
         val name = cleanName(rawName)
         require(name.isNotBlank()) { "프로필 이름이 비어 있습니다" }
         val cur = db.voiceProfiles().get(profileId) ?: return@withTransaction
         val other = db.voiceProfiles().byName(name)
         if (other != null && other.id != profileId) throw VoiceNameTaken()
+        if (name != cur.name) revoke(setOf(cur.name, name))
         val now = clock()
         db.voiceProfiles().update(cur.copy(name = name, updatedAtMs = now))
         val recordingIds = db.speakerAliases().recordingIdsForProfile(profileId)
@@ -81,7 +93,9 @@ class VoiceStore(
     }
 
     suspend fun deleteProfile(profileId: Long) = db.withTransaction {
-        db.voiceProfiles().get(profileId) ?: return@withTransaction
+        val p = db.voiceProfiles().get(profileId) ?: return@withTransaction
+        revoke(setOf(p.name))
+        db.speakerAliases().markVoiceDeleted(p.name)
         db.speakerVoices().undecideFor(profileId)
         db.speakerAliases().clearProfileLinks(profileId)
         db.speakerVoices().clearProfile(profileId)
@@ -94,6 +108,7 @@ class VoiceStore(
         for (sourceId in sourceIds.distinct()) {
             if (sourceId == targetId) continue
             val source = db.voiceProfiles().get(sourceId) ?: continue
+            revoke(setOf(source.name))
             db.voiceSamples().reassign(sourceId, targetId)
             db.speakerAliases().reassignProfile(sourceId, targetId)
             db.speakerVoices().reassignProfile(sourceId, targetId)
@@ -104,7 +119,10 @@ class VoiceStore(
     }
 
     suspend fun deleteAll() = db.withTransaction {
-        val ids = db.voiceProfiles().all().map { it.id }
+        revoke(null)
+        val all = db.voiceProfiles().all()
+        all.forEach { db.speakerAliases().markVoiceDeleted(it.name) }
+        val ids = all.map { it.id }
         ids.forEach { db.speakerVoices().undecideFor(it) }
         ids.forEach { db.speakerAliases().clearProfileLinks(it) }
         ids.forEach { db.speakerVoices().clearProfile(it) }
@@ -136,16 +154,19 @@ class VoiceStore(
         }
     }
 
-    suspend fun saveSpeakerVoice(entity: SpeakerVoiceEntity) = db.withTransaction {
-        if (enabled()) db.speakerVoices().upsert(entity)
+    /** [still]: what computed this may go on storing, asked inside the transaction. */
+    suspend fun saveSpeakerVoice(entity: SpeakerVoiceEntity, still: suspend () -> Boolean = { true }) = db.withTransaction {
+        if (enabled() && still()) db.speakerVoices().upsert(entity)
     }
 
     suspend fun setSpeakerDecision(recordingId: Long, speaker: String, decision: String) {
         db.speakerVoices().setDecision(recordingId, speaker, decision)
     }
 
-    suspend fun applyVoiceAlias(recordingId: Long, speaker: String, profileId: Long, alias: String) = db.withTransaction {
-        if (!enabled() || db.voiceProfiles().get(profileId) == null) return@withTransaction
+    /** The name is the one the profile has now: it may have been renamed since the voices were compared. */
+    suspend fun applyVoiceAlias(recordingId: Long, speaker: String, profileId: Long, still: suspend () -> Boolean) = db.withTransaction {
+        if (!enabled() || !still()) return@withTransaction
+        val alias = db.voiceProfiles().get(profileId)?.name ?: return@withTransaction
         // The user may have named the speaker while the voice was computed.
         if (db.speakerAliases().list(recordingId).any { it.speaker == speaker && (it.origin == "user" || it.byUser) }) return@withTransaction
         val now = clock()

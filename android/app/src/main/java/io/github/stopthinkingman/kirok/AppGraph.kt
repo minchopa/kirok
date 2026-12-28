@@ -110,6 +110,7 @@ class AppGraph(context: Context) {
         db,
         enabled = { settings.current().voiceIdEnabled },
         autoEnabled = { settings.current().let { it.voiceIdEnabled && it.voiceAutoLearn && !it.restoreInProgress } },
+        pending = settings::voicePending, dropPending = { settings.dropVoicePending(it) },
     ) }
     val voiceModels by lazy { io.github.stopthinkingman.kirok.voice.VoiceModelManager(sttModels) }
     val voiceAudio by lazy { io.github.stopthinkingman.kirok.voice.VoiceAudio(appContext) }

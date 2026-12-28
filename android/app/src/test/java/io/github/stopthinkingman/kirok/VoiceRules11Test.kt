@@ -65,6 +65,7 @@ class VoiceRules11Test {
             Plan.SKIP_UNRELIABLE to ("목소리를 기억하지 못했어요 · 여러 사람 목소리가 섞였을 수 있어요" to null),
             Plan.SKIP_NO_AUDIO to ("원본 녹음이 없어 목소리를 기억하지 못했어요" to null),
             Plan.SKIP_GONE to ("화자 구분이 바뀌어 이름을 저장하지 않았어요. 다시 확인해 주세요" to null),
+            Plan.SKIP_REVOKED to null,
             Plan.USE_STORED to ("목소리를 기억하지 못했어요 · 다시 시도해 주세요" to null),
             Plan.EXTRACT to ("목소리를 기억하지 못했어요 · 다시 시도해 주세요" to null),
         )
@@ -118,9 +119,9 @@ class VoiceRules11Test {
         assertFalse("보강" in VoiceMessages.settingsFooter(false, true))
     }
 
-    @Test fun savingLeavesUntouchedGuessesAlone() {
+    @Test fun onlyWhatWasChangedCountsAsTyped() {
         val initial = mapOf("A" to "가람", "B" to "나래", "C" to "")
-        // Only C was typed: the guesses for A and B are not learned along with it.
+        // Names left as they are come from VoiceStatus.again (VoiceStatusTest).
         assertEquals(mapOf("C" to "다온"), VoiceLearnRules.namesToSave(initial, initial + ("C" to "다온"), emptySet(), emptySet()))
         // A confirmed with its own chip: already saved.
         assertEquals(emptyMap<String, String>(), VoiceLearnRules.namesToSave(initial, initial, emptySet(), setOf("A")))

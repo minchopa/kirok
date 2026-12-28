@@ -31,7 +31,7 @@ object BackupSettingsPolicy {
         "backup_pc_intro_shown",
         // Voice fingerprint feature state is device-bound like the backup feature's own settings.
         "voice_id_enabled", "voice_model_id", "voice_auto_learn", "voice_backup_pc",
-        "v110_voice_pending", "v110_voice_off_told", "v110_voice_restored_closed", "v110_voice_chip_closed", "v110_voice_auto_agreed",
+        "v110_voice_pending", "v152_voice_off_count", "v110_voice_off_told", "v110_voice_restored_closed", "v110_voice_chip_closed", "v110_voice_auto_agreed",
         // On-device STT model selection/state is device-bound (models are not restored).
         "stt_ondevice_model", "v50_charge_only", "v50_diarize", "v50_diarize_speakers", "v50_diarize_charge_only_long",
         "v50_no_sink_ids", "v110_post_diarize", "v110_pc_saved_ids",

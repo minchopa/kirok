@@ -39,7 +39,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -168,10 +167,10 @@ class Separation(private val g: AppGraph) {
 
     suspend fun automatic(): Boolean = Phone(null).settings().on
 
-    /** Names for the voices, when the transcript has speakers. Never fails, at most 30 s. */
+    /** Names for the voices, when the transcript has speakers. Never fails, about 30 s at most (the identifier keeps the time itself). */
     suspend fun nameVoices(id: Long) {
         try {
-            withTimeoutOrNull(30_000L) { g.voiceIdentifier.run(id) } ?: VoiceDiag.note(VoiceFail.TIMEOUT)
+            g.voiceIdentifier.run(id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

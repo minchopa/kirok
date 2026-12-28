@@ -147,6 +147,71 @@ class VoicePendingTest {
         assertEquals(emptyList<String>() to emptyList<PendingVoice>(), x.learned to repo.voicePending())
     }
 
+    /** v0.15.2: written down before the name is saved, also when the model is there. */
+    @Test fun theProcessEndsRightAfterTheNameWasSaved() = settings { repo ->
+        repo.turnVoiceOn(agreed = true)
+        val x = Phone(repo)
+        repo.addVoicePending(named("가람"), named("나래", "B"))
+        assertEquals(2, repo.voicePending().size)
+        // The next start: A was saved, B is still the AI's guess.
+        x.state = { if (it.speaker == "A") now() else now(alias("나래", "ai")) }
+        x.run()
+        assertEquals(listOf("1/A=가람") to emptyList<PendingVoice>(), x.learned to repo.voicePending())
+    }
+
+    private fun named(name: String, speaker: String = "A", at: Long = 5) = entry(1, speaker).copy(at = at, name = VoicePending.nameKey(1, speaker, name))
+
+    /** P1: 가람 is corrected to 나래, and the process ends on either side of saving the name. */
+    @Test fun aCorrectionThatWasCutOffTeachesNoOtherName() = settings { repo ->
+        repo.turnVoiceOn(agreed = true)
+        for (waited in listOf(false, true)) for (nameSaved in listOf(false, true)) {
+            val x = Phone(repo)
+            if (waited) repo.addVoicePending(named("가람", at = 1))
+            repo.addVoicePending(named("나래", at = 2))
+            x.state = { now(alias(if (nameSaved) "나래" else "가람")) }
+            x.run(); x.run()
+            val expected = when { nameSaved -> listOf("1/A=나래"); waited -> listOf("1/A=가람"); else -> emptyList() }
+            assertEquals("waited $waited, saved $nameSaved", expected to emptyList<PendingVoice>(), x.learned to repo.voicePending())
+        }
+    }
+
+    /** P1: a voice is deleted or renamed while another recording still wants to add to it. */
+    @Test fun deletingOrRenamingAVoiceTakesBackWhatWasAskedBefore() = settings { repo ->
+        repo.turnVoiceOn(agreed = true)
+        val old = entry(2) // v0.15.1: says no name
+        repo.addVoicePending(named("가람"), named("나래", "B"), old)
+        val gone = VoicePending.revoked(repo.voicePending(), setOf("가람")) { if (it == old) "가람" else error("it says so itself") }
+        assertEquals(setOf(named("가람"), old), gone.toSet())
+        repo.dropVoicePending(gone)
+        assertEquals(listOf(named("나래", "B")), repo.voicePending())
+        // Asked for again after that.
+        repo.addVoicePending(named("가람", at = 9))
+        assertEquals("only the new one", listOf(5L, 9L), repo.voicePending().map { it.at })
+        repo.dropVoicePending(gone)
+        assertEquals("the late removal does not touch it", 2, repo.voicePending().size)
+        assertEquals("all voices", 2, VoicePending.revoked(repo.voicePending(), null) { null }.size)
+    }
+
+    /** P1: off and on again is not as if nothing had happened. */
+    @Test fun whatWasAskedBeforeTurningOffStaysTakenBack() = settings { repo ->
+        repo.turnVoiceOn(agreed = true); repo.addVoicePending(named("가람"))
+        val before = repo.voiceOffCount()
+        repo.turnVoiceOff(); repo.turnVoiceOn(agreed = true)
+        assertFalse(named("가람") in repo.voicePending())
+        assertEquals(before + 1, repo.voiceOffCount())
+        repo.turnVoiceOn(agreed = true)
+        assertEquals("turning on is no such thing", before + 1, repo.voiceOffCount())
+    }
+
+    @Test fun theEndOfAnEarlierSaveLeavesTheLaterOne() = settings { repo ->
+        repo.turnVoiceOn(agreed = true)
+        val first = entry().copy(at = 1); val second = entry().copy(at = 2)
+        repo.addVoicePending(first); repo.addVoicePending(second)
+        repo.changeVoicePending(first, null)
+        assertEquals(listOf(second), repo.voicePending())
+        assertEquals("written by v0.15.1", 0L, VoicePending.parse("""[{"recordingId":1,"speaker":"A","transcript":"x"}]""").single().at)
+    }
+
     @Test fun restoreTurnOffAndANewNameInBetween() = settings { repo ->
         repo.turnVoiceOn(agreed = true); repo.addVoicePending(entry(1)); repo.addVoicePending(entry(2))
         val x = Phone(repo)

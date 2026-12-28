@@ -47,6 +47,8 @@ object VoiceLearnRules {
         SKIP_TOO_SHORT,
         /** The recording has no such speaker any more (separated again while the name was typed): nothing is saved. */
         SKIP_GONE,
+        /** Taken back meanwhile: saved again, or the voice was deleted or renamed. Whoever did that knows. */
+        SKIP_REVOKED,
     }
 
     /**
@@ -150,8 +152,7 @@ object VoiceLearnRules {
             .let { it == Plan.USE_STORED || it == Plan.EXTRACT }
 
     /**
-     * Speaker sheet, 저장: what the user typed, picked or merged. A guess that was left as it is stays a guess — it is
-     * learned only through its own "맞아요" ([handled]), never because another name was corrected.
+     * Speaker sheet, 저장: what the user typed, picked or merged. Names left as they are come from [VoiceStatus.again].
      */
     fun namesToSave(initial: Map<String, String>, names: Map<String, String>, merged: Set<String>, handled: Set<String>): Map<String, String> =
         names.filter { (id, value) -> id !in handled && (id in merged || initial[id].orEmpty() != value.trim()) }
@@ -167,6 +168,8 @@ object VoiceLearnRules {
         /** Voice identification result for this speaker, if any. */
         val decision: String?,
         val matchedProfileId: Long?,
+        /** The alias is only the AI's guess. */
+        val guessed: Boolean = false,
     )
 
     data class Chip(val speaker: String, val name: String)
@@ -204,7 +207,7 @@ object VoiceLearnRules {
         if (selves.size != 1) return null
         val other = speakers.first { it !== selves[0] }
         if (other.aliasProfileId != null) return null // already remembered
-        if (other.alias.isNotBlank() && other.alias.trim() != name) return null // the user named it something else
+        if (!other.guessed && other.alias.isNotBlank() && other.alias.trim() != name) return null // the user named it something else
         if (other.decision == VoiceMatcher.DECISION_AUTO) return null // already recognised
         if (other.decision == VoiceMatcher.DECISION_UNRELIABLE) return null
         if (!canLearn(other.speaker)) return null // the tap would save the name but could not remember the voice

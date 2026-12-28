@@ -32,7 +32,7 @@ class VoiceConsentPathTest {
 
     @Test fun theSwitchIsWrittenInTwoPlaces() {
         assertEquals(listOf(
-            "data/prefs/SettingsRepository.kt: suspend fun turnVoiceOff() = store.edit { it[K.VOICE_ID] = false; it.remove(K.VOICE_PENDING) }",
+            "data/prefs/SettingsRepository.kt: suspend fun turnVoiceOff() = store.edit { it[K.VOICE_ID] = false; it.remove(K.VOICE_PENDING); it[K.VOICE_OFF_COUNT] = (it[K.VOICE_OFF_COUNT] ?: 0) + 1 }",
             "data/prefs/SettingsRepository.kt: suspend fun turnVoiceOn(agreed: Boolean) = store.edit { it[K.VOICE_ID] = true; if (agreed) it[K.VOICE_AUTO_AGREED] = true }",
         ), places(Regex("""\bVOICE_ID\s*\]\s*=[^=]""")))
         // No other name for the key, and no other way to reach it.

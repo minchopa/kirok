@@ -16,7 +16,7 @@ object VoiceMessages {
 
     /** Why the voice was not remembered; null when there was nothing to remember. */
     fun forPlan(plan: VoiceLearnRules.Plan): VoiceMessage? = when (plan) {
-        VoiceLearnRules.Plan.SKIP_BLANK_NAME, VoiceLearnRules.Plan.SKIP_DEFAULT_LABEL -> null
+        VoiceLearnRules.Plan.SKIP_BLANK_NAME, VoiceLearnRules.Plan.SKIP_DEFAULT_LABEL, VoiceLearnRules.Plan.SKIP_REVOKED -> null
         VoiceLearnRules.Plan.SKIP_DISABLED -> VoiceMessage("음성 지문이 꺼져 있어 $NOT_LEARNED", VoiceMessage.Action.TURN_ON)
         VoiceLearnRules.Plan.SKIP_RESTORING -> VoiceMessage("백업을 복원하는 중이라 $NOT_LEARNED")
         VoiceLearnRules.Plan.SKIP_MODEL_MISSING -> VoiceMessage("음성 모델이 없어 $NOT_LEARNED", VoiceMessage.Action.DOWNLOAD)
