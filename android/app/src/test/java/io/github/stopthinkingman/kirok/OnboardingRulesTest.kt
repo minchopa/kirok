@@ -45,6 +45,15 @@ class OnboardingRulesTest {
         assertFalse(ChecklistRules.visible(ChecklistRules.rows(none, emptySet()), hidden = true))
     }
 
+    @Test fun `the battery line stays while the limits are on, whatever was hidden or ticked`() {
+        val rows = ChecklistRules.rows(none, emptySet())
+        val ticked = ChecklistRules.rows(none, setOf(ChecklistItem.BATTERY.wire))
+        assertFalse("the card asks already", ChecklistRules.batteryLine(rows, hidden = false, unrestricted = false))
+        assertTrue(ChecklistRules.batteryLine(rows, hidden = true, unrestricted = false))
+        assertTrue(ChecklistRules.batteryLine(ticked, hidden = false, unrestricted = false))
+        assertFalse(ChecklistRules.batteryLine(rows, hidden = true, unrestricted = true))
+    }
+
     @Test fun `speaker model row is checked by the models, can be skipped and is hidden without them`() {
         fun row(ready: Boolean?, acked: Set<String> = emptySet()) =
             ChecklistRules.rows(none.copy(speakerModel = ready), acked).firstOrNull { it.item == ChecklistItem.SPEAKER_MODEL }?.done

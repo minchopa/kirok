@@ -92,9 +92,11 @@
     <string name="cl_voice_sub">한 번 붙인 이름을 다음 녹음에도 표시합니다</string>
     <string name="cl_voice_skip">켜지 않고 넘어가기</string>
     <string name="cl_done_ack">확인했어요</string>
-    <string name="cl_battery_body">일부 기기는 절전 때문에 앱을 멈춥니다.\n\n1. 아래 버튼으로 앱 정보를 엽니다.\n2. 배터리 → 제한 없음을 선택합니다.</string>
+    <string name="cl_battery_body">일부 기기는 절전 때문에 앱을 멈춥니다.\n\n1. 아래 버튼으로 배터리 최적화 목록을 엽니다.\n2. 목록에서 이 앱을 찾아 최적화하지 않음을 선택합니다.</string>
     <string name="cl_battery_samsung">이 기기에서는 추가로 설정 &gt; 배터리 &gt; 백그라운드 사용 제한에서 이 앱이 \'절전 상태 앱\'·\'완전 절전 상태 앱\'에 없는지 확인하고 \'절전 예외 앱\'에 추가해 주세요.</string>
-    <string name="cl_open_app_info">앱 정보 열기</string>
+    <string name="cl_open_battery_list">배터리 최적화 목록 열기</string>
+    <string name="battery_line">배터리 제한 때문에 새 녹음을 늦게 찾을 수 있습니다</string>
+    <string name="battery_line_action">해제</string>
     <string name="cl_call_body">전화 앱 → ⋮ → 설정 → 통화 녹음 → 통화 자동 녹음 켜기\n(국가·통신사·기기에 따라 없을 수 있습니다.)\n\n통화 녹음에는 상대방의 음성이 포함되므로 관련 법령과 상대방의 동의 여부를 확인해 주세요.</string>
     <string name="cl_open_dialer">전화 앱 열기</string>
 

@@ -29,7 +29,6 @@ import io.github.stopthinkingman.kirok.data.moments.TooManyPhotos
 import io.github.stopthinkingman.kirok.data.db.HighlightEntity
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingState
-import io.github.stopthinkingman.kirok.data.model.RecordingStateMachine
 import io.github.stopthinkingman.kirok.data.model.RecordingType
 import io.github.stopthinkingman.kirok.data.model.SpeakerLabels
 import io.github.stopthinkingman.kirok.data.model.SummaryResult
@@ -551,12 +550,15 @@ class DetailViewModel(app: Application, val id: Long) : AndroidViewModel(app) {
         if (rec.transcriptText == null && io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
             _events.tryEmit(DetailEvent.Message(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)); return@launch
         }
-        // Before the worker can look: asked for by the user, it may go out, and the count starts anew.
-        if (rec.transcriptText == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { g.sends.told(id) }
-        val target = RecordingStateMachine.retryTarget(rec.transcriptText != null, rec.interactionId != null)
-        g.recordings.transition(id, target, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
-        if (target == RecordingState.SUMMARY_PENDING) g.separation.summaries.byUser(id)
-        else WorkScheduler.enqueueTranscribe(getApplication())
+        if (rec.transcriptText == null) {
+            // Its count starts anew, but only once: the second of two quick presses finds it on its way.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { io.github.stopthinkingman.kirok.worker.UserRetry.start(g, id, explicit = true) } ?: return@launch
+            WorkScheduler.enqueueTranscribe(getApplication())
+        } else {
+            g.recordings.transition(id, RecordingState.SUMMARY_PENDING, "다시 시도 대기 중") { it.copy(attempts = 0, autoEligible = false) } ?: return@launch
+            g.separation.summaries.byUser(id)
+        }
+        io.github.stopthinkingman.kirok.worker.Notifications.cancelAction(getApplication(), id)
         wifiNotice()?.let { _events.tryEmit(DetailEvent.Message(it)) }
     }
 

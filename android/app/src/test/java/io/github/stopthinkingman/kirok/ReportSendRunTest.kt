@@ -108,12 +108,10 @@ class ReportSendRunTest {
         poor.drive(); assertNull(reported(poor.only()))
     }
 
-    @Test fun emptyOnlyWhereSomethingWasHeard() = runBlocking {
-        for ((quiet, want) in listOf((0..12).toSet() to null, (1..12).toSet() to "empty_audio", emptySet<Int>() to "empty_audio")) {
-            val w = world(61) { silent = quiet; otherwise = Reply.Empty }
-            w.drive()
-            assertEquals(MaiSplit.ALL_EMPTY, w.reason); assertEquals("$quiet", want, reported(w.only()))
-        }
+    @Test fun nothingSaidIsNoFailure() = runBlocking {
+        val w = world(61) { otherwise = Reply.Empty }
+        w.drive()
+        assertEquals(TranscribeQueue.NO_SPEECH, w.reason); assertEquals(emptyList<EngineException>(), w.finals)
     }
 
     private fun SendWorld.log() = File(dir, "sends/1.jsonl")

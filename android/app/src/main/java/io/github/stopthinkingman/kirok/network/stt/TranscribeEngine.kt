@@ -35,6 +35,14 @@ const val PHONE_SPEAKERS_SWITCH = "화자가 없는 녹음은 이 기기에서 �
 object EngineRef {
     /** A request that is also in the [SendStore]. Without its line there it never left. "mai:" alone is from before v0.11.2. */
     const val RECORDED = "mai:r:"
+    private const val GEMINI = "gem:r:"
+    private const val PC = "br:r:"
+    fun recorded(engine: SttEngineId): String = when (engine) {
+        SttEngineId.GEMINI -> GEMINI
+        SttEngineId.LOCAL_COHERE -> PC
+        else -> RECORDED
+    }
+    fun isRecorded(ref: String) = ref.startsWith(RECORDED) || ref.startsWith(GEMINI) || ref.startsWith(PC)
     fun engineOf(ref: String) = when {
         ref.startsWith("mai:") -> SttEngineId.MAI_2_5
         ref.startsWith("br:") -> SttEngineId.LOCAL_COHERE
@@ -81,16 +89,13 @@ internal fun uploadName(name: String): String {
 internal fun AudioSource.anonymous() = AudioSource(uploadName(displayName), mimeType, sizeBytes, open)
 
 class GeminiEngineAdapter(
-    private val client: GeminiTranscribeClient,
+    internal val client: GeminiTranscribeClient,
     override val caps: EngineCaps = SttEngineId.GEMINI.caps,
     override val modelWire: String = TRANSCRIBE_MODEL,
 ) : TranscribeEngine {
     override val id = SttEngineId.GEMINI
     override suspend fun transcribe(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
         client.transcribe(audio.anonymous(), options, listener)
-    /** [transcribe] with a file already on Gemini ([uploaded]); it is uploaded again only when it is gone. */
-    suspend fun continueWith(uploaded: String, audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) =
-        client.transcribe(audio.anonymous(), options, listener, uploaded)
     override suspend fun resume(jobRef: String, remoteRef: String?, listener: TranscribeListener, audio: AudioSource?) =
         client.resume(jobRef, remoteRef, listener)
     override suspend fun deleteRemote(remoteRef: String) = client.deleteFile(remoteRef)

@@ -5,10 +5,11 @@ import io.github.stopthinkingman.kirok.network.bridge.BridgeException
 
 /**
  * Nothing is sent for a summary before [notBeforeMs], whatever wakes the queue. [failures]: retry-needing passes in a
- * row. [setAtMs]: when the bridge last refused, so an older request that ends later does not lift the hold.
+ * row. [setAtMs]: when the bridge last refused, so an older request that ends later does not lift the hold. [slow]: something
+ * has to be put right on the PC first ([SummaryBackoff.needsPc]); the user has been told.
  */
-data class SummaryHold(val notBeforeMs: Long = 0, val failures: Int = 0, val setAtMs: Long = 0) {
-    fun encode(): String = "$notBeforeMs,$failures,$setAtMs"
+data class SummaryHold(val notBeforeMs: Long = 0, val failures: Int = 0, val setAtMs: Long = 0, val slow: Boolean = false) {
+    fun encode(): String = "$notBeforeMs,$failures,$setAtMs" + if (slow) ",slow" else ""
 
     companion object {
         fun decode(s: String?): SummaryHold {
@@ -17,6 +18,7 @@ data class SummaryHold(val notBeforeMs: Long = 0, val failures: Int = 0, val set
                 p.getOrNull(0)?.toLongOrNull() ?: return SummaryHold(),
                 p.getOrNull(1)?.toIntOrNull() ?: return SummaryHold(),
                 p.getOrNull(2)?.toLongOrNull() ?: return SummaryHold(),
+                p.getOrNull(3) == "slow",
             )
         }
     }
@@ -29,22 +31,30 @@ object SummaryBackoff {
     const val MAX_BACKOFF_MS = 30 * 60_000L
     /** The bridge's Retry-After is at most an hour (its hourly limit). */
     const val MAX_HOLD_MS = 60 * 60_000L
+    /** While the PC needs its user: 1, 2, 4, then 6 hours. */
+    const val MAX_SLOW_MS = 6 * 60 * 60_000L
 
     /** The bridge itself (or every AI CLI on it) refuses: the next recording would be refused as well. */
     fun bridgeWide(e: Throwable): Boolean = e is BridgeException.Api &&
-        (e.code == BridgeErrorCodes.RATE_LIMITED || e.code == "queue_full" || e.httpCode >= 500)
+        (e.code == BridgeErrorCodes.RATE_LIMITED || e.code == "queue_full" || e.httpCode >= 500 || needsPc(e))
+
+    /** The login on the PC has run out, or no AI there can be used. Asking goes on, seldom, so that it continues by itself once that is put right. */
+    fun needsPc(e: Throwable): Boolean = e is BridgeException.Api && (e.code == BridgeErrorCodes.AUTH_EXPIRED || e.code == BridgeErrorCodes.PROVIDER_UNAVAILABLE)
+
+    private fun slowMs(failures: Int): Long = (MAX_HOLD_MS shl (failures - 1).coerceIn(0, 10)).coerceAtMost(MAX_SLOW_MS)
 
     fun delayMs(failures: Int): Long = (BASE_MS shl (failures - 1).coerceIn(0, 10)).coerceAtMost(MAX_BACKOFF_MS)
 
     /** 0 = may send. A hold further away than any we set means the clock was moved back: ignored. */
-    fun remainingMs(h: SummaryHold, nowMs: Long): Long = (h.notBeforeMs - nowMs).takeIf { it in 1..MAX_HOLD_MS } ?: 0
+    fun remainingMs(h: SummaryHold, nowMs: Long): Long = (h.notBeforeMs - nowMs).takeIf { it in 1..(if (h.slow) MAX_SLOW_MS else MAX_HOLD_MS) } ?: 0
 
     /** [manual]: the user's own tap never lengthens the automatic backoff. */
-    fun afterBridgeError(h: SummaryHold, nowMs: Long, retryAfterSec: Long?, manual: Boolean): SummaryHold {
-        val failures = if (manual) h.failures.coerceAtLeast(1) else h.failures + 1
+    fun afterBridgeError(h: SummaryHold, nowMs: Long, retryAfterSec: Long?, manual: Boolean, slow: Boolean = false): SummaryHold {
+        val before = if (h.slow == slow) h.failures else 0
+        val failures = if (manual) before.coerceAtLeast(1) else before + 1
         val asked = (retryAfterSec ?: 0).coerceIn(0, MAX_HOLD_MS / 1000) * 1000
-        val wait = maxOf(delayMs(failures), asked, remainingMs(h, nowMs))
-        return SummaryHold(nowMs + wait, failures, nowMs)
+        val wait = maxOf(if (slow) slowMs(failures) else delayMs(failures), asked, if (h.slow == slow) remainingMs(h, nowMs) else 0)
+        return SummaryHold(nowMs + wait, failures, nowMs, slow)
     }
 
     /** One recording failed or the PC is off: only the retry timer grows, other triggers stay free to try. */

@@ -46,7 +46,7 @@ import kotlinx.coroutines.flow.map
 import io.github.stopthinkingman.kirok.data.organize.CollectionFilter
 import io.github.stopthinkingman.kirok.data.organize.RecordingSort
 import kotlinx.coroutines.flow.stateIn
-import io.github.stopthinkingman.kirok.worker.BulkCap
+import io.github.stopthinkingman.kirok.worker.ArrivalCap
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -314,7 +314,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** I5: rows held because too many files arrived at once (home banner). */
-    val bulkHeld: StateFlow<List<RecordingEntity>> = g.db.recordings().observeWithReason(BulkCap.REASON)
+    val bulkHeld: StateFlow<List<RecordingEntity>> = g.db.recordings().observeWithReason(ArrivalCap.REASON)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** The user saw count/duration/cost in the banner sheet and approved: queue them (explicit, autoEligible=false). */

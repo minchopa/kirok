@@ -27,6 +27,7 @@ class SendRunTest {
     private fun world(minutes: Number, provider: MaiProvider = MaiProvider.OPENROUTER, set: SendWorld.() -> Unit = {}) =
         SendWorld(tmp.newFolder("w${n++}"), (minutes.toDouble() * 60_000).toLong(), provider).apply(set)
 
+    private val hour = 3_600_000L
     private val failures = listOf(Reply.Code(520), Reply.Code(503), Reply.Code(408), Reply.Lost)
 
     // ---- how many requests
@@ -41,7 +42,7 @@ class SendRunTest {
             assertEquals(RecordingState.TRANSCRIBED, w.state)
             assertTrue(w.transcript!!.diarized)
             assertEquals(setOf("speaker_1", "speaker_2"), w.transcript!!.speakers.toSet())
-            assertTrue(w.sent[0].options.diarize && !w.sent[0].options.mayBeEmpty)
+            assertTrue(w.sent[0].options.diarize && w.sent[0].options.mayBeEmpty)
             assertEquals("no speakers' note", null, w.transcript!!.diarizeNote)
         }
     }
@@ -87,7 +88,7 @@ class SendRunTest {
                 assertEquals("every second twice", 2, w.most())
                 assertTrue(w.complete)
                 assertEquals(RecordingState.TRANSCRIBED, w.state)
-                assertTrue("every piece asks for speakers", w.sent.all { it.options.diarize && (it.options.durationMs == w.durationMs) != it.options.mayBeEmpty })
+                assertTrue("every piece asks for speakers", w.sent.all { it.options.diarize && it.options.mayBeEmpty })
             }
             // The pieces are the one automatic try: one of them failing gets no third.
             for (g in failures) world(minutes, provider) { replies += listOf(f, Reply.Ok(), g) }.let { w ->
@@ -220,8 +221,8 @@ class SendRunTest {
             last    auto    | 0 0 0   | 0 0 0   | 0 0 0
             last    retry   | 0 0 0   | 0 0 0   | 0 0 0
             last    restart | 18 0 0  | 0 18 0  | 0 0 1
-            empty   auto    | 0 0 0 ! | 0 0 0 ! | 0 0 0 !
-            empty   retry   | 0 0 0 ! | 0 0 0 ! | 0 0 1
+            empty   auto    | 0 0 0   | 0 0 0   | 0 0 0
+            empty   retry   | 0 0 0   | 0 0 0   | 0 0 1
             empty   restart | 18 0 0  | 0 18 0  | 0 0 1
         """.trimIndent().lines()
         val wrong = mutableListOf<String>()
@@ -252,7 +253,7 @@ class SendRunTest {
             if (got != cell.trim()) { wrong += "$what: $got instead of ${cell.trim()}"; continue }
             if (now.isEmpty()) assertEquals("$what: the books", before, books())
             if (w.elsewhere == 0 && w.state == RecordingState.TRANSCRIBED && (state != "last" || now.isNotEmpty())) assertTrue(what, w.complete)
-            if (state == "empty" && got.endsWith("!")) assertEquals(what, MaiSplit.ALL_EMPTY, w.reason)
+            if (state == "empty" && got == "0 0 0") assertEquals(what, RecordingState.SKIPPED to TranscribeQueue.NO_SPEECH, w.state to w.reason)
         }
         assertEquals(emptyList<String>(), wrong)
     }
@@ -350,16 +351,17 @@ class SendRunTest {
         assertEquals("no reservation is left", 19, w.costs.rows.size)
     }
 
-    @Test fun refusedForNowIsTriedByTheOldRuleAndNotCounted() = runBlocking {
+    @Test fun refusedForNowIsTriedForTwoDaysAndNotCounted() = runBlocking {
         for (r in listOf(Reply.Code(429), Reply.NoConnection)) {
             val w = world(5) { replies += listOf(r, r, r, Reply.Code(520), r) }
             w.drive()
             assertEquals("$r", RecordingState.TRANSCRIBED, w.state)
             assertEquals("the 520 and what worked", 2, w.booked.size)
             val never = world(46) { otherwise = r }
+            val from = never.now
             never.drive()
             assertEquals(RecordingState.NEEDS_ACTION, never.state)
-            assertEquals(TranscribeQueue.MAX_ATTEMPTS - 1, never.row.attempts)
+            assertTrue("${never.now - from}", never.now - from in 48 * hour..49 * hour)
             assertEquals(emptyList<Any>(), never.costs.rows)
             never.otherwise = Reply.Ok(); never.sent.clear(); never.retry(); never.drive()
             assertEquals("still whole", 1, never.sent.size)
@@ -379,12 +381,14 @@ class SendRunTest {
             val stuck = world(120) { repeat(4) { replies += r; replies += Reply.Ok() }; otherwise = r }
             stuck.drive()
             assertEquals("$r", RecordingState.NEEDS_ACTION, stuck.state)
-            assertEquals(most, stuck.row.attempts); assertEquals(4, stuck.booked.size)
+            assertEquals(4, stuck.booked.size)
             // Not by a request that may have been paid for: the piece is not finished with it.
-            val unsure = world(5) { repeat(most) { replies += r }; replies += Reply.Code(520); replies += r }
+            val unsure = world(5) { repeat(most) { replies += r }; replies += Reply.Code(520); otherwise = r }
+            val from = unsure.now
             unsure.drive()
             assertEquals("$r", RecordingState.NEEDS_ACTION, unsure.state)
-            assertEquals(most, unsure.row.attempts)
+            assertEquals(1, unsure.booked.size)
+            assertTrue(unsure.now - from in 48 * hour..49 * hour)
         }
         // Killed between the answer in the file and the row: the next run closes the request, and sets them back too.
         val w = world(120) { repeat(3) { replies += Reply.Code(429) }; replies += Reply.Ok(); repeat(most) { replies += Reply.Code(429) } }
@@ -564,14 +568,15 @@ class SendRunTest {
         assertEquals("[4:41~9:23 소리가 있지만 전사 결과가 비었습니다]", w.transcript!!.words.single { SplitJoin.isNote(it.text) }.text)
     }
 
-    @Test fun allEmptyIsAnError() = runBlocking {
-        val w = world(61) { silent = (0..12).toSet(); otherwise = Reply.Empty }
-        w.drive()
-        assertEquals(RecordingState.NEEDS_ACTION to MaiSplit.ALL_EMPTY, w.state to w.reason)
-        w.otherwise = Reply.Ok(); w.retry(); w.drive()
-        assertEquals("not paid for again", 13, w.sent.size)
-        w.store.restart(1); w.retry(); w.drive()
-        assertEquals(26, w.sent.size); assertTrue(w.complete)
+    @Test fun allEmptyEndsWithoutATranscript() = runBlocking {
+        for (minutes in listOf(5, 61)) for (quiet in listOf(true, false)) {
+            val w = world(minutes) { if (quiet) silent = (0..12).toSet(); otherwise = Reply.Empty }
+            w.drive()
+            assertEquals(RecordingState.SKIPPED to "말소리 없음", w.state to w.reason)
+            assertEquals(null, w.transcript)
+            assertEquals("the log is gone", emptySet<Long>(), w.store.ids())
+            assertEquals("what it cost stays", w.sent.size, w.booked.size)
+        }
     }
 
     // ---- the log and what it was made for

@@ -24,7 +24,8 @@ data class AppSettings(
     val safSince: Map<String, Long> = emptyMap(),
     val autoVoice: Boolean = true,
     val autoCall: Boolean = true,
-    val minDurationSec: Int = 10,
+    /** New recordings and those made in the app. The index of old recordings has its own ([IndexFilter.MIN_SEC]). */
+    val minDurationSec: Int = 1,
     val monthlyBudgetMicros: Long = BudgetGuard.DEFAULT_MONTHLY_BUDGET_MICROS,
     val cellularLimitBytes: Long = UploadPolicy.DEFAULT_CELLULAR_LIMIT_BYTES,
     val providerPriority: List<String> = DEFAULT_PROVIDERS,
@@ -72,6 +73,8 @@ data class AppSettings(
     // ---- v3.1
     /** §1.1: transcription/summary/polish/Ask only over unmetered Wi-Fi/Ethernet, never mobile data (default off = v3 behaviour). */
     val wifiOnly: Boolean = false,
+    /** v0.15.0 "실패하면 한 번 더 보내기": off, what may have been paid for never goes out again by itself. */
+    val autoResend: Boolean = true,
     val lockCalls: Boolean = false,
     /** §2.2: the one-time home card with the automatic device index result. */
     val indexOfferShown: Boolean = false,

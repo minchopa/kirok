@@ -214,7 +214,8 @@ class RecordingDeleter(
          * the files. Not while it can still be undone: the files say what has been paid for.
          */
         fun needsNoSends(r: RecordingEntity?): Boolean =
-            r == null || r.transcriptText != null || isPurged(r) || r.state == RecordingState.SKIPPED && r.stateReason == REVIVED_REASON
+            r == null || r.transcriptText != null || isPurged(r) || r.state == RecordingState.SKIPPED &&
+                (r.stateReason == REVIVED_REASON || r.stateReason == io.github.stopthinkingman.kirok.worker.TranscribeQueue.NO_SPEECH)
 
         /**
          * Keeps only what de-duplication and bookkeeping need: id, mediaUri, audioSha256, displayName, sizeBytes,

@@ -183,7 +183,7 @@ class AudioIndexTest {
         assertEquals(IndexFilter(period = IndexPeriod.SINCE, sinceDate = LocalDate.of(2025, 1, 2), minSec = 30, maxMin = 90, kind = IndexKind.CALL), back)
         // Defaults (§6 #7) when nothing or garbage is stored.
         assertEquals(IndexFilter(), SavedIndexFilter.decode(null))
-        assertEquals(IndexFilter(minSec = 5), SavedIndexFilter.decode("{not json", defaultMinSec = 5))
+        assertEquals(IndexFilter(minSec = 10), SavedIndexFilter.decode("{not json"))
         assertEquals(IndexPeriod.D30, IndexFilter().period)
         assertTrue(IndexFilter().hideExisting)
         assertFalse(IndexFilter().includeOther)

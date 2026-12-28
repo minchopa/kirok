@@ -22,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * separation keeps it alive. No Android in here.
  */
 internal class TranscribePass(private val heavy: Mutex, private val pokes: StateFlow<Int>, private val env: Env) {
-    enum class Outcome { DONE, RETRY, DEFERRED, DEFERRED_NETWORK, DEFERRED_CHARGE, WAITS_FOR_SEPARATION }
+    enum class Outcome { DONE, RETRY, DEFERRED, DEFERRED_NETWORK, DEFERRED_CHARGE, DEFERRED_TIME, WAITS_FOR_SEPARATION }
 
     interface Env {
         /** The next recording to work on, leaving out [attempted]. */

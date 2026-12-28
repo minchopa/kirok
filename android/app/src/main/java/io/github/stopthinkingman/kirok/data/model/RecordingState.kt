@@ -53,6 +53,8 @@ object RecordingStateMachine {
         ),
         RecordingState.TRANSCRIBING to setOf(
             RecordingState.TRANSCRIBED, RecordingState.RETRYING, RecordingState.NEEDS_ACTION,
+            // Nothing was said in it: no transcript and no summary.
+            RecordingState.SKIPPED,
         ),
         RecordingState.TRANSCRIBED to setOf(RecordingState.SUMMARY_PENDING, RecordingState.SUMMARIZING),
         RecordingState.SUMMARY_PENDING to setOf(

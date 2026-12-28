@@ -36,11 +36,17 @@ data class IngestResult(
     val held: Int = 0,
     val skipped: Int = 0,
     val blocked: Int = 0,
-    val unstable: Int = 0,
+    /** Left out for now: still being written, or not readable. A later scan looks at them again ([RescanBook]). */
+    val left: Set<String> = emptySet(),
     /** I5 tripped: number of rows held for confirmation and their total audio. */
     val bulkHeld: Int = 0,
     val bulkDurationMs: Long = 0,
-)
+) {
+    val unstable: Int get() = left.size
+}
+
+/** An automatically queued recording, as far as [ArrivalCap] is concerned. */
+data class Arrival(val mediaUri: String, val sourceId: Long?, val durationMs: Long)
 
 /**
  * The detector's decision pipeline (V3_PLAUD_PLAN.md §3.3, §4.3). Every Android dependency is behind [Port] and
@@ -61,8 +67,14 @@ class IngestEngine(
         suspend fun findBySha(sha: String): RecordingEntity?
         suspend fun ledger(uri: String): ScanLedgerEntity?
         suspend fun putLedger(e: ScanLedgerEntity)
+        /** In the state it is to have: a process that ends right after it leaves nothing half done. */
         suspend fun insert(e: RecordingEntity): Long
-        suspend fun transition(id: Long, to: RecordingState, reason: String?)
+        /** What was queued automatically and found after [sinceMs]. */
+        suspend fun arrivals(sinceMs: Long): List<Arrival>
+        /** Whether a file that could not be read at [lastReadMs] is worth another try. */
+        fun readAgain(uri: String, lastReadMs: Long): Boolean = true
+        /** A new row; its file was finished at [fileMs]. */
+        fun found(id: Long, fileMs: Long) {}
     }
 
     interface Probe {
@@ -73,10 +85,12 @@ class IngestEngine(
         fun mediaTimeMs(uri: String): Long?
         /** SHA-256 of the content, null when unreadable. */
         fun hash(uri: String): String?
+        /** Null when it cannot be measured. Asked for short recordings only. */
+        suspend fun silent(uri: String, durationMs: Long): Boolean? = null
     }
 
     private class Ready(val c: IngestCandidate, val source: WatchSourceEntity, val nameTimeMs: Long?)
-    private class Planned(val row: RecordingEntity, val action: Action)
+    private class Planned(val row: RecordingEntity, val action: Action, val fileMs: Long)
     private enum class Action { QUEUE, HOLD, SKIP }
 
     suspend fun run(raw: List<IngestCandidate>, nowMs: Long = System.currentTimeMillis()): IngestResult {
@@ -86,10 +100,11 @@ class IngestEngine(
         var blocked = 0
         val ready = mutableListOf<Ready>()
         val seen = mutableSetOf<String>()
+        val left = mutableSetOf<String>()
         var sources = port.sources()
         for (c0 in raw) {
             val c = if (c0.fromSaf) c0 else c0.copy(uri = MediaUris.canonical(c0.uri))
-            if (c.isPending || c.sizeBytes <= 0 || !seen.add(c.uri)) continue
+            if (!seen.add(c.uri)) continue
             if (port.findByUri(c.uri) != null) continue
             val source = governing(sources, c)
             val parsed = RecorderFilenameParser.parse(c.displayName, c.relativePath)
@@ -99,16 +114,20 @@ class IngestEngine(
                 blocked++
                 continue
             }
+            if (c.isPending || c.sizeBytes <= 0) { left += c.uri; continue }
             if (c.relativePath != null) {
                 val vol = c.volume ?: SourceRules.PRIMARY
                 if (port.findByLocation(vol, c.relativePath, c.displayName, c.sizeBytes) != null) continue
             }
             // Evaluated before and unchanged (same size and modified time): no re-hash.
             val l = port.ledger(c.uri)
-            if (l != null && l.sizeBytes == c.sizeBytes && l.modifiedMs == (c.modifiedMs ?: 0L)) continue
+            if (l != null && l.sizeBytes == c.sizeBytes && l.modifiedMs == (c.modifiedMs ?: 0L)) {
+                if (l.verdict != ScanLedgerEntity.VERDICT_UNREADABLE) continue
+                if (!port.readAgain(c.uri, l.seenAtMs)) { left += c.uri; continue }
+            }
             ready += Ready(c, source!!, nameTime)
         }
-        if (ready.isEmpty()) return IngestResult(blocked = blocked)
+        if (ready.isEmpty()) return IngestResult(blocked = blocked, left = left)
         val stable = probe.stable(ready.associate { it.c.uri to it.c.sizeBytes })
 
         sources = port.sources() // ② with the latest folder settings
@@ -118,12 +137,13 @@ class IngestEngine(
         val plannedShas = mutableSetOf<String>()
         for (r in ready) {
             val c = r.c
-            if (c.uri !in stable) continue
+            if (c.uri !in stable) { left += c.uri; continue }
             val duration = if (c.durationMs > 0) c.durationMs else probe.durationMs(c.uri)
-            if (duration <= 0) continue // not readable yet → next scan
+            if (duration <= 0) { left += c.uri; continue } // not readable yet
             val sha = probe.hash(c.uri)
             if (sha == null) {
                 port.putLedger(ledger(c, null, null, ScanLedgerEntity.VERDICT_UNREADABLE, nowMs))
+                left += c.uri
                 continue
             }
             val dup = port.findBySha(sha) // same audio already known (copy/rename, tombstones included)
@@ -138,30 +158,49 @@ class IngestEngine(
                 continue
             }
             plannedShas += sha
-            planned += plan(c, source!!, verdict, duration, sha, s, nowMs)
+            var p = plan(c, source!!, verdict, duration, sha, s, nowMs)
+            if (p.action == Action.QUEUE && duration < SilenceCheck.BELOW_MS && probe.silent(c.uri, duration) == true) {
+                p = Planned(p.row.copy(stateReason = SilenceCheck.REASON), Action.SKIP, p.fileMs)
+            }
+            planned += p
         }
 
-        // I5: one scan never auto-queues more than the cap, except URIs approved in the past-cut-off sheet.
-        val autoQueue = planned.filter { it.action == Action.QUEUE && !approved(sources, it.row) }
-        val bulk = BulkCap.exceeded(autoQueue.size, autoQueue.sumOf { it.row.durationMs })
+        // The queue follows the ids: the oldest recording first.
+        planned.sortBy { it.row.recordedAtMs ?: it.row.contentTimeMs ?: 0L }
+        // I5: what arrives within a day is queued up to the cap, the rest waits for the user. What was approved in the
+        // past-cut-off sheet is outside of it, on both sides.
+        val before = if (planned.none { it.action == Action.QUEUE }) emptyList()
+            else port.arrivals(nowMs - ArrivalCap.WINDOW_MS).filterNot { approved(sources, it.sourceId, it.mediaUri) }
+        var arrived = before.size
+        var arrivedMs = before.sumOf { it.durationMs }
+        var full = false
         var queued = 0
         var held = 0
         var skipped = 0
         var bulkHeld = 0
         var bulkMs = 0L
         for (p in planned) {
-            val isBulk = bulk && p.action == Action.QUEUE && p in autoQueue
-            val row = if (isBulk) p.row.copy(autoEligible = false, stateReason = BulkCap.REASON) else p.row
+            val counts = p.action == Action.QUEUE && !approved(sources, p.row.sourceId, p.row.mediaUri)
+            if (counts && ArrivalCap.exceeded(arrived + 1, arrivedMs + p.row.durationMs)) full = true
+            val isBulk = counts && full
+            val row = when {
+                isBulk -> p.row.copy(autoEligible = false, stateReason = ArrivalCap.REASON)
+                p.action == Action.QUEUE -> p.row.copy(state = RecordingState.QUEUED)
+                p.action == Action.SKIP -> p.row.copy(state = RecordingState.SKIPPED)
+                else -> p.row
+            }
             val id = port.insert(row)
             if (id <= 0) continue // refused by the DB (same mediaUri or same audio SHA, see DbGuards)
+            port.found(id, p.fileMs)
+            if (counts && !isBulk) { arrived++; arrivedMs += row.durationMs }
             when {
                 isBulk -> { bulkHeld++; bulkMs += row.durationMs }
-                p.action == Action.QUEUE -> { port.transition(id, RecordingState.QUEUED, null); queued++ }
-                p.action == Action.SKIP -> { port.transition(id, RecordingState.SKIPPED, row.stateReason); skipped++ }
+                p.action == Action.QUEUE -> queued++
+                p.action == Action.SKIP -> skipped++
                 else -> held++
             }
         }
-        return IngestResult(queued, held, skipped, blocked, ready.size - stable.size, bulkHeld, bulkMs)
+        return IngestResult(queued, held, skipped, blocked, left, bulkHeld, bulkMs)
     }
 
     private fun governing(sources: List<WatchSourceEntity>, c: IngestCandidate): WatchSourceEntity? =
@@ -216,12 +255,12 @@ class IngestEngine(
             contentTimeMs = v.contentTimeMs,
             volume = c.volume,
         )
-        return Planned(row, action)
+        return Planned(row, action, fileMs = c.modifiedMs ?: c.dateAddedMs ?: nowMs)
     }
 
-    private fun approved(sources: List<WatchSourceEntity>, row: RecordingEntity): Boolean {
-        val src = sources.firstOrNull { it.id == row.sourceId } ?: return false
-        return row.mediaUri in approvedUris(src)
+    private fun approved(sources: List<WatchSourceEntity>, sourceId: Long?, uri: String): Boolean {
+        val src = sources.firstOrNull { it.id == sourceId } ?: return false
+        return uri in approvedUris(src)
     }
 
     companion object {
@@ -246,11 +285,23 @@ class IngestEngine(
     }
 }
 
-/** I5 (§4.4): per scan at most [MAX_FILES] files or [MAX_TOTAL_MS] of audio enter the auto queue. */
+/**
+ * I5 for new recordings: in any [WINDOW_MS] at most [MAX_FILES] files and [MAX_TOTAL_MS] of audio are queued automatically.
+ * Stops the bill of a phone that was moved or of files copied in bulk; the monthly budget is the usual limit.
+ */
+object ArrivalCap {
+    const val WINDOW_MS = 24 * 3_600_000L
+    const val MAX_FILES = 50
+    const val MAX_TOTAL_MS = 24 * 3_600_000L
+    const val REASON = "한꺼번에 감지된 새 녹음 · 확인 후 처리"
+
+    fun exceeded(count: Int, totalMs: Long): Boolean = count > MAX_FILES || totalMs > MAX_TOTAL_MS
+}
+
+/** I5 for recordings picked from the index of the device: above this the sheet asks for one more tick. */
 object BulkCap {
     const val MAX_FILES = 10
     const val MAX_TOTAL_MS = 3 * 3_600_000L
-    const val REASON = "한꺼번에 감지된 새 녹음 · 확인 후 처리"
 
     fun exceeded(count: Int, totalMs: Long): Boolean = count > MAX_FILES || totalMs > MAX_TOTAL_MS
 }

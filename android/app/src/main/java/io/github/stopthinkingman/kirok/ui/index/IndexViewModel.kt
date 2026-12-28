@@ -60,7 +60,7 @@ class IndexViewModel(app: Application) : AndroidViewModel(app) {
     fun load() = viewModelScope.launch {
         if (!filterLoaded) {
             val s = g.settings.current()
-            filter.value = SavedIndexFilter.decode(s.indexFilter, s.minDurationSec)
+            filter.value = SavedIndexFilter.decode(s.indexFilter)
             filterLoaded = true
         }
         loading.value = true

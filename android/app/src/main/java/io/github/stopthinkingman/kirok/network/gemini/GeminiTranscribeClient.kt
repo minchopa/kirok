@@ -5,6 +5,7 @@ import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.data.model.Transcript
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
+import io.github.stopthinkingman.kirok.network.Wire
 import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.util.await
 import kotlinx.coroutines.CancellationException
@@ -57,6 +58,8 @@ class GeminiTranscribeClient(
     private val formats: RequestFormats = RequestFormats(),
 ) {
     private val http: OkHttpClient = gate.install(http)
+    /** For the one request that is paid for. */
+    private val once: OkHttpClient = Wire.once(this.http).build()
     private val base: HttpUrl = baseUrl.toHttpUrl()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -80,35 +83,48 @@ class GeminiTranscribeClient(
         listener: TranscribeListener = object : TranscribeListener {},
         uploaded: String? = null,
     ): Transcript {
+        val job = submit(audio, options, listener, uploaded)
+        listener.onInteractionCreated(job.interactionId)
+        return resume(job.interactionId, job.fileName, listener)
+    }
+
+    class Submitted(val interactionId: String, val fileName: String)
+
+    /**
+     * The first half of [transcribe]: until Gemini has taken the recording on. The file is deleted here unless that has
+     * happened or only the Wi-Fi was missing. [leaving]: right before the first request that may be paid for.
+     */
+    suspend fun submit(
+        audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener, uploaded: String? = null,
+        leaving: suspend () -> Unit = {},
+    ): Submitted {
         var held = false
         var submitting = false
         var remote: RemoteFile? = null
         var interactionId: String? = null
-        var finished = false
         try {
             remote = uploaded?.let { existing(it, listener) }
                 ?: uploadFile(audio).also { listener.onFileUploaded(it.name) }
             val active = awaitFileActive(remote)
             listener.onSubmitting()
             submitting = true
+            leaving()
             interactionId = createInteraction(active, audio.mimeType, options, listener::onNotSubmitted)
-            listener.onInteractionCreated(interactionId)
-            return pollInteraction(interactionId).also { finished = true }
+            return Submitted(interactionId, remote.name)
         } catch (e: WifiOnlyHoldException) {
             held = true
             throw e
         } catch (e: GeminiException) {
             // The connection broke because Wi-Fi went away, before anything was submitted: the same wait.
-            if (e is GeminiException.Network && !submitting && !gate.isOpen()) {
+            if (e is GeminiException.Network && (!submitting || !e.sent) && !gate.isOpen()) {
                 held = true
                 throw WifiOnlyHoldException()
             }
-            if (!e.retryable) finished = true // terminal failure: the interaction will not be resumed
             throw e
         } finally {
             // While a created interaction may still be running (cancelled worker, network/timeout error) the
             // input file must stay: resume() polls it later and deletes it then.
-            if (remote != null && !held && (interactionId == null || finished)) deleteRemoteQuietly(remote.name, listener)
+            if (remote != null && !held && interactionId == null) deleteRemoteQuietly(remote.name, listener)
         }
     }
 
@@ -319,7 +335,8 @@ class GeminiTranscribeClient(
         // OkHttp must never replay a paid request after a lost response.
         val payload = body.toString().toRequestBody(JSON).oneShot()
         val req = Request.Builder().url(url).header(API_KEY_HEADER, key()).post(payload).build()
-        val obj = execute(req) { parseObject(it.body?.string().orEmpty()) }
+        val wire = Wire()
+        val obj = execute(req, once.newBuilder().eventListener(wire).build(), wire) { parseObject(it.body?.string().orEmpty()) }
         return interactionId(obj)?.takeIf { it.isNotBlank() } ?: throw GeminiException.Protocol("interaction id가 응답에 없습니다")
     }
 
@@ -341,7 +358,9 @@ class GeminiTranscribeClient(
             val obj = getInteraction(id)
             val status = ((obj["status"] ?: obj["state"]) as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
             when (status) {
-                "completed", "succeeded", "done", "state_succeeded" -> return TranscriptResponseParser.parse(obj)
+                "completed", "succeeded", "done", "state_succeeded" -> return TranscriptResponseParser.parse(obj).also {
+                    if (it.text.isBlank() && !TranscriptResponseParser.saysNothing(obj)) throw GeminiException.Protocol("전사 결과를 찾을 수 없습니다")
+                }
                 "failed", "cancelled", "canceled", "expired", "state_failed" -> {
                     val err = (obj["error"] as? JsonObject)?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull }
                     throw GeminiException.InteractionFailed(err ?: status)
@@ -359,16 +378,16 @@ class GeminiTranscribeClient(
         if (it.isEmpty()) throw GeminiException.Auth("API 키가 설정되지 않았습니다")
     }
 
-    private suspend fun <T> execute(request: Request, block: (Response) -> T): T {
+    private suspend fun <T> execute(request: Request, by: OkHttpClient = http, wire: Wire? = null, block: (Response) -> T): T {
         gate.check(request)
         val response = try {
-            http.newCall(request).await()
+            by.newCall(request).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: WifiOnlyHoldException) {
             throw e
         } catch (e: IOException) {
-            throw GeminiException.Network(e)
+            throw GeminiException.Network(e, sent = wire?.untouched != true)
         }
         response.use { resp ->
             if (!resp.isSuccessful) {
@@ -378,7 +397,7 @@ class GeminiTranscribeClient(
                     else -> GeminiException.Http(resp.code, answer.take(500), ReportCodes.gemini(resp.code, answer))
                 }
             }
-            return block(resp)
+            return try { block(resp) } catch (e: IOException) { throw GeminiException.Network(e) }
         }
     }
 

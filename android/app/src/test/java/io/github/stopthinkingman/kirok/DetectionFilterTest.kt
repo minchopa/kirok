@@ -8,7 +8,6 @@ import io.github.stopthinkingman.kirok.data.sources.SourceMigration
 import io.github.stopthinkingman.kirok.worker.IngestCandidate
 import io.github.stopthinkingman.kirok.worker.IngestEngine
 import io.github.stopthinkingman.kirok.worker.PeriodicScanWorker
-import io.github.stopthinkingman.kirok.worker.StabilityCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,8 +53,8 @@ class DetectionFilterTest {
     }
 
     @Test
-    fun underTenSecondsSkipped() {
-        val (out, row) = decide(candidate("음성 002.m4a", "Recordings/Voice Recorder/", durationMs = 9_999))
+    fun underOneSecondSkipped() {
+        val (out, row) = decide(candidate("음성 002.m4a", "Recordings/Voice Recorder/", durationMs = 999))
         assertEquals(Out.SKIPPED, out)
         assertTrue(row!!.autoEligible)
         assertEquals(Out.QUEUED, decide(candidate("음성 002.m4a", "Recordings/Voice Recorder/", durationMs = 10_000)).first)
@@ -118,12 +117,6 @@ class DetectionFilterTest {
     }
 
     @Test
-    fun stabilityRequiresTwoEqualSamples() {
-        val stable = StabilityCheck.stable(mapOf("a" to 10L, "b" to 10L, "c" to 0L), mapOf("a" to 10L, "b" to 12L, "c" to 0L))
-        assertEquals(setOf("a"), stable)
-    }
-
-    @Test
     fun stallBannerAfterOneHour() {
         val now = 10_000_000_000L
         assertFalse(PeriodicScanWorker.isStalled(now - 30 * 60_000, 0, now))
@@ -138,7 +131,7 @@ class DetectionFilterTest {
         val d = AppSettings()
         assertEquals(listOf("Recordings/Voice Recorder/", "Recordings/Call/"), d.watchFolders)
         assertEquals(listOf("agy", "claude", "codex"), d.providerPriority)
-        assertEquals(10, d.minDurationSec)
+        assertEquals(1, d.minDurationSec)
         assertTrue(d.autoCall && d.autoVoice)
         assertFalse(d.consentGiven)
     }

@@ -34,7 +34,17 @@ object DetectionFilter {
 }
 
 object StabilityCheck {
-    /** A file is complete when its size is identical (and non-zero) on two consecutive samples. */
-    fun stable(first: Map<String, Long>, second: Map<String, Long>): Set<String> =
-        first.filter { (uri, size) -> size > 0 && second[uri] == size }.keys
+    /** Size of a file at one moment. [modifiedMs] only when it was read from the file itself, not from a listing. */
+    data class Sample(val bytes: Long, val modifiedMs: Long? = null)
+
+    private const val LONG_UNTOUCHED_MS = 10 * 60_000L
+
+    /**
+     * A file is complete when its size is identical (and non-zero) on two consecutive samples and is the size the listing
+     * gave. The listing of a file that is being written stays behind; when it does so for good, the file counts as complete
+     * once it has not been written to for ten minutes.
+     */
+    fun complete(listedBytes: Long, first: Sample, second: Sample, nowMs: Long): Boolean =
+        first.bytes > 0 && first.bytes == second.bytes &&
+            (second.bytes == listedBytes || second.modifiedMs != null && nowMs - second.modifiedMs >= LONG_UNTOUCHED_MS)
 }

@@ -15,6 +15,7 @@ import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.util.Hashing
 import io.github.stopthinkingman.kirok.util.MediaUris
+import io.github.stopthinkingman.kirok.worker.SilenceCheck
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +106,10 @@ class M4aFinalizer(private val context: Context) {
             override suspend fun queueOrSkip(id: Long, durationMs: Long) {
                 val st = g.settings.current()
                 val tooShort = durationMs < st.minDurationSec * 1000L
-                if (st.recordAutoProcess && !recovered && !tooShort) {
+                val wanted = st.recordAutoProcess && !recovered && !tooShort
+                val silent = wanted && durationMs < SilenceCheck.BELOW_MS &&
+                    g.recordings.get(id)?.let { SilenceCheck.silent(context, it.mediaUri, durationMs) } == true
+                if (wanted && !silent) {
                     g.recordings.transition(id, RecordingState.QUEUED, "현장 녹음")
                     WorkScheduler.enqueueTranscribe(context)
                 } else {
@@ -114,6 +118,7 @@ class M4aFinalizer(private val context: Context) {
                         when {
                             recovered -> "복구된 녹음 · 눌러서 처리"
                             tooShort -> "${st.minDurationSec}초 미만 녹음이라 자동 처리하지 않았어요 · 눌러서 처리"
+                            silent -> SilenceCheck.REASON + " · 눌러서 처리"
                             else -> "녹음 후 처리 대기 · 눌러서 처리"
                         },
                     )

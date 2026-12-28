@@ -46,5 +46,9 @@ object ChecklistRules {
 
     fun visible(rows: List<ChecklistRow>, hidden: Boolean): Boolean = !hidden && rows.any { !it.done }
 
+    /** The line on the home: as long as the limits are on, unless the checklist asks for the same thing there. */
+    fun batteryLine(rows: List<ChecklistRow>, hidden: Boolean, unrestricted: Boolean): Boolean =
+        !unrestricted && !(visible(rows, hidden) && rows.any { it.item == ChecklistItem.BATTERY && !it.done })
+
     fun progress(rows: List<ChecklistRow>): Pair<Int, Int> = rows.count { it.done } to rows.size
 }

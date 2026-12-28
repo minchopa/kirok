@@ -44,6 +44,13 @@ interface RecordingDao {
     @Query("SELECT COUNT(*) FROM recordings WHERE deletedAtMs IS NULL AND (sourceId = :sourceId OR (:treePattern IS NOT NULL AND mediaUri LIKE :treePattern))")
     suspend fun countLiveForSource(sourceId: Long, treePattern: String?): Int
 
+    /** What the app queued by itself: explicit choices, filtered and held rows do not count. */
+    @Query(
+        "SELECT mediaUri, sourceId, durationMs FROM recordings WHERE createdAtMs > :sinceMs AND sourceId IS NOT NULL " +
+            "AND autoEligible = 1 AND state NOT IN ('SKIPPED','DETECTED')",
+    )
+    suspend fun arrivals(sinceMs: Long): List<io.github.stopthinkingman.kirok.worker.Arrival>
+
     /** Rows held by the I5 bulk cap (home banner). */
     @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL AND state = 'DETECTED' AND stateReason = :reason ORDER BY id")
     fun observeWithReason(reason: String): kotlinx.coroutines.flow.Flow<List<RecordingEntity>>

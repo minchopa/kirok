@@ -4,11 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.PowerManager
 
 object BatteryState {
     fun isChargingStatus(status: Int, plugged: Int): Boolean =
         status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL ||
             (plugged != 0 && status == BatteryManager.BATTERY_STATUS_NOT_CHARGING)
+
+    /** The user let the app work in the background without the limits of battery optimization. */
+    fun exempt(context: Context): Boolean =
+        context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
 
     /** 0..100, or -1 when unknown. */
     fun percent(context: Context): Int {

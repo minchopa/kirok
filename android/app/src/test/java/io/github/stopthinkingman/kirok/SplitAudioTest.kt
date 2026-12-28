@@ -212,7 +212,7 @@ class SplitAudioTest {
             override suspend fun close(ref: String, audioMs: Long, costMicros: Long, charge: Boolean, done: Boolean) = Unit
             override suspend fun turn(leftMs: Long, say: String?) = Unit
             override suspend fun book(ref: String, audioMs: Long, say: String?) = true
-            override suspend fun send(audio: AudioSource, options: io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions, listener: io.github.stopthinkingman.kirok.network.gemini.TranscribeListener) = client.transcribe(audio, options, listener)
+            override suspend fun send(audio: AudioSource, options: io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions, listener: io.github.stopthinkingman.kirok.network.gemini.TranscribeListener, job: String?) = client.transcribe(audio, options, listener)
             override suspend fun submitting() = Unit
             override suspend fun pause(ms: Long) = Unit
             override suspend fun matching() = Unit

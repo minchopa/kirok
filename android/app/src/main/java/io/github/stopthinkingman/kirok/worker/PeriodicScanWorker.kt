@@ -17,7 +17,9 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
         // §6.4 ①: a restore is writing the DB (it re-arms background work when it ends).
         if (g.settings.current().restoreInProgress) return Result.success()
         if (!manual) g.settings.markPeriodicRun()
-        runCatching { g.detector.scan(auxiliarySaf = true) }
+        // Before the scan: what appears while it runs is then heard by the trigger (no-op when it is registered).
+        WorkScheduler.registerMediaTrigger(applicationContext, ExistingWorkPolicy.KEEP)
+        runCatching { g.detector.scan(if (manual) ScanVia.APP_OPEN else ScanVia.PERIODIC, auxiliarySaf = true) }
 
         // Resume anything interrupted (process death / reboot) or still waiting (orphaned remote uploads
         // are swept by the queue too): one KEEP wake-up of the serial queue never disturbs running work.
@@ -28,8 +30,6 @@ class PeriodicScanWorker(context: Context, params: WorkerParameters) : Coroutine
         runCatching { g.separation.resumeQueue() }
         runCatching { g.separation.summaries.releaseDue() }
         WorkScheduler.enqueueSummarizePending(applicationContext)
-        // Make sure the content trigger is still registered (cheap no-op if it is).
-        WorkScheduler.registerMediaTrigger(applicationContext, ExistingWorkPolicy.KEEP)
         // §6.1: pending edits (notes, tags, highlights) reach the PC within ~30 minutes even without other triggers.
         runCatching {
             val s = g.settings.current()

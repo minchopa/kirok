@@ -60,6 +60,7 @@ object SettingsIndex {
             "긴 녹음 화자 분리는 충전 중에만" to "30분 이상 녹음. $ON_DEVICE",
             "충전 중에만 전사" to ON_DEVICE)
         this += of(SettingsSection.STT, "예산", "월간 전사 예산 (USD)" to "한 달에 쓸 전사 비용")
+        this += of(SettingsSection.STT, "다시 보내기", "실패하면 한 번 더 보내기" to "자동 재시도. 요금이 두 번 나갈 수 있습니다")
         this += of(SettingsSection.BRIDGE, "연결", "PC 브리지 연결" to "주소, Bearer 토큰, QR 스캔, JSON 붙여넣기, 연결 테스트")
         this += of(SettingsSection.BRIDGE, "구독 CLI · 자동 저장", "구독 CLI 상태" to "로그인 상태와 순서, 자동 저장 대상")
         this += of(SettingsSection.BRIDGE, "PC 웹 뷰어",
@@ -110,7 +111,7 @@ object SettingsIndex {
         this += of(SettingsSection.DISPLAY, null, "화면 모드" to "시스템 설정, 라이트, 다크 테마")
         this += of(SettingsSection.NETWORK, null,
             "Wi‑Fi에서만 전사·요약" to "모바일 데이터와 테더링에서는 보내지 않습니다", "셀룰러 한도 (MB)" to "모바일 데이터로 보낼 최대 크기")
-        this += of(SettingsSection.HELP, null, "시작 체크리스트 다시 보기" to "홈 상단에 다시 표시합니다")
+        this += of(SettingsSection.HELP, null, "시작 체크리스트 다시 보기" to "홈 상단에 다시 표시합니다", "녹음 감지 진단" to "새 녹음을 언제, 어떻게 찾았는지. 신호, 주기, 앱 열기, 재확인")
         this += of(SettingsSection.HELP, "화자 구분", "화자 · 음성 지문 설정" to "화자 구분 도움말")
         this += of(SettingsSection.HELP, "API 키 발급 안내", "API 키 발급 안내" to "Google Gemini, OpenRouter, Microsoft Azure 발급 방법")
         this += of(SettingsSection.HELP, "무료 PC 로컬 전사 안내", "무료 PC 로컬 전사 안내" to "Cohere Transcribe 2.0 Nano")

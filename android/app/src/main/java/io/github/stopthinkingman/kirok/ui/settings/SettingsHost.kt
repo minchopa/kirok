@@ -203,6 +203,7 @@ private fun SubScreen(sub: SettingsSub, settings: AppSettings, back: () -> Unit,
         SettingsSub.GLOSSARY -> GlossaryScreen(back)
         SettingsSub.TAGS -> TagsScreen(back)
         SettingsSub.TEMPLATES -> TemplatesScreen(settings, back)
+        SettingsSub.DETECT_LOG -> DetectLogScreen(back)
         SettingsSub.VOICES -> SettingsTheme { VoiceProfilesScreen(back, onAddOther = { open(SettingsSub.VOICE_ADD.route) }) }
         SettingsSub.VOICE_ADD -> SettingsTheme { VoiceAddOtherScreen(settings, back) }
     }

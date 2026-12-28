@@ -28,7 +28,7 @@ class AppGraph(context: Context) {
         cancelSending = { io.github.stopthinkingman.kirok.report.ReportSending.cancel(appContext) },
     ) }
     val recordings: RecordingRepository by lazy {
-        RecordingRepository(db, dropFiles = ::dropSends, web = { readable.trash.of(it.id, it.deletedAtMs ?: 0) }) { ref ->
+        RecordingRepository(db, dropFiles = { dropSends(it); detectLog.delete(it) }, web = { readable.trash.of(it.id, it.deletedAtMs ?: 0) }) { ref ->
             // A deleted recording takes its on-device checkpoint (recognized text) with it.
             if (ref.startsWith("dev:")) {
                 io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(appContext.filesDir, "stt-jobs"))
@@ -38,6 +38,8 @@ class AppGraph(context: Context) {
     }
     /** v0.11.2 what has been sent of a recording, and the pieces it was cut into. */
     internal val sends by lazy { SendStore(java.io.File(appContext.filesDir, SendStore.DIR)) }
+    /** v0.15.0: since when a recording has been failing. */
+    internal val retries by lazy { io.github.stopthinkingman.kirok.worker.RetryBook(java.io.File(appContext.filesDir, io.github.stopthinkingman.kirok.worker.RetryBook.DIR)) }
     internal val pieces by lazy { SplitAudio(appContext.cacheDir, AudioPreparer(appContext.cacheDir)) }
     /** The same people in the pieces of one recording. */
     val pieceSpeakers: PieceSpeakers get() = separation.pieceVoices
@@ -45,14 +47,19 @@ class AppGraph(context: Context) {
     fun dropSends(id: Long) {
         sends.delete(id)
         pieces.delete(id)
+        retries.clear(id)
     }
 
     /** What no recording needs any more: it was deleted, or its transcript is there. */
-    suspend fun sweepSends() = io.github.stopthinkingman.kirok.data.repo.sweepSends(sends.ids() + pieces.ids(), recordings::get, ::dropSends)
+    suspend fun sweepSends() = io.github.stopthinkingman.kirok.data.repo.sweepSends(sends.ids() + pieces.ids() + retries.ids(), recordings::get, ::dropSends)
 
     val imports: io.github.stopthinkingman.kirok.data.imports.ImportStager by lazy { io.github.stopthinkingman.kirok.data.imports.ImportStager(appContext, db) }
     val indexer: io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer by lazy { io.github.stopthinkingman.kirok.data.index.DeviceAudioIndexer(appContext, db) }
-    val detector: RecordingDetector by lazy { RecordingDetector(appContext, recordings, settings, db) }
+    /** How each recording was found; for the diagnostics only. */
+    val detectLog by lazy { io.github.stopthinkingman.kirok.worker.DetectLog(java.io.File(appContext.filesDir, io.github.stopthinkingman.kirok.worker.DetectLog.DIR)) }
+    /** Left by a deletion that was cut off. */
+    suspend fun sweepDetectLog() = detectLog.ids().forEach { id -> if (recordings.get(id).let { it == null || io.github.stopthinkingman.kirok.data.repo.RecordingDeleter.isPurged(it) }) detectLog.delete(id) }
+    val detector: RecordingDetector by lazy { RecordingDetector(appContext, recordings, settings, db, detectLog) }
     val sources: io.github.stopthinkingman.kirok.data.sources.WatchSourceRepository by lazy {
         io.github.stopthinkingman.kirok.data.sources.WatchSourceRepository(
             db.watchSources(),

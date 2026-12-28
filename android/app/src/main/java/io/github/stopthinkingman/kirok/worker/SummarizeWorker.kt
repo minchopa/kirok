@@ -113,7 +113,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
     private fun retryOutcome(e: Exception, autoRetry: Boolean): SendOutcome = when {
         e is BridgeException.Offline -> SendOutcome.Offline
         !autoRetry -> SendOutcome.Skipped
-        SummaryBackoff.bridgeWide(e) -> SendOutcome.BridgeStop((e as? BridgeException.Api)?.retryAfterSec)
+        SummaryBackoff.bridgeWide(e) -> SendOutcome.BridgeStop((e as? BridgeException.Api)?.retryAfterSec, slow = SummaryBackoff.needsPc(e))
         else -> SendOutcome.Retry
     }
 
@@ -189,7 +189,9 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val moved = g.recordings.transition(rec.id, d.state, d.reasonKo)
             row?.let { g.summaries.fail(it.id, d.reasonKo, pending = d.state == RecordingState.SUMMARY_PENDING) }
             reportFailure(e, ended = d.state != RecordingState.SUMMARY_PENDING, ErrorReporter.Repeating.RECORDING, rec.id)
-            if (d.notifyUser && moved != null) Notifications.needsAction(applicationContext, rec.id, "요약 조치 필요 · ${rec.displayName}", d.reasonKo)
+            // Of a PC that needs its user once, not at every try.
+            val told = SummaryBackoff.needsPc(e) && g.settings.summaryHold().slow
+            if (d.notifyUser && moved != null && !told) Notifications.needsAction(applicationContext, rec.id, "요약 조치 필요 · ${rec.displayName}", d.reasonKo)
             return retryOutcome(e, d.autoRetry)
         }
     }

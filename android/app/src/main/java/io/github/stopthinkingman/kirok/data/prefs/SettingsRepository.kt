@@ -101,6 +101,7 @@ class SettingsRepository internal constructor(
         val SUMMARY_LANGUAGE = stringPreferencesKey("v3_summary_language")
         val LOCK_CALLS = booleanPreferencesKey("lock_calls")
         val WIFI_ONLY = booleanPreferencesKey("v31_wifi_only")
+        val AUTO_RESEND = booleanPreferencesKey("v150_auto_resend")
         val INDEX_OFFER = booleanPreferencesKey("v31_index_offer_shown")
         val INDEX_FILTER = stringPreferencesKey("v31_index_filter")
         val CHECKLIST_ACKED = stringSetPreferencesKey("v32_checklist_acked")
@@ -231,6 +232,7 @@ class SettingsRepository internal constructor(
             summaryLanguage = this[K.SUMMARY_LANGUAGE] ?: d.summaryLanguage,
             lockCalls = this[K.LOCK_CALLS] ?: false,
             wifiOnly = this[K.WIFI_ONLY] ?: d.wifiOnly,
+            autoResend = this[K.AUTO_RESEND] ?: d.autoResend,
             indexOfferShown = this[K.INDEX_OFFER] ?: false,
             indexFilter = this[K.INDEX_FILTER],
             checklistAcked = this[K.CHECKLIST_ACKED] ?: emptySet(),
@@ -344,6 +346,7 @@ class SettingsRepository internal constructor(
     suspend fun setSummaryLanguage(code: String) = editRestorable { it[K.SUMMARY_LANGUAGE] = code }
     suspend fun setLockCalls(v: Boolean) = editRestorable { it[K.LOCK_CALLS] = v }
     suspend fun setWifiOnly(v: Boolean) = editRestorable { it[K.WIFI_ONLY] = v }
+    suspend fun setAutoResend(v: Boolean) = store.edit { it[K.AUTO_RESEND] = v }
     suspend fun setIndexOfferShown() = store.edit { it[K.INDEX_OFFER] = true }
     /** N8: only a [io.github.stopthinkingman.kirok.data.index.SavedIndexFilter] (period, length, kind) is ever stored here. */
     suspend fun setIndexFilter(f: io.github.stopthinkingman.kirok.data.index.SavedIndexFilter) = editRestorable { it[K.INDEX_FILTER] = f.encode() }

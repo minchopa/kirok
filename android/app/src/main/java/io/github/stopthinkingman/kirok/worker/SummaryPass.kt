@@ -13,7 +13,7 @@ internal sealed interface SendOutcome {
     data object Offline : SendOutcome
     data object Wifi : SendOutcome
     /** The whole bridge refuses ([SummaryBackoff.bridgeWide]). */
-    data class BridgeStop(val retryAfterSec: Long?) : SendOutcome
+    data class BridgeStop(val retryAfterSec: Long?, val slow: Boolean = false) : SendOutcome
 }
 
 /**
@@ -80,7 +80,7 @@ internal class SummaryPass(
                 // Switched to mobile data after the check above: nothing was sent, wait for Wi-Fi.
                 SendOutcome.Wifi -> { wifiWait = true; false }
                 is SendOutcome.BridgeStop -> {
-                    updateHold { SummaryBackoff.afterBridgeError(it, now(), o.retryAfterSec, manual) }
+                    updateHold { SummaryBackoff.afterBridgeError(it, now(), o.retryAfterSec, manual, o.slow) }
                     stopped = true
                     false
                 }

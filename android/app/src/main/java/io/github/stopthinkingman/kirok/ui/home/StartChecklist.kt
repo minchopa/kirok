@@ -8,15 +8,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import io.github.stopthinkingman.kirok.util.BatteryState
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.stopthinkingman.kirok.R
@@ -56,14 +59,23 @@ import kotlinx.coroutines.launch
 private fun audioGranted(context: Context) =
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-private fun batteryUnrestricted(context: Context) =
-    context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
-
 private fun openAppDetails(context: Context) = runCatching {
     context.startActivity(
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
     )
+}
+
+/** Stays on the home while the battery limits are on, also with the checklist hidden. */
+@Composable
+private fun BatteryLine(onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = GtSpace.touch).clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(GtSpace.sm),
+    ) {
+        Text(stringResource(R.string.battery_line), Modifier.weight(1f), style = Gt.type.supporting, color = Gt.colors.textSecondary)
+        Text(stringResource(R.string.battery_line_action), style = Gt.type.label, color = Gt.colors.textAccent)
+    }
 }
 
 /**
@@ -81,10 +93,10 @@ fun StartChecklistCard(
     val scope = rememberCoroutineScope()
     val repo = context.graph.settings
     var audio by remember { mutableStateOf(audioGranted(context)) }
-    var battery by remember { mutableStateOf(batteryUnrestricted(context)) }
+    var battery by remember { mutableStateOf(BatteryState.exempt(context)) }
     LifecycleResumeEffect(Unit) {
         audio = audioGranted(context)
-        battery = batteryUnrestricted(context)
+        battery = BatteryState.exempt(context)
         onPauseOrDispose { }
     }
     // A first transcript is remembered, so deleting that recording later does not un-check the item.
@@ -113,6 +125,7 @@ fun StartChecklistCard(
         ChecklistFacts(audio, battery, settings.bridgeConfigured, hasTranscribedRecording, if (models.canDiarize) speakerModel == ModelState.Ready else null, settings.voiceIdEnabled),
         settings.checklistAcked,
     )
+    if (ChecklistRules.batteryLine(rows, settings.checklistHidden, battery)) BatteryLine { BatteryRequest.open(context) }
     if (!ChecklistRules.visible(rows, settings.checklistHidden) && sheet == null) return
     val (done, total) = ChecklistRules.progress(rows)
 
@@ -142,7 +155,8 @@ fun StartChecklistCard(
                 onClick = {
                     when (row.item) {
                         ChecklistItem.AUDIO_PERMISSION -> permission.launch(Manifest.permission.READ_MEDIA_AUDIO)
-                        ChecklistItem.BATTERY, ChecklistItem.CALL_RECORDING -> sheet = row.item
+                        ChecklistItem.BATTERY -> if (BatteryRequest.DIRECT) BatteryRequest.open(context) else sheet = row.item
+                        ChecklistItem.CALL_RECORDING -> sheet = row.item
                         ChecklistItem.BRIDGE, ChecklistItem.SPEAKER_MODEL, ChecklistItem.VOICE_NAMES -> sheet = row.item
                         ChecklistItem.FIRST_RECORDING -> openRecorder()
                     }
@@ -173,7 +187,7 @@ fun StartChecklistCard(
                     Text(stringResource(R.string.cl_battery_body))
                     // Manufacturer-specific detail only where those menus exist.
                     if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) Text(stringResource(R.string.cl_battery_samsung), style = Gt.type.supporting)
-                    GtButton(stringResource(R.string.cl_open_app_info), { openAppDetails(context) }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
+                    GtButton(stringResource(R.string.cl_open_battery_list), { BatteryRequest.open(context) }, Modifier.fillMaxWidth(), variant = ButtonVariant.Secondary)
                     GtButton(stringResource(R.string.cl_done_ack), { ack() }, Modifier.fillMaxWidth())
                 }
             }

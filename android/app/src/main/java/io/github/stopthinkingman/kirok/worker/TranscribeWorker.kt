@@ -11,6 +11,7 @@ import io.github.stopthinkingman.kirok.worker.TranscribePass.Outcome
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -28,7 +29,6 @@ import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
 import io.github.stopthinkingman.kirok.util.NetworkGate
 import io.github.stopthinkingman.kirok.network.gemini.AudioSource
-import io.github.stopthinkingman.kirok.network.gemini.GeminiException
 import io.github.stopthinkingman.kirok.network.gemini.TranscribeListener
 import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.gemini.VocabularyMerger
@@ -65,6 +65,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     }
 
     private class FolderDisabled : Exception()
+
+    /** When this run began: without the foreground service the system ends it ten minutes later ([RunRoom]). */
+    private val begun = SystemClock.elapsedRealtime()
+    /** The soonest that something put off for want of time may be tried again. */
+    private var kickMs: Long? = null
 
     override suspend fun doWork(): Result = RUN_LOCK.withLock {
         val s = g.settings.current()
@@ -106,7 +111,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
         override suspend fun putOff(outcomes: Set<Outcome>) {
             // Computed after the pass: due RETRYING rows held for Wi-Fi are QUEUED now and arm no timer (W4).
-            val retryDelay = TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis())
+            val retryDelay = listOfNotNull(TranscribeQueue.nextRetryDelayMs(g.recordings.inStates(RecordingState.RETRYING), System.currentTimeMillis()),
+                kickMs.takeIf { Outcome.DEFERRED_TIME in outcomes }).minOrNull()
+            kickMs = null
             for (wake in NetworkHold.afterTranscribePass(Outcome.DEFERRED in outcomes, retryDelay)) when (wake) {
                 NetworkHold.Wake.TRANSCRIBE_RETRY -> WorkScheduler.scheduleTranscribeRetry(applicationContext, maxOf(retryDelay ?: 0L, 1_000L))
                 NetworkHold.Wake.TRANSCRIBE_WIFI -> WorkScheduler.scheduleTranscribeOnWifi(applicationContext, g.settings.current().wifiOnly)
@@ -134,10 +141,17 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun processOne(found: RecordingEntity, s: AppSettings, busy: () -> Boolean): Outcome {
         val id = found.id
         var row = found
-        val cut = found.interactionId?.takeIf { it.startsWith(EngineRef.RECORDED) }
+        // Gemini and the PC before v0.15.0 kept no log of what they had sent: it is made up here, and goes on as the others do.
+        val old = found.interactionId?.takeIf { !EngineRef.isRecorded(it) && EngineRef.engineOf(it) in setOf(SttEngineId.GEMINI, SttEngineId.LOCAL_COHERE) }
+        if (old != null) {
+            val engine = EngineRef.engineOf(old)
+            g.recordings.confirmCharge(id, old, found.durationMs, BudgetGuard(s.effectiveMicrosPerMinute(engine)).estimateMicros(found.durationMs))
+            if (!SendRun.adopt(id, old, audioLength(found), found.durationMs, g.engine(engine, s).modelWire, g.sends)) return needsAction(found, s, TranscribeQueue.LOST_RESPONSE)
+        }
+        val cut = old ?: found.interactionId?.takeIf(EngineRef::isRecorded)
         if (cut != null) {
             // The process ended with this request under way. What became of it is written down; what follows is for the run.
-            if (!SendRun.settle(id, cut, g.sends, books(id, s))) return needsAction(found, s, TranscribeQueue.LOST_RESPONSE)
+            if (!SendRun.settle(id, cut, g.sends, books(id, s, EngineRef.engineOf(cut)))) return needsAction(found, s, TranscribeQueue.LOST_RESPONSE)
             row = g.recordings.get(id) ?: return Outcome.DONE
         }
         if (TranscribeQueue.submissionUnknown(row)) return needsAction(row, s, TranscribeQueue.LOST_RESPONSE)
@@ -145,12 +159,12 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val rec = TranscribeQueue.withDuration(row, ::measureDuration) { ms ->
             g.recordings.update(id) { if (it.durationMs > 0) it else it.copy(durationMs = ms) }
         }
-        val chosen = rec.interactionId?.let(EngineRef::engineOf) ?: s.resolveEngine(rec.durationMs)
-        val route = SendRoute.of(id, g.sends, chosen, cut = cut != null, matching = rec.stateReason == MaiSplit.MATCHING)
-        // Nothing is sent any more: no consent, network or budget is needed.
-        if (route == SendRoute.FINISH) return throughSends(rec, s)
-        val engine = chosen ?: return needsAction(rec, s, requireNotNull(s.transcribeNotReadyReason))
-        if (route == SendRoute.ASK) return needsAction(rec, s, TranscribeQueue.ENGINE_CHANGED)
+        val named = rec.interactionId?.let(EngineRef::engineOf)?.takeIf { it == SttEngineId.ON_DEVICE || rec.interactionId.startsWith("mai:") }
+        val way = SendRoute.of(id, g.sends, named ?: s.resolveEngine(rec.durationMs), cut?.let(EngineRef::engineOf), matching = rec.stateReason == MaiSplit.MATCHING)
+        // Nothing is sent any more: no consent or budget is needed. Should it have to be sent again after all, that is asked then.
+        if (way.route == SendRoute.FINISH) return throughSends(rec, s, way.engine!!)
+        if (way.route == SendRoute.ASK) return needsAction(rec, s, TranscribeQueue.ENGINE_CHANGED)
+        val engine = way.engine ?: return needsAction(rec, s, requireNotNull(s.transcribeNotReadyReason))
         if (engine != SttEngineId.ON_DEVICE && !s.consentGiven) return needsAction(rec, s, "데이터 전송 동의가 필요합니다. 앱을 열어 동의해 주세요.")
         // Remote engines need a network before any upload/budget reservation; on-device is network-independent.
         if (engine != SttEngineId.ON_DEVICE && !NetworkGate.isConnected(applicationContext)) return holdForNetwork(rec)
@@ -172,91 +186,38 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             if (DiarizeStep.HEAVY.isLocked) sayWaiting(id)
             return Outcome.WAITS_FOR_SEPARATION
         }
-        if (engine == SttEngineId.MAI_2_5) return throughSends(rec, s)
-        val rate = s.effectiveMicrosPerMinute(engine)
-        val estimate = BudgetGuard(rate).estimateMicros(rec.durationMs)
-        // Size limits and length headers use the real length: rec.sizeBytes can be 0 or stale. It is not written back
-        // (duplicate detection compares the size the provider reports).
-        val audioBytes = if (engine == SttEngineId.ON_DEVICE) rec.sizeBytes else audioLength(rec)
+        if (engine != SttEngineId.ON_DEVICE) return throughSends(rec, s, engine)
         if (!resuming) {
             // B5: a restored row without its audio on this device can never be uploaded (and is never charged).
             if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(rec)) {
                 return needsAction(rec, s, io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON)
             }
             if (!uploadAllowed(rec, s)) return holdForFolder(rec, s)
-            if (engine == SttEngineId.ON_DEVICE) {
-                // On-device transcription is free and network-independent: no Wi-Fi/cellular gate, 0-cost claim.
-                val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, 0L) ?: return Outcome.DONE
-                if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
-            } else {
-                // W1: decided per item with the latest settings, before claimUpload (no reservation, attempts untouched).
-                // A due RETRYING row moves to QUEUED (else its retry timer would spin); results of submitted jobs
-                // (resuming) are never held.
-                val upload = UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
-                if (upload is UploadDecision.WaitForUnmetered) {
-                    g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
-                    return Outcome.DEFERRED
-                }
-                // New transcription confirmed: check the budget and book the estimate atomically, before any upload.
-                val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, rate) ?: return Outcome.DONE
-                if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
-            }
+            // On-device transcription is free and network-independent: no Wi-Fi/cellular gate, 0-cost claim.
+            val decision = g.recordings.claimUpload(id, s.monthlyBudgetMicros, 0L) ?: return Outcome.DONE
+            if (decision is BudgetDecision.Exceeded) return needsAction(rec, s, decision.messageKo)
         } else {
             // Idempotent backfill: an interaction from an older run must be on the ledger exactly once.
-            g.recordings.confirmCharge(id, rec.interactionId!!, rec.durationMs, estimate)
+            g.recordings.confirmCharge(id, rec.interactionId!!, rec.durationMs, 0L)
         }
 
-        notice.transcribing(rec.displayName, engine == SttEngineId.ON_DEVICE)
+        notice.transcribing(rec.displayName, onDevice = true)
 
         val onDeviceEta = (client as? io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine)?.estimateNote(rec.durationMs)
         val listener = object : TranscribeListener {
-            override suspend fun onFileUploaded(remoteFileName: String) {
-                g.recordings.update(id) { it.copy(remoteFileName = remoteFileName) }
-            }
-
             override suspend fun onSubmitting() {
-                // A long upload may outlive the folder selection.
-                val latest = g.settings.current()
-                if (!uploadAllowed(g.recordings.get(id) ?: rec, latest)) throw FolderDisabled()
-                if (engine == SttEngineId.ON_DEVICE) return
-                // Before the row says "submitted": a hold after that could not be told from a lost response.
-                if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
-                if (engine != SttEngineId.GEMINI) {
-                    if (!latest.consentGiven || engine.key !in latest.consentedEngines)
-                        throw EngineException("데이터 전송 동의가 필요합니다.", reportCode = ReportCode.NO_CONSENT)
-                    if (engine == SttEngineId.LOCAL_COHERE && !latest.sameBridge(s))
-                        throw EngineException("PC 브리지 연결이 변경됐습니다. 다시 시도해 주세요.", reportCode = ReportCode.BRIDGE_CHANGED)
-                    if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext),
-                            latest.cellularLimitBytes, latest.wifiOnly) is UploadDecision.WaitForUnmetered)
-                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
-                }
-                if (engine == SttEngineId.GEMINI) checkNotNull(g.recordings.transition(id, RecordingState.TRANSCRIBING))
+                if (!uploadAllowed(g.recordings.get(id) ?: rec, g.settings.current())) throw FolderDisabled()
             }
-
-            /** Or the next run would take the row for one whose answer was lost. */
-            override suspend fun onNotSubmitted() { g.recordings.holdForWifi(id)?.let { g.recordings.explain(id, it.state, null) } }
 
             override suspend fun onInteractionCreated(interactionId: String) {
-                // Persist id + charge in one transaction: after a crash/reboot we only poll, never re-upload
-                // or re-bill, and the budget always sees the cost.
                 withContext(NonCancellable) {
-                    checkNotNull(g.recordings.markInteractionCreated(id, interactionId, rec.durationMs, estimate))
+                    checkNotNull(g.recordings.markInteractionCreated(id, interactionId, rec.durationMs, 0L))
                 }
                 onDeviceEta?.let { eta -> g.recordings.update(id) { it.copy(stateReason = eta) } }
             }
-
-            override suspend fun onRemoteFileDeleted(remoteFileName: String) {
-                g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
-            }
         }
 
-        val audio = AudioSource(
-            displayName = uploadName(rec.displayName),
-            mimeType = rec.mimeType,
-            sizeBytes = audioBytes,
-            open = { openAudio(rec) },
-            uri = rec.mediaUri,
-        )
+        val audio = AudioSource(uploadName(rec.displayName), rec.mimeType, rec.sizeBytes, open = { openAudio(rec) }, uri = rec.mediaUri)
         val options = TranscriptionOptions(
             durationMs = rec.durationMs,
             customVocabulary = vocabulary(rec, s, client.caps, none = resuming),
@@ -265,38 +226,13 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         return try {
             val transcript: Transcript = if (resuming) {
                 g.recordings.transition(id, RecordingState.TRANSCRIBING, onDeviceEta) ?: return Outcome.DONE
-                try {
-                    client.resume(rec.interactionId!!, rec.remoteFileName, listener, audio)
-                } catch (_: BridgeLocalSttClient.MissingJob) {
-                    if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
-                    if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), s.cellularLimitBytes, s.wifiOnly)
-                        is UploadDecision.WaitForUnmetered) {
-                        throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
-                    }
-                    (client as BridgeLocalSttClient).submit(rec.interactionId!!.removePrefix("br:"), audio, options, listener)
-                }
-            } else {
-                // A stale upload from an interrupted run (before an interaction existed): clean it up first.
-                // One that only waited for Wi-Fi is continued instead.
-                val kept = TranscribeQueue.heldUpload(rec).takeIf { client is GeminiEngineAdapter }
-                val stale = rec.remoteFileName.takeIf { kept == null }
-                if (stale != null && !deleteRemote(id, stale, s)) {
-                    // Keep the name (never orphan it by overwriting) and try again later.
-                    return handleGeminiError(rec, s, GeminiException.Network(java.io.IOException("stale upload cleanup failed")))
-                }
-                if (kept != null) (client as GeminiEngineAdapter).continueWith(kept, audio, options, listener)
-                else client.transcribe(audio, options, listener)
-            }
-            transcript.usageMicros?.let { g.recordings.adjustCharge(id, it) }
+                client.resume(rec.interactionId!!, rec.remoteFileName, listener, audio)
+            } else client.transcribe(audio, options, listener)
             val note = DiarizeNotes.forRemote(engine, rec.durationMs, options.diarizeMaxMs, options.diarize, transcript.diarized)
             onTranscribed(id, transcript.copy(engine = client.modelWire, diarizeNote = transcript.diarizeNote ?: note), client)
-            if (engine == SttEngineId.LOCAL_COHERE) g.recordings.get(id)?.remoteFileName?.let { deleteRemote(id, it, s) }
             Outcome.DONE
         } catch (e: CancellationException) {
-            // Worker stopped: a running interaction (and its remote input) is kept for resume.
             throw e
-        } catch (_: WifiOnlyHoldException) {
-            holdForWifi(rec, s)
         } catch (_: FolderDisabled) {
             if (resuming) needsAction(rec, s, DetectionFilter.HOLD_REASON) else holdForFolder(rec, s)
         } catch (_: io.github.stopthinkingman.kirok.network.stt.WaitForChargeException) {
@@ -310,10 +246,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 reportFailure(engine, s, e)
                 needsAction(rec, s, e.messageKo)
             }
-        } catch (e: GeminiException) {
-            handleGeminiError(rec, s, e)
         } catch (e: java.io.FileNotFoundException) {
-            needsAction(rec, s, "원본 녹음 파일을 찾을 수 없습니다(삭제 또는 이동됨).")
+            needsAction(rec, s, AUDIO_GONE)
         } catch (e: SecurityException) {
             needsAction(rec, s, "오디오 파일 접근 권한이 없습니다. 권한을 다시 허용해 주세요.")
         }
@@ -329,36 +263,77 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     /** What a run through [SendRun] is left for, when it is not a failure. */
     private class PutOff(val outcome: Outcome) : Exception()
 
-    private fun books(id: Long, s: AppSettings) = object : SendRun.Books {
-        override fun estimate(audioMs: Long) = BudgetGuard(s.effectiveMicrosPerMinute(SttEngineId.MAI_2_5)).estimateMicros(audioMs)
-        override suspend fun close(ref: String, audioMs: Long, costMicros: Long, charge: Boolean, done: Boolean) = g.recordings.closeRequest(id, ref, audioMs, costMicros, charge, done)
+    private fun books(id: Long, s: AppSettings, engine: SttEngineId) = object : SendRun.Books {
+        override fun estimate(audioMs: Long) = BudgetGuard(s.effectiveMicrosPerMinute(engine)).estimateMicros(audioMs)
+        override suspend fun close(ref: String, audioMs: Long, costMicros: Long, charge: Boolean, done: Boolean) {
+            g.recordings.closeRequest(id, ref, audioMs, costMicros, charge, done)
+            // The next piece has its own 48 hours.
+            if (done) g.retries.clear(id)
+        }
     }
 
     /**
-     * MAI: one request or many, each written down before it leaves ([SendRun]). The checks of [processOne] come before every
-     * one of them, with the settings of that moment.
+     * Every engine that is not this phone: one request or many, each written down before it leaves ([SendRun]). The checks of
+     * [processOne] come before every one of them, with the settings of that moment.
      */
-    private suspend fun throughSends(rec: RecordingEntity, s: AppSettings): Outcome {
+    private suspend fun throughSends(rec: RecordingEntity, s: AppSettings, engine: SttEngineId): Outcome {
         val id = rec.id
-        val client = g.engine(SttEngineId.MAI_2_5, s)
+        val client = g.engine(engine, s)
         val audioBytes = audioLength(rec)
-        val rate = s.effectiveMicrosPerMinute(SttEngineId.MAI_2_5)
+        val rate = s.effectiveMicrosPerMinute(engine)
+        val sender: Sender = when (client) {
+            is GeminiEngineAdapter -> GeminiSender(client.client, kept = TranscribeQueue.heldUpload(rec),
+                clean = { g.recordings.get(id)?.remoteFileName?.let { deleteRemote(id, it, s) || EngineRef.engineOf(it) != SttEngineId.GEMINI } ?: true },
+                fileName = { g.recordings.get(id)?.remoteFileName })
+            is BridgeLocalSttClient -> PcSender(client)
+            else -> MaiSender(client)
+        }
+        var service = false
+        val came = SystemClock.elapsedRealtime() - begun
 
-        val env = object : SendRun.Env, SendRun.Books by books(id, s) {
+        val env = object : SendRun.Env, SendRun.Books by books(id, s, engine) {
+            override suspend fun most() = AutoSend.most(g.settings.current().autoResend)
+
+            override suspend fun room(audioMs: Long, at: SendRun.Room) {
+                if (at != SendRun.Room.LEAVE) service = notice.transcribing(rec.displayName, false)
+                val need = RunRoom.needMs(engine, audioBytes, audioMs, at)
+                when (RunRoom.fit(service, SystemClock.elapsedRealtime() - begun, need, came)) {
+                    RunRoom.Fit.GO -> return
+                    RunRoom.Fit.NEXT_RUN -> later(RunRoom.NEXT_RUN_MS)
+                    RunRoom.Fit.NEVER -> {
+                        if (g.retries.late(id) >= RunRoom.MAX_LATE) throw EngineException(RunRoom.STOPPED, reportCode = ReportCode.WIFI_WAIT) // a wait, no defect
+                        later(RunRoom.LATER_MS)
+                    }
+                }
+            }
+
+            private suspend fun later(delayMs: Long): Nothing {
+                kickMs = minOf(kickMs ?: delayMs, delayMs)
+                g.recordings.transition(id, RecordingState.QUEUED, RunRoom.REASON, workerDeferral = true)
+                g.recordings.releaseBudget(id)
+                throw PutOff(Outcome.DEFERRED_TIME)
+            }
+
+            /** Too large for mobile data, or only Wi-Fi may be used: no attempt, and the Wi-Fi brings it back. */
+            private suspend fun checkRoute(now: AppSettings) {
+                val upload = UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), now.cellularLimitBytes, now.wifiOnly)
+                if (upload is UploadDecision.WaitForUnmetered) {
+                    g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
+                    g.recordings.releaseBudget(id)
+                    throw PutOff(Outcome.DEFERRED)
+                }
+            }
+
             override suspend fun turn(leftMs: Long, say: String?) {
                 val now = g.settings.current()
-                if (now.maiProvider != s.maiProvider || now.resolveEngine(rec.durationMs) != SttEngineId.MAI_2_5) throw EngineException(TranscribeQueue.ENGINE_CHANGED, reportCode = ReportCode.ENGINE_CHANGED)
+                if (engine == SttEngineId.MAI_2_5 && now.maiProvider != s.maiProvider || now.resolveEngine(rec.durationMs) != engine) throw EngineException(TranscribeQueue.ENGINE_CHANGED, reportCode = ReportCode.ENGINE_CHANGED)
                 val row = g.recordings.get(id) ?: throw SendRun.TakenAwayException()
                 if (io.github.stopthinkingman.kirok.data.backup.RestoredAudio.isPlaceholder(row)) {
                     throw EngineException(io.github.stopthinkingman.kirok.data.backup.RestoredAudio.MISSING_REASON, reportCode = ReportCode.AUDIO_MISSING)
                 }
                 if (!NetworkGate.isConnected(applicationContext)) throw PutOff(holdForNetwork(row))
                 if (!uploadAllowed(row, now)) throw FolderDisabled()
-                val upload = UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), now.cellularLimitBytes, now.wifiOnly)
-                if (upload is UploadDecision.WaitForUnmetered) {
-                    g.recordings.transition(id, RecordingState.QUEUED, UploadPolicy.holdReason(upload), workerDeferral = true)
-                    throw PutOff(Outcome.DEFERRED)
-                }
+                checkRoute(now)
                 val decision = g.recordings.claimRest(id, now.monthlyBudgetMicros, rate, leftMs, say) ?: throw SendRun.TakenAwayException()
                 if (decision is BudgetDecision.Exceeded) throw EngineException(decision.messageKo, reportCode = ReportCode.BUDGET_EXCEEDED)
                 notice.transcribing(listOfNotNull(rec.displayName, say).joinToString(" · "), false)
@@ -366,16 +341,39 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
             override suspend fun book(ref: String, audioMs: Long, say: String?) = g.recordings.bookRequest(id, ref, audioMs, estimate(audioMs), say)
 
-            override suspend fun send(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener) = client.transcribe(audio, options, listener)
+            override suspend fun send(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener, job: String?) =
+                sender.send(audio, options, files(listener), job)
+
+            override suspend fun result(job: String): Transcript {
+                g.recordings.transition(id, RecordingState.TRANSCRIBING) ?: throw SendRun.TakenAwayException()
+                notice.transcribing(rec.displayName, false)
+                return sender.result(job, files(object : TranscribeListener {}))
+            }
+
+            override suspend fun recover(job: String) = sender.recover(job)
+
+            /** What the recording has on a server is kept in its row, so that it is deleted there whatever happens here. */
+            private fun files(to: TranscribeListener) = object : TranscribeListener by to {
+                override suspend fun onFileUploaded(remoteFileName: String) {
+                    g.recordings.update(id) { it.copy(remoteFileName = remoteFileName) }
+                }
+                override suspend fun onRemoteFileDeleted(remoteFileName: String) {
+                    g.recordings.update(id) { if (it.remoteFileName == remoteFileName) it.copy(remoteFileName = null) else it }
+                }
+                override suspend fun onInteractionCreated(interactionId: String) {
+                    to.onInteractionCreated(interactionId)
+                    if (engine == SttEngineId.LOCAL_COHERE) onFileUploaded(interactionId)
+                }
+            }
 
             override suspend fun submitting() {
                 // Preparing the audio may outlive the folder selection, the Wi-Fi and the consent.
                 val latest = g.settings.current()
                 if (!uploadAllowed(g.recordings.get(id) ?: rec, latest)) throw FolderDisabled()
                 if (!g.bridgeSendAllowed()) throw WifiOnlyHoldException()
-                if (!latest.consentGiven || SttEngineId.MAI_2_5.key !in latest.consentedEngines) throw EngineException("데이터 전송 동의가 필요합니다.", reportCode = ReportCode.NO_CONSENT)
-                if (UploadPolicy.decide(audioBytes, NetworkGate.route(applicationContext), latest.cellularLimitBytes, latest.wifiOnly) is UploadDecision.WaitForUnmetered)
-                    throw EngineException("Wi-Fi 연결 후 다시 시도합니다.", true, reportCode = ReportCode.WIFI_WAIT)
+                if (!latest.consentGiven || engine != SttEngineId.GEMINI && engine.key !in latest.consentedEngines) throw EngineException("데이터 전송 동의가 필요합니다.", reportCode = ReportCode.NO_CONSENT)
+                if (engine == SttEngineId.LOCAL_COHERE && !latest.sameBridge(s)) throw EngineException("PC 브리지 연결이 변경됐습니다. 다시 시도해 주세요.", reportCode = ReportCode.BRIDGE_CHANGED)
+                checkRoute(latest)
             }
 
             override suspend fun pause(ms: Long) = kotlinx.coroutines.delay(ms)
@@ -389,17 +387,18 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             override fun log(line: String) { android.util.Log.i("KirokSend", line) }
         }
         val job = SendRun.Job(
-            s.maiProvider,
+            s.maiProvider.takeIf { engine == SttEngineId.MAI_2_5 },
             AudioSource(uploadName(rec.displayName), rec.mimeType, audioBytes, open = { openAudio(rec) }, uri = rec.mediaUri),
             TranscriptionOptions(rec.durationMs, vocabulary(rec, s, client.caps), diarizeMaxMs = client.caps.diarizeMaxMs),
-            model = client.modelWire, engine = client.modelWire,
+            model = client.modelWire, engine = client.modelWire, id = engine,
         )
         return try {
             when (val r = SendRun(id, job, g.sends, g.pieces, env, g.pieceSpeakers).run()) {
                 is SendRun.Result.Done -> {
                     val t = r.transcript
-                    val note = DiarizeNotes.forRemote(SttEngineId.MAI_2_5, rec.durationMs, job.options.diarizeMaxMs, job.options.diarize, t.diarized)
+                    val note = DiarizeNotes.forRemote(engine, rec.durationMs, job.options.diarizeMaxMs, job.options.diarize, t.diarized)
                     onTranscribed(id, t.copy(diarizeNote = t.diarizeNote ?: note), client, fromSends = true)
+                    g.recordings.get(id)?.remoteFileName?.let { deleteRemote(id, it, s) }
                     Outcome.DONE
                 }
                 SendRun.Result.Later -> {
@@ -419,19 +418,23 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } catch (_: FolderDisabled) {
             holdForFolder(rec, s)
         } catch (e: EngineException) {
-            // Only what costs nothing is tried again by this count (429, no connection); the rest is up to [AutoSend].
-            // The count of now: a piece that was finished in this run has set it back ([closeRequest]).
-            val attempts = g.recordings.get(id)?.attempts ?: rec.attempts
-            if (e.retryable && attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
-                retry(rec, s, e.messageKo)
-                Outcome.RETRY
-            } else {
-                // Once for the recording, however many pieces it went in; what goes out again by itself does not come here.
-                if (TranscribeQueue.isFailure(e, g.recordings.get(id))) reportFailure(SttEngineId.MAI_2_5, s, e)
-                needsAction(rec, s, e.messageKo)
+            // Only what costs nothing is tried again here (429, no connection), for 48 hours; the rest is up to [AutoSend].
+            val row = g.recordings.get(id) ?: rec
+            when {
+                // The network went away under it: it goes on as soon as there is one, however long that takes.
+                e.retryable && !NetworkGate.isConnected(applicationContext) -> holdForNetwork(row)
+                e.retryable && g.retries.again(id, row.attempts, e) -> {
+                    retry(rec, s, e.messageKo)
+                    Outcome.RETRY
+                }
+                else -> {
+                    // Once for the recording, however many pieces it went in; what goes out again by itself does not come here.
+                    if (TranscribeQueue.isFailure(e, g.recordings.get(id))) reportFailure(engine, s, e)
+                    needsAction(rec, s, if (e.retryable) RetryBook.gaveUp(e) else e.messageKo)
+                }
             }
         } catch (e: java.io.FileNotFoundException) {
-            needsAction(rec, s, "원본 녹음 파일을 찾을 수 없습니다(삭제 또는 이동됨).")
+            needsAction(rec, s, AUDIO_GONE)
         } catch (e: SecurityException) {
             needsAction(rec, s, "오디오 파일 접근 권한이 없습니다. 권한을 다시 허용해 주세요.")
         }
@@ -440,7 +443,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     /** One whose time has come would be picked again every second: it waits in the queue until there is a network. */
     private suspend fun holdForNetwork(rec: RecordingEntity): Outcome {
         if (rec.state == RecordingState.RETRYING || rec.state == RecordingState.UPLOADING && rec.interactionId == null) {
-            g.recordings.transition(rec.id, RecordingState.QUEUED, "인터넷에 연결되면 전사합니다", workerDeferral = true)
+            // Its tries start with the shortest wait again when the network is back.
+            g.recordings.transition(rec.id, RecordingState.QUEUED, "인터넷에 연결되면 전사합니다", workerDeferral = true) { it.copy(attempts = 0) }
+            if (rec.interactionId == null) g.recordings.releaseBudget(rec.id)
         }
         return Outcome.DEFERRED_NETWORK
     }
@@ -464,13 +469,14 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
     /** [fromSends]: the row is between two requests, or was never taken up again after the last. */
     private suspend fun onTranscribed(id: Long, t: Transcript, client: TranscribeEngine, fromSends: Boolean = false) {
+        val silent = t.text.isBlank() && t.words.all { it.text.isBlank() }
         // v0.11.0: a transcript without speakers gets them on this phone afterwards; its summary does not wait for that.
         val separate = g.separation.automatic()
         // On-device: the checkpoint is the only copy of the transcript until this row is written.
         val saved = OnDeviceJobSteps.saveThenDrop(
             ref = g.recordings.get(id)?.interactionId,
             save = {
-                g.db.withTransaction {
+                if (silent) endSilent(id) else g.db.withTransaction {
                     if (fromSends) g.recordings.transition(id, RecordingState.TRANSCRIBING)
                     val row = g.recordings.transition(id, RecordingState.TRANSCRIBED, null) {
                         it.copy(
@@ -493,6 +499,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (!saved) return
         // Whichever engine it was: what was sent of the recording is of no use any more.
         g.dropSends(id)
+        if (silent) return
         // v0.4.1 local voice fingerprint: after transcript save, before summary dispatch. No-op on failure/timeout.
         g.separation.nameVoices(id)
         g.separation.summaries.begin(id)
@@ -503,6 +510,15 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             throw e
         } catch (_: Exception) {
         }
+    }
+
+    /** Nothing was said: neither transcript nor summary, and only the user has it transcribed again. What it cost stays. */
+    private suspend fun endSilent(id: Long): Boolean = g.db.withTransaction {
+        val row = g.recordings.transition(id, RecordingState.SKIPPED, TranscribeQueue.NO_SPEECH) {
+            it.copy(autoEligible = false, interactionId = null, attempts = 0)
+        }
+        if (row != null) g.recordings.releaseBudget(id)
+        row != null
     }
 
     private suspend fun retry(rec: RecordingEntity, original: AppSettings, reason: String) = again(rec, original) {
@@ -545,35 +561,13 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             reportFailure(engine, s, e, ReportCode.LOST_RESPONSE)
             return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
         }
-        val attempts = current.attempts
-        return if (attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
+        return if (g.retries.odd(rec.id, current.attempts)) {
             retry(rec, s, "일시적 오류: ${e.javaClass.simpleName}")
             Outcome.RETRY
         } else {
             reportFailure(engine, s, e)
             needsAction(rec, s, "처리 중 오류가 반복되었습니다 (${e.javaClass.simpleName}). 다시 시도해 주세요.")
         }
-    }
-
-    private suspend fun handleGeminiError(rec: RecordingEntity, s: AppSettings, e: GeminiException): Outcome {
-        val current = g.recordings.get(rec.id) ?: return Outcome.DONE
-        val rejected = e is GeminiException.Auth || (e is GeminiException.Http && e.code in 400..499 && e.code != 408)
-        if (!rejected && TranscribeQueue.submissionUnknown(current)) {
-            reportFailure(SttEngineId.GEMINI, s, e, ReportCode.LOST_RESPONSE)
-            return needsAction(current, s, TranscribeQueue.LOST_RESPONSE)
-        }
-        // The connection broke because Wi-Fi went away: the same wait, not a failed attempt.
-        if (e is GeminiException.Network && current.interactionId == null && !g.bridgeSendAllowed()) return holdForWifi(rec, s)
-        val attempts = current.attempts
-        if (TranscribeQueue.shouldRetry(e, attempts)) {
-            retry(rec, s, e.messageKo)
-            return Outcome.RETRY
-        }
-        // A failed interaction must not be resumed again; keep the transcript-less record for a manual retry.
-        // The same goes for one Gemini no longer has.
-        if (e.interactionGone) g.recordings.update(rec.id) { it.copy(interactionId = null) }
-        reportFailure(SttEngineId.GEMINI, s, e)
-        return needsAction(rec, s, e.messageKo)
     }
 
     /**
@@ -593,6 +587,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val cur = g.recordings.get(rec.id)
             if (cur?.interactionId == null) g.recordings.releaseBudget(rec.id)
             g.sends.told(rec.id)
+            g.retries.clear(rec.id)
             cur?.remoteFileName?.let { deleteRemote(rec.id, it, s) }
         }
         return Outcome.DONE
@@ -609,7 +604,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun needsAction(rec: RecordingEntity, s: AppSettings, reason: String): Outcome {
         val moved = withContext(NonCancellable) {
             val ref = g.recordings.get(rec.id)?.interactionId
-            if (ref?.startsWith("br:") == true || ref?.startsWith("mai:") == true) g.recordings.clearSubmission(rec.id, false)
+            // A job that Gemini still has stays named: "다시 시도" asks for its result, which costs nothing.
+            if (ref != null && (EngineRef.isRecorded(ref) || ref.startsWith("br:") || ref.startsWith("mai:")) &&
+                g.sends.progress(rec.id, EngineRef.engineOf(ref))?.accepted != true) g.recordings.clearSubmission(rec.id, false)
             if (ref?.startsWith("dev:") == true) {
                 runCatching { g.engine(SttEngineId.ON_DEVICE, s).deleteRemote(ref) }
                 g.recordings.clearSubmission(rec.id, false)
@@ -617,6 +614,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val moved = g.recordings.transition(rec.id, RecordingState.NEEDS_ACTION, reason)
             // Only the user takes it from here, and knows of the last failure: the next try starts a new count.
             g.sends.told(rec.id)
+            g.retries.clear(rec.id)
             val cur = g.recordings.get(rec.id)
             if (cur?.interactionId == null) g.recordings.releaseBudget(rec.id)
             // Without a key the DELETE cannot succeed: leave the name for the sweep once a key exists.
@@ -624,7 +622,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             moved
         }
         // null: deleted meanwhile (tombstone) – nothing to tell the user.
-        if (moved != null) Notifications.needsAction(applicationContext, rec.id, "조치 필요 · ${rec.displayName}", reason)
+        if (moved != null) Notifications.needsAction(applicationContext, rec.id, "조치 필요 · ${rec.displayName}", reason, UserRetry.offer(g, moved, s))
         return Outcome.DONE
     }
 
@@ -654,5 +652,6 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     companion object {
         /** Second line of defence: never two transcription runs at once in this process. */
         private val RUN_LOCK = Mutex()
+        internal const val AUDIO_GONE = "원본 녹음 파일을 찾을 수 없습니다(삭제 또는 이동됨)."
     }
 }

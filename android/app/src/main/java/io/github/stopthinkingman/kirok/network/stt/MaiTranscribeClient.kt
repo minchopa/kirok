@@ -5,6 +5,7 @@ import io.github.stopthinkingman.kirok.network.gemini.*
 import io.github.stopthinkingman.kirok.network.ReportCodes
 import io.github.stopthinkingman.kirok.network.SendGate
 import io.github.stopthinkingman.kirok.network.WifiOnlyHoldException
+import io.github.stopthinkingman.kirok.network.Wire
 import io.github.stopthinkingman.kirok.network.oneShot
 import io.github.stopthinkingman.kirok.report.ReportCode
 import io.github.stopthinkingman.kirok.util.await
@@ -30,10 +31,7 @@ class MaiTranscribeClient(
     override val id = SttEngineId.MAI_2_5
     override val caps: EngineCaps get() = EngineCaps(modelSpec.diarizeMaxMs, 1000, modelSpec.maxAudioMs, false)
     override val modelWire: String get() = modelSpec.id
-    // Every request on a connection of its own. One that the server has closed since the last piece would take the next with
-    // it, and that looks like a lost answer: maybe paid for, and at its second time the end of the run.
-    private val client = gate.install(http).newBuilder().followRedirects(false).retryOnConnectionFailure(false)
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+    private val client = Wire.once(gate.install(http)).followRedirects(false)
         .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS).build()
     private val azure = provider == MaiProvider.AZURE
 
@@ -107,16 +105,6 @@ class MaiTranscribeClient(
                 lost(e)
             }
         }
-    }
-
-    /** How far one call has come. The kind of an exception does not tell: a timeout may be of the connection or of the answer. */
-    private class Wire : EventListener() {
-        @Volatile private var begun = false
-        @Volatile private var leaving = false
-        /** Known for certain: the call began, and not even its headers were about to be written. */
-        val untouched get() = begun && !leaving
-        override fun callStart(call: Call) { begun = true }
-        override fun requestHeadersStart(call: Call) { leaving = true }
     }
 
     private fun lost(e: Exception? = null): Nothing =

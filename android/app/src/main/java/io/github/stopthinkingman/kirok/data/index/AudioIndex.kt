@@ -169,7 +169,7 @@ data class IndexFilter(
     val period: IndexPeriod = IndexPeriod.D30,
     /** [IndexPeriod.SINCE]: local date (00:00 in the device zone). */
     val sinceDate: LocalDate? = null,
-    val minSec: Int = 10,
+    val minSec: Int = MIN_SEC,
     /** null = no upper limit. */
     val maxMin: Int? = null,
     val keyword: String = "",
@@ -177,6 +177,11 @@ data class IndexFilter(
     val includeOther: Boolean = false,
     val hideExisting: Boolean = true,
 ) {
+    companion object {
+        /** Not the minimum length of new recordings: among old ones very short files are mostly noise. */
+        const val MIN_SEC = 10
+    }
+
     fun periodStartMs(nowMs: Long, zone: ZoneId): Long? = when (period) {
         IndexPeriod.ALL -> null
         IndexPeriod.SINCE -> sinceDate?.atStartOfDay(zone)?.toInstant()?.toEpochMilli()
@@ -219,7 +224,7 @@ data class IndexFilter(
 data class SavedIndexFilter(
     val period: String = IndexPeriod.D30.name,
     val sinceDate: String? = null,
-    val minSec: Int = 10,
+    val minSec: Int = IndexFilter.MIN_SEC,
     val maxMin: Int? = null,
     val kind: String = IndexKind.ALL.name,
 ) {
@@ -236,8 +241,8 @@ data class SavedIndexFilter(
     companion object {
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-        /** Missing / broken JSON → the §6 #7 defaults (with the settings' minimum length when given). */
-        fun decode(json: String?, defaultMinSec: Int = 10): IndexFilter =
-            json?.let { runCatching { JSON.decodeFromString(serializer(), it).toFilter() }.getOrNull() } ?: IndexFilter(minSec = defaultMinSec)
+        /** Missing / broken JSON → the §6 #7 defaults. */
+        fun decode(json: String?): IndexFilter =
+            json?.let { runCatching { JSON.decodeFromString(serializer(), it).toFilter() }.getOrNull() } ?: IndexFilter()
     }
 }

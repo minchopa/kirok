@@ -73,6 +73,8 @@ interface TranscribeListener {
     suspend fun onNotSubmitted() {}
     suspend fun onFileUploaded(remoteFileName: String) {}
     suspend fun onInteractionCreated(interactionId: String) {}
+    /** The server has the request and works on it under this name. */
+    suspend fun onAccepted(job: String) {}
     suspend fun onRemoteFileDeleted(remoteFileName: String) {}
 }
 
@@ -85,7 +87,8 @@ sealed class GeminiException(message: String, val retryable: Boolean, cause: Thr
     class Timeout(message: String) : GeminiException(message, retryable = true)
     /** The interaction did not finish within the poll budget: terminal for this run, remote input is deleted. */
     class PollTimeout(message: String) : GeminiException(message, retryable = false)
-    class Network(cause: Throwable) : GeminiException("네트워크 오류: ${cause.message}", retryable = true, cause)
+    /** [sent]: false when it is certain that the request never left. */
+    class Network(cause: Throwable, val sent: Boolean = true) : GeminiException("네트워크 오류: ${cause.message}", retryable = true, cause)
     class Protocol(message: String) : GeminiException(message, retryable = false)
 
     /** Gemini no longer has the stored interaction (expired, or the key belongs to another project now). */

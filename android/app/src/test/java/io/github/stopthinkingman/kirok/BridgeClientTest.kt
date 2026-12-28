@@ -159,15 +159,15 @@ class BridgeClientTest {
     }
 
     @Test
-    fun authExpiredNeedsActionWithKoreanMessage() = runBlocking {
+    fun authExpiredIsSaidAndTriedAgain() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error_code":"auth_expired","error_message":"claude login"}"""))
         try {
             client().submit(request()); fail()
         } catch (e: BridgeException.Api) {
             assertEquals(BridgeErrorCodes.AUTH_EXPIRED, e.code)
             val d = SummaryFailurePolicy.decide(e)
-            assertEquals(RecordingState.NEEDS_ACTION, d.state)
-            assertTrue(d.notifyUser)
+            assertEquals(RecordingState.SUMMARY_PENDING, d.state)
+            assertTrue(d.notifyUser && d.autoRetry)
             assertTrue(d.reasonKo.contains("로그인"))
         }
     }
@@ -194,7 +194,8 @@ class BridgeClientTest {
         } catch (e: BridgeException.Api) {
             assertEquals(BridgeErrorCodes.PROVIDER_UNAVAILABLE, e.code)
             val d = SummaryFailurePolicy.decide(e)
-            assertEquals(RecordingState.NEEDS_ACTION, d.state)
+            assertEquals(RecordingState.SUMMARY_PENDING, d.state)
+            assertTrue(d.autoRetry)
             assertTrue(d.reasonKo.contains("CLI"))
         }
     }

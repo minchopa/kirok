@@ -93,6 +93,9 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- "다시 보내기" on the notification of a recording that has stopped. -->
+        <receiver android:name=".worker.ResendReceiver" android:exported="false" />
+
         <service
             android:name=".recorder.RecorderService"
             android:exported="false"

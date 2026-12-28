@@ -108,16 +108,6 @@ class TranscribeQueueTest {
     }
 
     @Test
-    fun retryLimitUsesPerRecordingAttempts() {
-        val e = GeminiException.Network(java.io.IOException("x"))
-        assertTrue(TranscribeQueue.shouldRetry(e, 0))
-        assertTrue(TranscribeQueue.shouldRetry(e, TranscribeQueue.MAX_ATTEMPTS - 2))
-        assertFalse(TranscribeQueue.shouldRetry(e, TranscribeQueue.MAX_ATTEMPTS - 1))
-        assertFalse(TranscribeQueue.shouldRetry(GeminiException.InteractionFailed("x"), 0))
-        assertFalse(TranscribeQueue.shouldRetry(GeminiException.PollTimeout("x"), 0))
-    }
-
-    @Test
     fun backoffDoublesAndCaps() {
         assertEquals(60_000L, TranscribeQueue.backoffMs(1))
         assertEquals(120_000L, TranscribeQueue.backoffMs(2))

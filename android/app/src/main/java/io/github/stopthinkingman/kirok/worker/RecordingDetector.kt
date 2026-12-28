@@ -6,9 +6,11 @@ import android.content.Intent
 import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.ScanLedgerEntity
@@ -24,9 +26,11 @@ import io.github.stopthinkingman.kirok.data.repo.RecordingRepository
 import io.github.stopthinkingman.kirok.util.Hashing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.ZoneId
 
 data class ScanResult(val queued: Int, val skipped: Int, val unstable: Int, val bulkHeld: Int = 0, val blocked: Int = 0)
@@ -40,28 +44,36 @@ class RecordingDetector(
     private val repo: RecordingRepository,
     private val settings: SettingsRepository,
     private val db: AppDatabase,
+    private val log: DetectLog,
 ) {
+    private val book = RescanBook(File(context.filesDir, "rescan.json"))
     private val mutex = Mutex()
     private val resolver: ContentResolver get() = context.contentResolver
 
     /** [auxiliarySaf]: also walk the trees of MEDIASTORE sources (unindexed files); periodic scans only. */
-    suspend fun scan(stabilityDelayMs: Long = 3_000, auxiliarySaf: Boolean = false): ScanResult = mutex.withLock {
+    suspend fun scan(via: ScanVia = ScanVia.APP_OPEN, stabilityDelayMs: Long = 3_000, auxiliarySaf: Boolean = false): ScanResult = mutex.withLock {
         withContext(Dispatchers.IO) {
             val s = settings.current()
             // §6.4 ①: no detection while a restore writes the DB (a restored row must never look new).
             if (!s.consentGiven || !s.sourcesMigrated || s.restoreInProgress) return@withContext ScanResult(0, 0, 0)
             val sources = db.watchSources().all().filter { it.removedAtMs == null && it.enabled }
-            val candidates = queryMediaStore(sources) + walkSaf(sources, auxiliarySaf)
-            val engine = IngestEngine(port(), probe(stabilityDelayMs))
+            val candidates = queryMediaStore(sources, pending = true) + walkSaf(sources, auxiliarySaf)
+            val engine = IngestEngine(port(via), probe(stabilityDelayMs))
             val r = engine.run(candidates)
             if (r.queued > 0) WorkScheduler.enqueueTranscribe(context) // one wake-up of the serial queue
-            if (r.bulkHeld > 0) Notifications.bulkHeld(context, r.bulkHeld, r.bulkDurationMs)
+            if (r.bulkHeld > 0) {
+                // All that wait: the notification takes the place of the one before.
+                val held = db.recordings().observeWithReason(ArrivalCap.REASON).first()
+                Notifications.bulkHeld(context, held.size, held.sumOf { it.durationMs })
+            }
+            val seen = candidates.map { if (it.fromSaf) it.uri else MediaUris.canonical(it.uri) }.toSet()
+            if (book.afterScan(r.left, seen, System.currentTimeMillis())) WorkScheduler.recheckUnfinished(context)
             settings.markScan()
             ScanResult(r.queued, r.skipped + r.held, r.unstable, r.bulkHeld, r.blocked)
         }
     }
 
-    private fun port() = object : IngestEngine.Port {
+    private fun port(via: ScanVia) = object : IngestEngine.Port {
         override suspend fun migrated() = settings.current().sourcesMigrated
         override suspend fun sources() = db.watchSources().all()
         override suspend fun settings() = settings.current()
@@ -72,20 +84,22 @@ class RecordingDetector(
         override suspend fun ledger(uri: String) = db.scanLedger().get(uri)
         override suspend fun putLedger(e: ScanLedgerEntity) = db.scanLedger().upsert(e)
         override suspend fun insert(e: RecordingEntity) = repo.insert(e)
-        override suspend fun transition(id: Long, to: RecordingState, reason: String?) {
-            repo.transition(id, to, reason)
-        }
+        override suspend fun arrivals(sinceMs: Long) = db.recordings().arrivals(sinceMs)
+        override fun readAgain(uri: String, lastReadMs: Long) = book.readAgain(uri, lastReadMs, System.currentTimeMillis())
+        override fun found(id: Long, fileMs: Long) = log.put(DetectLog.Entry(id, fileMs, System.currentTimeMillis(), via))
     }
 
     private fun probe(stabilityDelayMs: Long) = object : IngestEngine.Probe {
         override suspend fun stable(sizes: Map<String, Long>): Set<String> {
-            // Completion check: size must be identical on two consecutive samples.
+            val first = sizes.keys.associateWith { sample(Uri.parse(it)) }
             delay(stabilityDelayMs)
-            return StabilityCheck.stable(sizes, sizes.keys.associateWith { currentSize(Uri.parse(it)) })
+            val now = System.currentTimeMillis()
+            return sizes.filter { (uri, listed) -> StabilityCheck.complete(listed, first.getValue(uri), sample(Uri.parse(uri)), now) }.keys
         }
         override fun durationMs(uri: String) = readDurationMs(Uri.parse(uri))
         override fun mediaTimeMs(uri: String) = readMediaTimeMs(Uri.parse(uri))
         override fun hash(uri: String) = runCatching { hash(Uri.parse(uri)) }.getOrNull()
+        override suspend fun silent(uri: String, durationMs: Long) = SilenceCheck.silent(context, uri, durationMs)
     }
 
     /**
@@ -148,7 +162,8 @@ class RecordingDetector(
         return e.id
     }
 
-    private fun queryMediaStore(sources: List<WatchSourceEntity>): List<IngestCandidate> {
+    /** [pending]: also files another app has not released yet; the engine leaves them out and looks again later. */
+    private fun queryMediaStore(sources: List<WatchSourceEntity>, pending: Boolean = false): List<IngestCandidate> {
         val watch = sources.filter { it.kind == WatchSourceEntity.KIND_MEDIASTORE && !it.isExclude && it.relativePath != null }
         if (watch.isEmpty()) return emptyList()
         val projection = arrayOf(
@@ -161,14 +176,20 @@ class RecordingDetector(
         val folderClause = folders.joinToString(" OR ") { "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" }
         // Coarse pre-filter only (the earliest cut-off of any source); IngestGate decides per file.
         val minCutoffSec = watch.minOf { it.cutoffMs } / 1000
-        val selection = "${MediaStore.Audio.Media.IS_PENDING} = 0 AND " +
+        val selection = (if (pending) "" else "${MediaStore.Audio.Media.IS_PENDING} = 0 AND ") +
             "${MediaStore.Audio.Media.DATE_ADDED} >= ? AND ($folderClause)"
         val args = arrayOf(minCutoffSec.toString()) + folders.map { "$it%" }
         val out = mutableListOf<IngestCandidate>()
         runCatching {
             resolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection, selection, args,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
+                Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                    putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Audio.Media.DATE_ADDED} DESC")
+                    if (pending) putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                },
+                null,
             )?.use { cur ->
                 while (cur.moveToNext()) {
                     val id = cur.getLong(cur.getColumnIndexOrThrow(MediaStore.Audio.Media._ID))
@@ -296,6 +317,17 @@ class RecordingDetector(
             if (c.moveToFirst()) c.getLongOrZero(OpenableColumns.SIZE) else -1L
         } ?: -1L
     }.getOrDefault(-1L)
+
+    /** From the file itself where that costs nothing: the listing of a file that is being written is behind. */
+    private fun sample(uri: Uri): StabilityCheck.Sample {
+        if (uri.authority == MediaStore.AUTHORITY) runCatching {
+            resolver.openFileDescriptor(uri, "r")?.use { fd ->
+                val st = Os.fstat(fd.fileDescriptor)
+                return StabilityCheck.Sample(st.st_size, st.st_mtime * 1000)
+            }
+        }
+        return StabilityCheck.Sample(currentSize(uri))
+    }
 
     private fun readMediaTimeMs(uri: Uri): Long? = runCatching {
         MediaMetadataRetriever().use { r ->

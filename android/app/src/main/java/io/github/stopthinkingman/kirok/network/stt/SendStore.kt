@@ -42,18 +42,20 @@ internal data class SendHead(
  *
  * A piece is [State.OPEN] until its request is about to leave ([State.SENT]). An answer makes it [State.DONE]; a refusal,
  * which costs nothing, puts it back where it was. [State.UNSURE] may have been paid for: it goes out again as [AutoSend]
- * allows, or after the user has heard of it ([State.TOLD]).
+ * allows, or after the user has heard of it ([State.TOLD]). [State.ACCEPTED]: the server has taken it on as a job of its
+ * own ([Event.job]). Asking for its result costs nothing, so it is neither sent again nor given up while the job is there.
  */
 internal class SendProgress(val head: SendHead) {
-    enum class State { OPEN, SENT, UNSURE, TOLD, DONE }
-    enum class Kind { SEND, DONE, REFUSED, UNSURE, TOLD, MATCH }
+    enum class State { OPEN, SENT, ACCEPTED, UNSURE, TOLD, DONE }
+    enum class Kind { SEND, ACCEPTED, DONE, REFUSED, UNSURE, TOLD, MATCH }
 
-    /** One line of the file. [free]: a refusal that counts as an empty result. [atMs]: when it was written. [to]: the service it leaves for. */
+    /** One line of the file. [free]: a refusal that counts as an empty result. [atMs]: when it was written. [to]: the service it leaves for.
+     *  [job]: what the server knows it by. */
     @Serializable
     data class Event(
         val kind: Kind, val piece: Int = 0, val ref: String? = null, val code: Int? = null, val ms: Long? = null, val atMs: Long = 0,
         val text: String? = null, val words: List<TranscriptWord>? = null, val costMicros: Long? = null, val free: Boolean = false,
-        val to: String? = null,
+        val to: String? = null, val job: String? = null,
     )
 
     class Piece(sent: Int) {
@@ -69,6 +71,9 @@ internal class SendProgress(val head: SendHead) {
         var refused: Int? = null
             internal set
         internal var before: Triple<State, Int, Event?>? = null
+        /** The job of its last request. */
+        var job: String? = null
+            internal set
     }
 
     val plan: SplitPlan? get() = head.plan
@@ -87,6 +92,8 @@ internal class SendProgress(val head: SendHead) {
     val heard: Boolean get() = pieces.any { p -> p.state == State.DONE && (!p.last?.text.isNullOrBlank() || p.last?.words.orEmpty().any { it.text.isNotBlank() }) }
     /** Nothing has left that counts, so nothing holds it to its terms and its model. */
     val untouched: Boolean get() = pieces.all { it.state == State.OPEN && it.sent == 0 }
+    /** A server is at it, or has a result that was not fetched yet. */
+    val accepted: Boolean get() = pieces.any { it.state == State.ACCEPTED }
     fun ms(piece: Int): Long = plan?.ms(piece) ?: head.durationMs
 
     /** The last that is known of a request. Null: its line was never written, so it never left. */
@@ -110,7 +117,8 @@ internal class SendProgress(val head: SendHead) {
                 refs[e.ref!!] = e
                 val p = pieces[e.piece]
                 when (e.kind) {
-                    Kind.SEND -> { p.before = Triple(p.state, p.sent, p.last); p.state = State.SENT; p.sent++; p.last = e; p.refused = null; sentTo = e.to.orEmpty() }
+                    Kind.SEND -> { p.before = Triple(p.state, p.sent, p.last); p.state = State.SENT; p.sent++; p.last = e; p.refused = null; p.job = e.job; sentTo = e.to.orEmpty() }
+                    Kind.ACCEPTED -> { p.state = State.ACCEPTED; p.last = e; p.job = e.job }
                     Kind.DONE -> { p.state = State.DONE; p.last = e }
                     Kind.UNSURE -> { p.state = State.UNSURE; p.last = e }
                     else -> {
@@ -124,7 +132,8 @@ internal class SendProgress(val head: SendHead) {
 }
 
 /**
- * One file per recording (`filesDir/stt-sends/<id>.jsonl`): a first line, then one for everything that happens, on the disk
+ * One file per recording and engine (`filesDir/stt-sends/<id>.jsonl` for MAI, `<id>.gemini.jsonl`, `<id>.local.jsonl`), so that
+ * what one engine has done is still there when the user comes back to it: a first line, then one for everything that happens, on the disk
  * before anything follows from it. A line torn by a kill is dropped, like in
  * [io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore]; its request had not left. A whole line that
  * cannot be read is something else: what was paid for is not known then, and the file is [Loaded.Broken].
@@ -145,16 +154,19 @@ internal class SendStore(
     /** The version is a default, and has to be there. */
     private val whole = Json { encodeDefaults = true; explicitNulls = false }
 
-    private fun file(id: Long) = File(dir, "$id$SUFFIX")
+    private fun name(id: Long, engine: SttEngineId) = if (engine == SttEngineId.MAI_2_5) "$id$SUFFIX" else "$id.${engine.key}$SUFFIX"
+    private fun file(id: Long, engine: SttEngineId) = File(dir, name(id, engine))
 
     /** For whoever sends: also cuts off a torn end, so that the next line starts on its own. */
-    fun open(id: Long): Loaded = synchronized(LOCK) { read(id, repair = true) }
+    fun open(id: Long, engine: SttEngineId = SttEngineId.MAI_2_5): Loaded = synchronized(LOCK) { read(id, engine, repair = true) }
 
     /** For looking only: a line may just be being written. */
-    fun peek(id: Long): Loaded = read(id, repair = false)
+    fun peek(id: Long, engine: SttEngineId = SttEngineId.MAI_2_5): Loaded = read(id, engine, repair = false)
 
-    private fun read(id: Long, repair: Boolean): Loaded {
-        val f = file(id)
+    fun progress(id: Long, engine: SttEngineId): SendProgress? = (peek(id, engine) as? Loaded.Found)?.progress
+
+    private fun read(id: Long, engine: SttEngineId, repair: Boolean): Loaded {
+        val f = file(id, engine)
         if (!f.isFile) return Loaded.Missing
         val bytes = try { f.readBytes() } catch (e: IOException) { return Loaded.Broken(e) }
         val whole = bytes.lastIndexOf('\n'.code.toByte()) + 1
@@ -171,31 +183,33 @@ internal class SendStore(
         return Loaded.Found(progress)
     }
 
-    /** Starts the file, in place of what there was. */
-    fun start(id: Long, head: SendHead): SendProgress = synchronized(LOCK) {
+    /** Starts the file, in place of what there was. [events]: what it begins with; they are there together with it or not at all. */
+    fun start(id: Long, head: SendHead, engine: SttEngineId = SttEngineId.MAI_2_5, events: List<SendProgress.Event> = emptyList()): SendProgress = synchronized(LOCK) {
+        val first = events.map { it.copy(atMs = clock()) }
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("no folder")
-        val temp = File(dir, "$id$SUFFIX.tmp")
+        val temp = File(dir, name(id, engine) + ".tmp")
         FileOutputStream(temp).use {
             it.write((whole.encodeToString(SendHead.serializer(), head) + "\n").toByteArray())
+            for (e in first) it.write((json.encodeToString(SendProgress.Event.serializer(), e) + "\n").toByteArray())
             it.fd.sync()
         }
-        if (!temp.renameTo(file(id))) throw IOException("not renamed")
-        SendProgress(head)
+        if (!temp.renameTo(file(id, engine))) throw IOException("not renamed")
+        SendProgress(head).also { first.forEach(it::take) }
     }
 
     /** Why [start] or [append] failed, for an error report: making folders, renaming and syncing do not say that the disk is full. */
     fun reportCode(): ReportCode = if (usableSpace() < AudioCopy.MIN_FREE_BYTES) ReportCode.NO_SPACE else ReportCode.STORE
 
     /** On the disk when it returns, and only then in [progress]. Never makes the file: one deleted meanwhile stays deleted. */
-    fun append(id: Long, progress: SendProgress, event: SendProgress.Event) {
+    fun append(id: Long, progress: SendProgress, event: SendProgress.Event, engine: SttEngineId = SttEngineId.MAI_2_5) {
         val e = event.copy(atMs = clock())
-        write(id, e)
+        write(id, engine, e)
         progress.take(e)
     }
 
-    private fun write(id: Long, e: SendProgress.Event) = synchronized(LOCK) {
+    private fun write(id: Long, engine: SttEngineId, e: SendProgress.Event) = synchronized(LOCK) {
         val line = (json.encodeToString(SendProgress.Event.serializer(), e) + "\n").toByteArray()
-        val f = file(id)
+        val f = file(id, engine)
         if (!f.isFile) throw IOException("gone")
         RandomAccessFile(f, "rw").use {
             val end = it.length()
@@ -215,25 +229,30 @@ internal class SendStore(
      * cannot be written, the user is only asked once more.
      */
     fun told(id: Long) {
-        if (file(id).isFile && open(id) is Loaded.Found) runCatching { write(id, SendProgress.Event(SendProgress.Kind.TOLD, atMs = clock())) }
+        for (e in ENGINES) if (file(id, e).isFile && open(id, e) is Loaded.Found) runCatching { write(id, e, SendProgress.Event(SendProgress.Kind.TOLD, atMs = clock())) }
     }
 
-    fun canRestart(id: Long): Boolean = when (val l = peek(id)) {
-        Loaded.Missing -> false
-        is Loaded.Broken -> true
-        is Loaded.Found -> l.progress.plan != null
+    fun canRestart(id: Long): Boolean = ENGINES.any { e ->
+        when (val l = peek(id, e)) {
+            Loaded.Missing -> false
+            is Loaded.Broken -> true
+            is Loaded.Found -> l.progress.plan != null
+        }
     }
 
     /** The user chose to start over. */
     fun restart(id: Long) {
-        val p = (peek(id) as? Loaded.Found)?.progress
-        if (p == null) delete(id) else start(id, p.head.copy(sent = 0, plan = null, inPieces = true, to = null))
+        for (e in ENGINES) if (peek(id, e) is Loaded.Broken) delete(id, e)
+        val p = progress(id, SttEngineId.MAI_2_5)
+        if (p != null) start(id, p.head.copy(sent = 0, plan = null, inPieces = true, to = null))
     }
 
-    fun delete(id: Long) {
+    fun delete(id: Long) = ENGINES.forEach { delete(id, it) }
+
+    private fun delete(id: Long, engine: SttEngineId) {
         synchronized(LOCK) {
-            file(id).delete()
-            File(dir, "$id$SUFFIX.tmp").delete()
+            file(id, engine).delete()
+            File(dir, name(id, engine) + ".tmp").delete()
         }
     }
 
@@ -242,6 +261,8 @@ internal class SendStore(
 
     companion object {
         const val DIR = "stt-sends"
+        /** Those that a recording is sent to. */
+        val ENGINES = listOf(SttEngineId.MAI_2_5, SttEngineId.GEMINI, SttEngineId.LOCAL_COHERE)
         private const val SUFFIX = ".jsonl"
         /** The screen writes "told" while the worker may be writing its own line. */
         private val LOCK = Any()

@@ -1,6 +1,6 @@
 # Kirok 개인정보처리방침
 
-시행일: 2026-12-28 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`, v0.14.0 기준) 및 PC용 `kirok-bridge`
+시행일: 2026-12-28 · 적용 대상: Android 앱 **Kirok (키록)** (`io.github.stopthinkingman.kirok`, v0.15.0 기준) 및 PC용 `kirok-bridge`
 
 Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인드맵)하는 오픈소스 앱입니다. 이 버전은 개발자에게 아무것도 보내지 않습니다. 전사는 Google Gemini·MAI-Transcribe 2.5 같은 클라우드 엔진을 고르거나, 모델을 내려받아 **이 기기 안에서만(온디바이스)** 처리할 수 있습니다. 개발자는 사용자의 녹음, 전사문, 요약, 연락처, 위치, 기기 식별자를 수집·보관·열람하지 않으며, 개인정보를 제3자에게 판매하거나 광고 목적으로 공유하지 않습니다.
 
@@ -59,6 +59,7 @@ Kirok은 휴대폰의 녹음을 글로 바꾸고(전사) 정리(요약·마인�
 | 마이크 (`RECORD_AUDIO`) | 앱 안에서 직접 녹음할 때만 | 앱 안 녹음만 불가 |
 | 인터넷·네트워크 상태 (`INTERNET`, `ACCESS_NETWORK_STATE`) | 클라우드 전사 API·PC 브리지·Google Drive 백업 통신, 온디바이스 모델 내려받기, Wi‑Fi 전용 설정 확인 | 온디바이스 전사(모델 설치 후) 및 로컬 재생은 오프라인 동작 |
 | 포그라운드 서비스 (`FOREGROUND_SERVICE` — 데이터 동기화·미디어 처리·미디어 재생·마이크) | 클라우드 업로드·전사·Google Drive 백업(`dataSync`), 온디바이스 전사·화자 분리(`mediaProcessing`), 화면 꺼짐 백그라운드 녹음 재생 및 시스템 미디어 알림(`mediaPlayback`), 앱 안 녹음(`microphone`) 중에만 | — |
+| 배터리 최적화 제외 요청 (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, Google Play 판 미포함) | 절전 중에도 새 녹음을 늦지 않게 찾도록 제외를 요청할 때만 | 새 녹음을 늦게 찾을 수 있음 |
 
 모든 파일 접근(`MANAGE_EXTERNAL_STORAGE`), 패키지 설치(`REQUEST_INSTALL_PACKAGES`, Google Play 판 미포함), 카메라, 연락처, 위치, 전화 상태 권한은 요청하지 않습니다.
 
@@ -91,7 +92,7 @@ Kirok은 독립 오픈소스 프로젝트이며 **Google LLC, Samsung Electronic
 
 ## English summary
 
-Applies to the Android app Kirok (`io.github.stopthinkingman.kirok`, as of v0.14.0) and the PC `kirok-bridge`.
+Applies to the Android app Kirok (`io.github.stopthinkingman.kirok`, as of v0.15.0) and the PC `kirok-bridge`.
 
 - This version sends nothing to the developer. The Kirok developers do not collect, store or view recordings, transcripts, summaries, contacts, locations or device identifiers, and do not sell personal data or share it for advertising. After consent, the app may periodically (or on manual refresh) fetch a static `models.json` catalog from the public GitHub repository (`minchopa/kirok`) to update transcription model metadata; no personal data or device identifiers are sent.
 - **Audio** (plus hint words: glossary terms and caller names read from file names) is sent over HTTPS only to the transcription engine chosen by the user (**Google Gemini API**, **OpenRouter / Microsoft Azure Foundry** if MAI-Transcribe 2.5 is selected, the **user's own PC bridge** if PC local transcription is selected, or processed **only on this phone** if on-device transcription is selected). On-device models (Google Play edition: Nemotron 3.5, Whisper Tiny/Large v3 Turbo, Parakeet; GitHub edition also offers SenseVoice; shared support models: Silero VAD, pyannote segmentation 3.0, 3D-Speaker CAM++) are downloaded on demand from the public `k2-fsa/sherpa-onnx` GitHub releases with pinned SHA-256/size checks; audio and transcripts are never sent to a server for on-device transcription. For Gemini, the app requests deletion of the uploaded file as soon as transcription ends; if that request fails, the file expires at Google after 48 hours. Each provider's terms apply.

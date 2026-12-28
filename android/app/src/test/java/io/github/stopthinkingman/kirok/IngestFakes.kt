@@ -14,6 +14,8 @@ class FakeIngestPort(
     var settingsValue: AppSettings,
     var migratedFlag: Boolean = true,
 ) : IngestEngine.Port {
+    var tries: (String, Long) -> Boolean = { _, _ -> true }
+    val foundAt = linkedMapOf<Long, Long>()
     val rows = linkedMapOf<Long, RecordingEntity>()
     val ledgerRows = linkedMapOf<String, ScanLedgerEntity>()
     var inserts = 0
@@ -37,9 +39,14 @@ class FakeIngestPort(
         rows[id] = e.copy(id = id)
         return id
     }
-    override suspend fun transition(id: Long, to: RecordingState, reason: String?) {
-        rows[id] = rows.getValue(id).copy(state = to, stateReason = reason ?: rows.getValue(id).stateReason)
-    }
+    /** The rule of the query in `RecordingDao.arrivals`. */
+    override suspend fun arrivals(sinceMs: Long) = rows.values.filter {
+        it.createdAtMs > sinceMs && it.sourceId != null && it.autoEligible && it.state != RecordingState.SKIPPED && it.state != RecordingState.DETECTED
+    }.map { io.github.stopthinkingman.kirok.worker.Arrival(it.mediaUri, it.sourceId, it.durationMs) }
+    override fun readAgain(uri: String, lastReadMs: Long) = tries(uri, lastReadMs)
+    /** The process ends while the diagnostics of the n-th new row are written. */
+    var dieAtFound = 0
+    override fun found(id: Long, fileMs: Long) { foundAt[id] = fileMs; if (foundAt.size == dieAtFound) throw Death("found") }
 }
 
 class FakeProbe(
@@ -48,7 +55,11 @@ class FakeProbe(
     var duration: (String) -> Long = { 60_000 },
 ) : IngestEngine.Probe {
     val hashed = mutableListOf<String>()
-    override suspend fun stable(sizes: Map<String, Long>) = sizes.filterValues { it > 0 }.keys
+    val measured = mutableListOf<String>()
+    var growing: Set<String> = emptySet()
+    var silentOf: (String) -> Boolean? = { false }
+    override suspend fun stable(sizes: Map<String, Long>) = sizes.filterValues { it > 0 }.keys - growing
+    override suspend fun silent(uri: String, durationMs: Long): Boolean? { measured += uri; return silentOf(uri) }
     override fun durationMs(uri: String) = duration(uri)
     override fun mediaTimeMs(uri: String) = mediaTime(uri)
     override fun hash(uri: String): String? { hashed += uri; return shaOf(uri) }

@@ -18,6 +18,7 @@ import io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions
 import io.github.stopthinkingman.kirok.network.stt.*
 import io.github.stopthinkingman.kirok.network.ReportCodes
 import io.github.stopthinkingman.kirok.report.ReportCode
+import io.github.stopthinkingman.kirok.worker.RetryBook
 import io.github.stopthinkingman.kirok.worker.TranscribeQueue
 import java.io.File
 
@@ -80,6 +81,9 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
     val said = mutableListOf<String?>()
     val turns = mutableListOf<Long>()
     val pauses = mutableListOf<Long>()
+    /** "실패하면 한 번 더 보내기". */
+    var again = true
+    val retries get() = RetryBook(File(dir, "retry")) { now }
     /** What the user was told in the end: what the worker hands to the error reports. */
     val finals = mutableListOf<EngineException>()
     var plans = 0
@@ -131,13 +135,16 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
         override suspend fun close(ref: String, audioMs: Long, costMicros: Long, charge: Boolean, done: Boolean) {
             step("written")
             books.closeRequest(1, ledger, ref, audioMs, costMicros, charge, now, done)
+            if (done) retries.clear(1)
             step("closed")
         }
         override suspend fun submitting() { step("submitting") }
         override suspend fun matching() { row = row.copy(state = RecordingState.UPLOADING, stateReason = MaiSplit.MATCHING) }
         override suspend fun pause(ms: Long) { pauses += ms; now += ms; step("paused") }
 
-        override suspend fun send(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener): Transcript {
+        override suspend fun most() = AutoSend.most(again)
+
+        override suspend fun send(audio: AudioSource, options: TranscriptionOptions, listener: TranscribeListener, job: String?): Transcript {
             val whole = audio.mimeType == "audio/mp4"
             val (from, to) = if (whole) 0L to durationMs else audio.mimeType.split('-').map { it.toLong() }.let { it[0] to it[1] }
             val reply = if (replies.firstOrNull() == Reply.TooLarge) replies.removeFirst() else null
@@ -174,7 +181,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
         val cut = row.interactionId?.takeIf { it.startsWith(EngineRef.RECORDED) }
         if (cut == null && row.interactionId != null || TranscribeQueue.submissionUnknown(row)) return stop(TranscribeQueue.LOST_RESPONSE)
         if (cut != null && !SendRun.settle(1, cut, store, env)) return stop(TranscribeQueue.LOST_RESPONSE)
-        val route = SendRoute.of(1, store, engine, cut = cut != null, matching = row.stateReason == MaiSplit.MATCHING)
+        val (route) = SendRoute.of(1, store, engine, cut = cut?.let(EngineRef::engineOf), matching = row.stateReason == MaiSplit.MATCHING)
         if (route == SendRoute.ASK) return stop(TranscribeQueue.ENGINE_CHANGED)
         if (route == SendRoute.GO && engine != SttEngineId.MAI_2_5) {
             elsewhere++
@@ -190,6 +197,12 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
             when (val r = SendRun(1, job, store, pieces, env, speakers, { now }, matchMs = { ms -> matching += ms; matchMs }).run()) {
                 is SendRun.Result.Done -> {
                     step("joined")
+                    if (r.transcript.text.isBlank()) {
+                        row = row.copy(state = RecordingState.SKIPPED, stateReason = TranscribeQueue.NO_SPEECH, interactionId = null)
+                        ledger.release(1)
+                        store.delete(1)
+                        return
+                    }
                     transcript = r.transcript
                     row = row.copy(state = RecordingState.TRANSCRIBED, transcriptText = r.transcript.text, interactionId = null, attempts = 0)
                     ledger.release(1)
@@ -201,7 +214,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
             }
         } catch (_: SendRun.TakenAwayException) {
         } catch (e: EngineException) {
-            if (e.retryable && row.attempts + 1 < TranscribeQueue.MAX_ATTEMPTS) {
+            if (e.retryable && retries.again(1, row.attempts, e)) {
                 row = row.copy(state = RecordingState.RETRYING, stateReason = e.messageKo, attempts = row.attempts + 1, updatedAtMs = now)
             } else { if (TranscribeQueue.isFailure(e, row)) finals += e; stop(e.messageKo) }
         }
@@ -211,6 +224,7 @@ internal class SendWorld(val dir: File, val durationMs: Long, first: MaiProvider
         row = row.copy(state = RecordingState.NEEDS_ACTION, stateReason = reason, interactionId = null, updatedAtMs = now)
         ledger.release(1)
         store.told(1)
+        retries.clear(1)
     }
 
     /** What the queue does until the recording is done or needs the user; the app starts anew after every death. */

@@ -94,6 +94,24 @@ class SummaryBackoffTest {
         assertEquals(5 * min, p.pass().retryInMs)
     }
 
+    @Test fun aPcThatNeedsItsUserIsAskedSeldomButForGood() {
+        for (code in listOf("auth_expired", "provider_unavailable")) {
+            val e = BridgeException.Api(503, code, null)
+            assertTrue(SummaryBackoff.bridgeWide(e) && SummaryBackoff.needsPc(e))
+            val d = io.github.stopthinkingman.kirok.network.bridge.SummaryFailurePolicy.decide(e)
+            assertEquals(io.github.stopthinkingman.kirok.data.model.RecordingState.SUMMARY_PENDING, d.state)
+            assertTrue(d.autoRetry && d.notifyUser)
+        }
+        val p = Phone().apply { pending += listOf(1, 2); default = SendOutcome.BridgeStop(null, slow = true) }
+        val waits = List(6) { p.pass().retryInMs!!.also { w -> assertTrue(p.hold.slow); p.now += w } }
+        assertEquals(listOf(1, 2, 4, 6, 6, 6).map { it * 60 * min }, waits)
+        assertEquals("one request a time", 6, p.posts.size)
+        assertEquals(p.hold, SummaryHold.decode(p.hold.encode()))
+        p.default = SendOutcome.Sent
+        p.pass()
+        assertEquals(emptySet<Int>(), p.pending); assertEquals(SummaryHold(), p.hold)
+    }
+
     @Test fun retryAfterLongerThanTheBackoffWinsAndIsCapped() {
         val h = SummaryHold()
         assertEquals(5 * min, SummaryBackoff.afterBridgeError(h, 0, 60, false).notBeforeMs)

@@ -3,7 +3,7 @@ package io.github.stopthinkingman.kirok.network.stt
 /**
  * The one rule about sending sound again without asking, whichever engine it goes to: the same stretch of a recording leaves
  * the app at most [MAX] times before the user is asked. It does not matter whether it went alone or as a part of the whole.
- * What was refused does not count: it cost nothing.
+ * What was refused does not count: it cost nothing. With "실패하면 한 번 더 보내기" off it leaves once ([most]).
  *
  * The count is kept in the [SendStore], on the disk before each request, so no restart makes it smaller.
  */
@@ -29,5 +29,8 @@ internal object AutoSend {
     /** Turned down (it cost nothing), and not only for now: only the user sends it again. [code] null: it never got there. */
     fun refused(code: Int?): Boolean = code != null && code != 429
 
-    fun may(sent: Int, code: Int?): Boolean = after(code) != After.NEVER && sent < MAX
+    /** [again]: the switch in the settings. */
+    fun most(again: Boolean): Int = if (again) MAX else 1
+
+    fun may(sent: Int, code: Int?, most: Int = MAX): Boolean = after(code) != After.NEVER && sent < minOf(most, MAX)
 }

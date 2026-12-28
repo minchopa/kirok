@@ -59,6 +59,14 @@ object TranscriptResponseParser {
         )
     }
 
+    /** An answer without a word is one only when the fields for the text are there: a form this app does not know is not silence. */
+    fun saysNothing(root: JsonObject): Boolean {
+        if (str(root["output_text"]) != null) return true
+        val outer = listOf("outputs", "steps").flatMap { (root[it] as? JsonArray).orEmpty() }.mapNotNull { it as? JsonObject }
+        val items = outer + listOf("content", "outputs").flatMap { k -> outer.flatMap { (it[k] as? JsonArray).orEmpty() } }.mapNotNull { it as? JsonObject }
+        return if (outer.isEmpty()) root["outputs"] is JsonArray || root["steps"] is JsonArray else items.any { str(it["text"]) != null }
+    }
+
     /** [source]: UTF-8 bytes of the text the annotation belongs to. */
     internal fun parseWord(annotation: JsonObject, source: ByteArray? = null): TranscriptWord? {
         val o = (annotation["word_info"] as? JsonObject) ?: (annotation["wordInfo"] as? JsonObject) ?: annotation

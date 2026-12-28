@@ -31,7 +31,6 @@ internal object MaiSplit {
         "녹음 파일이나 전사 모델이 바뀌어 이미 전사한 ${done}개 부분을 이어 쓸 수 없습니다. \"처음부터 다시\"를 누르면 전체를 다시 보내며 요금이 또 들 수 있습니다."
     const val UNREADABLE =
         "보낸 기록을 읽을 수 없어 이어서 보낼 수 없습니다. \"처음부터 다시\"를 누르면 전체를 다시 보내며 요금이 또 들 수 있습니다."
-    const val ALL_EMPTY = "나눠 보낸 모든 부분의 전사 결과가 비었습니다. 녹음에 말소리가 있는지 확인하거나 다른 전사 엔진을 골라 주세요."
     const val NOT_SAVED = "전사 결과를 저장하지 못했습니다. 저장 공간을 확인해 주세요. 요금이 청구됐을 수 있습니다."
     /** Said of this request only: one before it may have been paid for. */
     const val NOT_SENT = "보낸 기록을 저장할 수 없어 이번에는 보내지 않았습니다. 이번 요청의 요금은 없습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."

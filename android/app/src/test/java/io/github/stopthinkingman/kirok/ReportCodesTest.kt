@@ -91,7 +91,7 @@ class ReportCodesTest {
         check(ReportCode.TRANSCRIBE_BUSY, 429, "$off(429)", true, MockResponse().setResponseCode(429).setBody("""{"error_code":"transcribe_busy"}"""))
         check(ReportCode.OTHER, 500, "$off(500)", true, MockResponse().setResponseCode(500).setBody("""{"error_code":"something new"}"""))
         check(ReportCode.HTTP_5XX, 500, "$off(500)", true, MockResponse().setResponseCode(500))
-        check(ReportCode.JOB_FAILED, null, "PC 로컬 전사에 실패했습니다. 브리지 설정을 확인해 주세요.", false, MockResponse().setBody("""{"status":"failed"}"""))
+        check(ReportCode.JOB_FAILED, 200, "PC 로컬 전사에 실패했습니다. 브리지 설정을 확인해 주세요.", false, MockResponse().setBody("""{"status":"failed"}"""))
         val cut = pc(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) as EngineException
         assertEquals(ReportCode.OFFLINE, cut.reportCode); assertTrue(cut.retryable && cut.cause is IOException)
         assertEquals(ReportCode.JOB_MISSING, ReportCodes.transcribe(pc(MockResponse().setResponseCode(404))).code)

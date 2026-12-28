@@ -22,6 +22,7 @@ object TranscribeQueue {
     const val WIFI_KICK_NAME = "kirok_wifi_kick"
     const val CONNECTED_KICK_NAME = "kirok_connected_kick"
     const val CHARGE_KICK_NAME = "kirok_charge_kick"
+    /** For failures nobody foresaw. What certainly cost nothing is tried for 48 hours instead ([RetryBook]). */
     const val MAX_ATTEMPTS = 6
     const val BASE_BACKOFF_MS = 60_000L
     const val MAX_BACKOFF_MS = 30 * 60_000L
@@ -50,7 +51,7 @@ object TranscribeQueue {
      * attempts of a transient 503/429 in seconds.
      */
     fun isDue(r: RecordingEntity, nowMs: Long): Boolean =
-        r.state != RecordingState.RETRYING || dueAtMs(r) <= nowMs
+        r.state != RecordingState.RETRYING || dueAtMs(r) <= nowMs || nowMs < r.updatedAtMs // the clock was set back
 
     /** The five minutes after an answer that never came ([AutoSend]) are not a backoff: no attempt was counted. */
     fun dueAtMs(r: RecordingEntity): Long =
@@ -59,11 +60,7 @@ object TranscribeQueue {
     /** Delay until the earliest RETRYING row becomes due, or null when none is waiting. */
     fun nextRetryDelayMs(candidates: List<RecordingEntity>, nowMs: Long): Long? =
         candidates.filter { isRunnable(it) && it.state == RecordingState.RETRYING }
-            .minOfOrNull { dueAtMs(it) }
-            ?.let { maxOf(it - nowMs, 0L) }
-
-    /** Whether a retryable error may be retried automatically, given the attempts already used. */
-    fun shouldRetry(e: GeminiException, attemptsSoFar: Int): Boolean = e.retryable && attemptsSoFar + 1 < MAX_ATTEMPTS
+            .minOfOrNull { if (isDue(it, nowMs)) 0L else dueAtMs(it) - nowMs }
 
     /** Exponential backoff for the delayed queue kick: 1, 2, 4, … minutes, capped at 30. */
     fun backoffMs(attempts: Int): Long {
@@ -101,6 +98,9 @@ object TranscribeQueue {
         row.state == RecordingState.QUEUED && row.interactionId == null && row.stateReason == WifiWait.REASON &&
             EngineRef.engineOf(it) == SttEngineId.GEMINI
     }
+
+    /** The end of a recording in which nothing was said. */
+    const val NO_SPEECH = SilenceCheck.REASON
 
     const val ENGINE_CHANGED = "전사 엔진이 변경되어 확인이 필요합니다"
 

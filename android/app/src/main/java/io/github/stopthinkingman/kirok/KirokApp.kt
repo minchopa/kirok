@@ -96,6 +96,9 @@ class KirokApp : Application() {
             // Background detection only runs once the user has agreed to data transfer.
             if (s.consentGiven && s.onboardingDone) {
                 WorkScheduler.scheduleBackground(this@KirokApp)
+                // A signal that starts the process is usually lost: WorkManager finds ids of finished work (or an app swiped
+                // away, which it takes for a force stop), registers all work anew and with that drops the run that was due.
+                WorkScheduler.recheckAfterSignal(this@KirokApp)
                 runCatching { graph.refreshModelCatalog(force = false) }
             }
             // Resume anything an interrupted process left runnable (on-device decode continues from its checkpoint).
@@ -106,6 +109,7 @@ class KirokApp : Application() {
                 WorkScheduler.enqueueTranscribe(this@KirokApp, androidx.work.ExistingWorkPolicy.KEEP)
             }
             runCatching { graph.sweepSends() }
+            runCatching { graph.sweepDetectLog() }
             // v0.11.0: speaker separations, their files and waiting summaries that a killed process left behind.
             runCatching { graph.separation.repair() }
             // Delete on-device checkpoints no recording refers to any more (finished or deleted).

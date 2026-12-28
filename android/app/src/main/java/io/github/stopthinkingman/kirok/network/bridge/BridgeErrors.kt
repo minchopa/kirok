@@ -101,7 +101,7 @@ object SummaryFailurePolicy {
                 RecordingState.SUMMARY_PENDING, BridgeErrorCodes.messageKo(error.code), notifyUser = false, autoRetry = true,
             )
             BridgeErrorCodes.AUTH_EXPIRED, BridgeErrorCodes.PROVIDER_UNAVAILABLE -> SummaryFailureDecision(
-                RecordingState.NEEDS_ACTION, BridgeErrorCodes.messageKo(error.code), notifyUser = true, autoRetry = false,
+                RecordingState.SUMMARY_PENDING, "${BridgeErrorCodes.messageKo(error.code)} 해결되면 자동으로 이어서 요약합니다.", notifyUser = true, autoRetry = true,
             )
             else -> if (error.httpCode >= 500) SummaryFailureDecision(
                 RecordingState.SUMMARY_PENDING, BridgeErrorCodes.messageKo(error.code, error.detail), notifyUser = false, autoRetry = true,

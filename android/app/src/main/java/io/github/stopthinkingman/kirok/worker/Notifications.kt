@@ -108,17 +108,28 @@ object Notifications {
 
     fun speakersFoundText(name: String, speakers: Int) = "$name 화자 ${speakers}명을 구분했습니다"
 
-    fun needsAction(context: Context, recordingId: Long, title: String, reason: String) = post(
+    /** [again]: with a button that sends it again without opening the app. */
+    internal fun needsAction(context: Context, recordingId: Long, title: String, reason: String, again: UserRetry.Offer? = null) = post(
         context, recordingId.toInt() + 20_000,
         NotificationCompat.Builder(context, CH_ACTION)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(reason)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(listOfNotNull(reason, again?.cost).joinToString("\n")))
             .setAutoCancel(true)
             .setContentIntent(detailIntent(context, recordingId))
+            .apply { if (again != null) addAction(0, "다시 보내기", resendIntent(context, again.id)) }
             .build(),
     )
+
+    private fun resendIntent(context: Context, recordingId: Long): PendingIntent = PendingIntent.getBroadcast(
+        context, recordingId.toInt(),
+        Intent(context, ResendReceiver::class.java).setAction(ResendReceiver.ACTION).putExtra(EXTRA_RECORDING_ID, recordingId),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /** It is being tried again. */
+    fun cancelAction(context: Context, recordingId: Long) = NotificationManagerCompat.from(context).cancel(recordingId.toInt() + 20_000)
 
     /** I5 banner counterpart: a bulk arrival was held for confirmation instead of being auto-billed. */
     fun bulkHeld(context: Context, count: Int, totalMs: Long) = post(

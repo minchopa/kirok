@@ -12,18 +12,25 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.github.stopthinkingman.kirok.data.budget.WifiKick
 import io.github.stopthinkingman.kirok.util.NetworkGate
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 object WorkScheduler {
     const val MEDIA_TRIGGER = "media-trigger"
     const val PERIODIC_SCAN = "periodic-scan"
     const val SCAN_NOW = "scan-now"
+    const val RECHECK_SIGNAL = "scan-recheck-signal"
+    const val RECHECK_UNFINISHED = "scan-recheck-unfinished"
+    private const val RECHECK_SIGNAL_DELAY_MS = 2_000L
+    private const val TRIGGER_WAIT_MS = 10_000L
     const val SUMMARIZE_PENDING = "summarize-pending"
     /** Before v0.10: the retry pass itself ran under this name. Still cancelled for a restore. */
     const val SUMMARIZE_RETRY = "summarize-retry"
@@ -62,6 +69,8 @@ object WorkScheduler {
         WorkManager.getInstance(context).apply {
             cancelUniqueWork(MEDIA_TRIGGER)
             cancelUniqueWork(PERIODIC_SCAN)
+            cancelUniqueWork(RECHECK_SIGNAL)
+            cancelUniqueWork(RECHECK_UNFINISHED)
         }
     }
 
@@ -77,6 +86,30 @@ object WorkScheduler {
             .build()
         val req = OneTimeWorkRequestBuilder<MediaTriggerWorker>().setConstraints(constraints).build()
         WorkManager.getInstance(context).enqueueUniqueWork(MEDIA_TRIGGER, policy, req)
+    }
+
+    /** One more scan once the trigger listens again ([SignalPass]), and at every start of the process (KirokApp). */
+    fun recheckAfterSignal(context: Context) = recheck(context, RECHECK_SIGNAL, RECHECK_SIGNAL_DELAY_MS, afterSignal = true)
+
+    /** One more scan for files that were not finished ([RescanBook]). */
+    fun recheckUnfinished(context: Context) =
+        recheck(context, RECHECK_UNFINISHED, RescanBook.DELAY_MS, afterSignal = false)
+
+    /** Appended: the scan that asks may be this very work, and one that is running already read the list and is not cut off. */
+    private fun recheck(context: Context, name: String, delayMs: Long, afterSignal: Boolean) {
+        val req = OneTimeWorkRequestBuilder<RecheckWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .setInputData(workDataOf(RecheckWorker.KEY_AFTER_SIGNAL to afterSignal))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    /** Until the trigger is registered with the system, which happens when the run before it has ended. */
+    suspend fun awaitMediaTrigger(context: Context) {
+        withTimeoutOrNull(TRIGGER_WAIT_MS) {
+            WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(MEDIA_TRIGGER)
+                .first { all -> all.any { it.state == WorkInfo.State.ENQUEUED } }
+        }
     }
 
     /** Layer 3: app open / manual "scan now". */
@@ -335,7 +368,7 @@ object WorkScheduler {
 
     /** Unique works cancelled while a restore writes the DB (§6.4 ①), plus the Drive ones (§4.3). */
     val RESTORE_CANCEL_WORKS = listOf(
-        TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SUMMARIZE_RETRY_KICK, SCAN_NOW, BACKUP, BACKUP_FOLLOWUP,
+        TranscribeQueue.UNIQUE_NAME, SUMMARIZE_PENDING, SUMMARIZE_RETRY, SUMMARIZE_RETRY_KICK, SCAN_NOW, RECHECK_SIGNAL, RECHECK_UNFINISHED, BACKUP, BACKUP_FOLLOWUP,
         GDRIVE_BACKUP, GDRIVE_FOLLOWUP, LIBRARY_SYNC,
     )
 

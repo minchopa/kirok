@@ -107,7 +107,7 @@ class ReportSourceTest {
         val all = sources.values.sumOf { calls(it, "EngineException").size }
         assertTrue("$all", all > 45)
         // Whoever catches something and throws an EngineException instead passes on what it was.
-        for (f in listOf("network/stt/ondevice/OnDeviceEngine.kt", "network/stt/BridgeLocalSttClient.kt", "network/stt/AudioPreparer.kt", "network/stt/MaiTranscribeClient.kt", "network/stt/SplitAudio.kt", "network/stt/SendRun.kt"))
+        for (f in listOf("network/stt/ondevice/OnDeviceEngine.kt", "network/stt/BridgeLocalSttClient.kt", "network/stt/AudioPreparer.kt", "network/stt/MaiTranscribeClient.kt", "network/stt/SplitAudio.kt", "network/stt/SendRun.kt", "network/stt/Senders.kt"))
             for (block in Regex("""catch \((\w+): (?:IOException|Exception|AudioDecodeException)\) \{([\s\S]*?)}\s*(?:catch|finally|\n)""").findAll(sources.getValue(f)))
                 for (args in calls(block.groupValues[2], "EngineException")) assertTrue("$f: $args", "cause = ${block.groupValues[1]}" in args)
     }
@@ -122,8 +122,8 @@ class ReportSourceTest {
             "network/stt/ondevice/PostDiarizer.kt" to 1, "network/stt/ondevice/SttModelManager.kt" to 1, "voice/VoiceDiag.kt" to 1,
             "ui/detail/DetailViewModel.kt" to 3, "ui/ask/CrossAskScreen.kt" to 1, "github:ui/Updates.kt" to 2,
         ).toSortedMap(), sites.toSortedMap())
-        assertEquals("one for each end of a transcription, and its definition", 7, Regex("""\breportFailure\(""").findAll(sources.getValue("worker/TranscribeWorker.kt")).count())
-        assertTrue("whether the recording is still there", "if (TranscribeQueue.isFailure(e, g.recordings.get(id))) reportFailure(SttEngineId.MAI_2_5, s, e)" in sources.getValue("worker/TranscribeWorker.kt"))
+        assertEquals("one for each end of a transcription, and its definition", 5, Regex("""\breportFailure\(""").findAll(sources.getValue("worker/TranscribeWorker.kt")).count())
+        assertTrue("whether the recording is still there", "if (TranscribeQueue.isFailure(e, g.recordings.get(id))) reportFailure(engine, s, e)" in sources.getValue("worker/TranscribeWorker.kt"))
     }
 
     /** Native code that works for the pieces of a recording is named like the rest, or its crash would look like an idle one. */

@@ -105,6 +105,7 @@ enum class SettingsSub(val route: String, val section: SettingsSection) {
     GLOSSARY("glossary", SettingsSection.DATA),
     TAGS("tags", SettingsSection.DATA),
     TEMPLATES("templates", SettingsSection.SUMMARY),
+    DETECT_LOG("detect-log", SettingsSection.HELP),
     VOICES("voices", SettingsSection.VOICE),
     VOICE_ADD("voices/add", SettingsSection.VOICE);
 
@@ -161,6 +162,9 @@ private fun SttSection(settings: AppSettings, messages: SnackbarHostState) {
         NumericRow("월간 전사 예산 (USD)", (settings.monthlyBudgetMicros / Money.MICROS_PER_USD.toDouble()).toString(), 1e12, true) {
             save { repo.setMonthlyBudgetMicros(Money.usdToMicros(it)) }
         }
+    }
+    SettingsGroup(header = "다시 보내기", footer = "응답을 받지 못하면 자동으로 한 번 더 보냅니다. 요금이 두 번 나갈 수 있습니다.") {
+        SettingsSwitchRow("실패하면 한 번 더 보내기", settings.autoResend, { on -> save { repo.setAutoResend(on) } })
     }
 }
 
@@ -320,6 +324,9 @@ private fun HelpSection(open: (String) -> Unit) {
                 Toast.makeText(context, shown, Toast.LENGTH_SHORT).show()
             },
         )
+    }
+    SettingsGroup {
+        SettingsRow("녹음 감지 진단", subtitle = "새 녹음을 언제, 어떻게 찾았는지 봅니다", chevron = true, onClick = { open(SettingsSub.DETECT_LOG.route) })
     }
     SettingsGroup(header = stringResource(R.string.help_speakers), footer = stringResource(R.string.help_speakers_body)) {
         SettingsRow(stringResource(R.string.help_speakers_open), chevron = true, onClick = { open(SettingsSection.VOICE.path) })
