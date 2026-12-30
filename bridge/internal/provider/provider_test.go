@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -110,6 +111,69 @@ echo '{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS
 	}
 	if !strings.Contains(read(t, filepath.Join(rec, "clean")), "conversations clean -y conv-123") {
 		t.Error("agy conversation was not cleaned")
+	}
+}
+
+func TestAgyDenySettings(t *testing.T) {
+	// Antigravity CLI settings.json permissionRule grammar (unrecognized rules are ignored by agy).
+	validRule := regexp.MustCompile(`^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$`)
+
+	var cfg struct {
+		AgentMode               *string `json:"agentMode"`
+		ToolPermission          string  `json:"toolPermission"`
+		AllowNonWorkspaceAccess *bool   `json:"allowNonWorkspaceAccess"`
+		Permissions             struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(AgyDenySettings), &cfg); err != nil {
+		t.Fatalf("invalid AgyDenySettings JSON: %v", err)
+	}
+	if cfg.AgentMode == nil || *cfg.AgentMode != "" {
+		t.Errorf("agentMode = %v, want explicit empty string (default mode)", cfg.AgentMode)
+	}
+	if cfg.ToolPermission != "strict" {
+		t.Errorf("toolPermission = %q, want %q", cfg.ToolPermission, "strict")
+	}
+	if cfg.AllowNonWorkspaceAccess == nil || *cfg.AllowNonWorkspaceAccess {
+		t.Errorf("allowNonWorkspaceAccess = %v, want explicit false", cfg.AllowNonWorkspaceAccess)
+	}
+	if cfg.Permissions.Allow == nil || len(cfg.Permissions.Allow) != 0 {
+		t.Errorf("permissions.allow = %#v, want explicit empty slice", cfg.Permissions.Allow)
+	}
+
+	got := map[string]bool{}
+	for _, rule := range cfg.Permissions.Deny {
+		if !validRule.MatchString(rule) {
+			t.Errorf("unrecognized agy permission rule %q (ignored by agy CLI)", rule)
+		}
+		got[rule] = true
+	}
+	for _, want := range []string{
+		"read_file(*)",
+		"write_file(*)",
+		"command(*)",
+		"mcp(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"unsandboxed(*)",
+	} {
+		if !got[want] {
+			t.Errorf("permissions.deny missing %q; got %v", want, cfg.Permissions.Deny)
+		}
+	}
+
+	args := (&Agy{}).Args([]byte(`{}`))
+	found := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--settings" && args[i+1] == AgyDenySettings {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("Agy.Args must pass --settings AgyDenySettings; got %v", args)
 	}
 }
 
