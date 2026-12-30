@@ -6,6 +6,7 @@ import io.github.stopthinkingman.kirok.network.stt.ondevice.DiarizationRules
 import io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceJobSteps
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpoint
 import io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore
+import io.github.stopthinkingman.kirok.network.stt.ondevice.closedOnFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -38,6 +39,21 @@ class OnDeviceJobStepsTest {
     }
 
     private fun speakers() = DiarOutcome.Assigned(words.map { it.copy(speaker = "speaker_1") })
+
+    @Test fun aJobGoesOnWithItsOwnModel() {
+        recognized()
+        assertTrue(OnDeviceJobSteps.canGoOn(store, ref) { it == "m" })
+        assertFalse(OnDeviceJobSteps.canGoOn(store, ref) { it == "chosen meanwhile" })
+        assertFalse(OnDeviceJobSteps.canGoOn(store, "dev:gone") { true })
+    }
+
+    @Test fun theRecognizerIsClosedWhenTheNextModelCannotBeOpened() {
+        var closed = 0
+        val recognizer = AutoCloseable { closed++ }
+        assertEquals("vad" to 0, recognizer.closedOnFailure { "vad" } to closed)
+        val e = runCatching { recognizer.closedOnFailure { throw UnsatisfiedLinkError("vad") } }.exceptionOrNull()
+        assertEquals("vad" to 1, e?.message to closed)
+    }
 
     @Test
     fun cancelDuringDiarizationKeepsCheckpointAndNextRunContinuesThere() = runBlocking<Unit> {

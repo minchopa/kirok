@@ -1523,4 +1523,61 @@ class DriveBackupTest {
         assertFalse(DriveBackup.hasLiveArchive(emptyList(), "R", "D", "F"))
     }
 
+    private fun Harness.passwordIsSet() {
+        cfg = cfg.copy(backupKeyStored = true, backupKey = BackupCrypto.newKey("FAKE-new-password".toCharArray(), iterations = 1_000).encode(), plainOk = false)
+    }
+    private fun Harness.archives() = store.files.values.filter { it.props["kirokKind"] == "archive" }
+
+    /** A password set while the plain archive is on its way: that one stops, or goes again, and an encrypted one is sent. */
+    @Test
+    fun aPasswordSetWhileTheArchiveIsSentStopsThePlainOne() = runBlocking {
+        for (arrived in listOf(false, true)) {
+            val d = db(); recording(d, 1)
+            File(tmp.root, "gdrive").deleteRecursively()
+            val h = Harness(tmp, d)
+            var asked: Boolean? = null
+            val store = object : DriveStore by h.store {
+                override suspend fun uploadFrom(sessionUri: String, file: File, offset: Long, deadlineMs: Long, canContinue: suspend () -> Boolean): UploadOutcome {
+                    if (asked == null) {
+                        h.passwordIsSet()
+                        asked = canContinue()
+                        if (!arrived) return UploadOutcome.Incomplete(100)
+                    }
+                    return h.store.uploadFrom(sessionUri, file, offset, deadlineMs, canContinue)
+                }
+            }
+            val out = h.engine(storeOverride = store).run() as DriveBackup.Outcome.Done
+            assertEquals(false, asked)
+            assertTrue(out.archiveUploaded)
+            assertEquals(listOf("1" to true), h.archives().map { it.props["encrypted"] to BackupCrypto.isEncrypted(it.bytes!!) })
+            h.close()
+        }
+    }
+
+    /** The clock was ahead when the older ones were made. */
+    @Test
+    fun theBackupJustMadeIsNotTidiedAway() = runBlocking {
+        val d = db(); recording(d, 1); val h = Harness(tmp, d)
+        for (n in 1L..5L) h.store.seedArchive(h.device.id, 10_000L + n)
+        assertTrue((h.engine().run() as DriveBackup.Outcome.Done).archiveUploaded)
+        assertEquals(setOf("1000", "10005", "10004", "10003", "10002"), h.archives().map { it.props["createdMs"] }.toSet())
+        h.close()
+    }
+
+    /** "Drive 백업 삭제" while an archive waits to be sent on: what is made next shows the recordings as they are then. */
+    @Test
+    fun aDeletedBackupDoesNotComeBack() = runBlocking {
+        val d = db(); recording(d, 1); recording(d, 2); val h = Harness(tmp, d)
+        h.store.uploadHandler = { _, _, _, _ -> UploadOutcome.Incomplete(0) }
+        h.engine().run()
+        val old = DriveBackupState.load(h.stateFile).pending!!
+        h.store.uploadHandler = null
+        d.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 2")
+        assertEquals(0, h.engine().deleteBackups { h.store.files.keys.toList() })
+        assertTrue(h.store.files.isEmpty())
+        h.cfg = h.cfg.copy(folderId = null)
+        h.engine().run()
+        assertFalse(h.archives().single().props[DriveBackup.APP_FINGERPRINT] == old.fingerprint)
+        h.close()
+    }
 }

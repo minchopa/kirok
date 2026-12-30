@@ -67,6 +67,8 @@ class OnDeviceEngine(
         else -> null
     }
 
+    fun canGoOn(jobRef: String): Boolean = OnDeviceJobSteps.canGoOn(store, jobRef, models::isReady)
+
     override suspend fun transcribe(
         audio: AudioSource,
         options: TranscriptionOptions,
@@ -249,7 +251,7 @@ class OnDeviceEngine(
         val specMin = spec.minSegmentMs.coerceIn(0, 5_000)
         pcm.use {
             val recognizer = createRecognizer(spec, modelId)
-            val vad = createVad(vadPath, specCap)
+            val vad = recognizer.closedOnFailure { createVad(vadPath, specCap) }
             try {
                 val store = this.store
                 fun handleSegment() {

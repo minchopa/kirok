@@ -201,6 +201,21 @@ class SttDownloaderTest {
         base.deleteRecursively()
     }
 
+    /** The first two models of a new installation are fetched at once: the folder appears between the look and the making. */
+    @Test
+    fun theFolderMadeByAnotherDownloadIsFine() = runBlocking<Unit> {
+        val path = File(tempBase(), "models").path
+        val racing = object : File(path) {
+            override fun exists() = false
+            override fun mkdirs(): Boolean { File(path).mkdirs(); return false }
+        }
+        val model = "model".toByteArray()
+        assertTrue(File(installGz(racing, gz(model), model.size.toLong()), "ko.tzf").isFile)
+        // A file in its place is still an error.
+        val file = File(tempBase(), "models").apply { writeText("x") }
+        try { installGz(file, gz(model), model.size.toLong()); fail() } catch (e: SttDownloadException) { assertTrue(e.message!!.contains("모델 폴더")) }
+    }
+
     @Test
     fun diskSpaceRuleKeepsMargin() {
         val specs = listOf(100L to 50L, 200L to 100L)

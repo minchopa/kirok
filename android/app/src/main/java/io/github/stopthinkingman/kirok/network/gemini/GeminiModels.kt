@@ -115,6 +115,9 @@ sealed class GeminiException(message: String, val retryable: Boolean, cause: Thr
             is Http -> when {
                 code == 429 -> "Gemini API 사용 한도에 걸렸습니다. 잠시 후 자동으로 다시 시도합니다."
                 code >= 500 -> "Gemini 서버 오류($code). 잠시 후 자동으로 다시 시도합니다."
+                reportCode == ReportCode.AUTH -> Auth("").messageKo
+                reportCode == ReportCode.PAYMENT || reportCode == ReportCode.PRECONDITION ->
+                    "Gemini API를 쓸 수 없는 상태입니다. Google AI Studio에서 결제 설정과 사용 가능 지역을 확인해 주세요."
                 code == 400 -> "오디오 파일을 처리할 수 없습니다(손상 또는 미지원 형식)."
                 else -> "Gemini API 오류($code): $said"
             }

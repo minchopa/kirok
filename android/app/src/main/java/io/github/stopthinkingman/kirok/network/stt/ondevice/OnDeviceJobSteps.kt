@@ -12,8 +12,20 @@ internal sealed interface DiarOutcome {
     class Skipped(val skip: DiarizationRules.Skip, val note: String) : DiarOutcome
 }
 
+/** [next] is opened after this. When that fails nobody else closes this, which holds the memory of a whole model. */
+internal inline fun <T> AutoCloseable.closedOnFailure(next: () -> T): T = try {
+    next()
+} catch (e: Throwable) {
+    runCatching { close() }
+    throw e
+}
+
 /** The end of an on-device job, apart from the Android/native parts so it can be tested on the JVM. */
 internal object OnDeviceJobSteps {
+    /** A job goes on with the model it began with: whether another one was chosen, and is not here yet, does not matter to it. */
+    fun canGoOn(store: SttCheckpointStore, jobRef: String, isReady: (String) -> Boolean): Boolean =
+        store.load(jobRef.removePrefix("dev:"))?.modelId?.let(isReady) == true
+
     /**
      * Runs the native (uninterruptible) diarization and applies its result to [cp]. A worker stopped meanwhile is
      * noticed right after the native call, before anything is applied: the checkpoint on disk stays "pass complete",

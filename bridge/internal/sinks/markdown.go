@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -123,8 +126,8 @@ func noteName(r Record, title string) string {
 
 // findNote returns the file in dir to write: the existing one that ends in
 // suffix (whatever its title), is ours and was not edited, with its header,
-// or else a name no file ends in yet.
-func findNote(dir, prefix, suffix string, ours func(header obj) bool) (string, obj, error) {
+// or else a name no file ends in yet. next is the header to be written.
+func findNote(dir, prefix, suffix string, next obj, ours func(header obj) bool) (string, obj, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", nil, err
@@ -149,7 +152,7 @@ func findNote(dir, prefix, suffix string, ours func(header obj) bool) (string, o
 			}
 			header, body, ok := strings.Cut(string(old), "\n---\n")
 			var meta obj
-			if ok && yaml.Unmarshal([]byte(header), &meta) == nil && meta["kirok_body_sha"] == hash(body) && ours(meta) {
+			if ok && yaml.Unmarshal([]byte(header), &meta) == nil && meta["kirok_body_sha"] == hash(body) && !headerEdited(header, meta, next) && ours(meta) {
 				return e.Name(), meta, nil
 			}
 		}
@@ -157,6 +160,75 @@ func findNote(dir, prefix, suffix string, ours func(header obj) bool) (string, o
 			return prefix + ending, nil, nil
 		}
 	}
+}
+
+const headSHA = "kirok_head_sha"
+
+// headerEdited tells whether the user changed the YAML header of a note.
+func headerEdited(raw string, meta, next obj) bool {
+	if sum, ok := meta[headSHA].(string); ok {
+		head, ok := strings.CutSuffix(strings.TrimPrefix(raw, "---\n")+"\n", headSHA+": "+sum+"\n")
+		return !ok || hash(head) != sum
+	}
+	// Written before 0.10.1, without the hash: any other value counts as the
+	// user's. A new title or AI then makes one more note, which loses nothing.
+	keys := slices.Collect(maps.Keys(meta))
+	for k := range next {
+		keys = append(keys, k)
+	}
+	return slices.ContainsFunc(keys, func(k string) bool {
+		if k == "kirok_body_sha" {
+			return false
+		}
+		was, had := meta[k]
+		is, has := next[k]
+		if had != has {
+			return true
+		}
+		// Of a follow-up file: this changes by itself.
+		if k == "status" && (was == "done" || was == "failed") {
+			return false
+		}
+		return !sameValue(was, is)
+	})
+}
+
+// sameValue compares two values of a header; how they are written down, and the
+// order of a list, make no difference.
+func sameValue(a, b any) bool {
+	if x, ok := a.(string); ok {
+		if y, ok := b.(string); ok {
+			return x == y
+		}
+	}
+	return valueText(a) == valueText(b)
+}
+
+func valueText(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return ""
+	case time.Time:
+		return v.UTC().Format(time.RFC3339Nano)
+	case []any:
+		var all []string
+		for _, x := range v {
+			all = append(all, valueText(x))
+		}
+		slices.Sort(all)
+		return strings.Join(all, "\n")
+	case []string:
+		all := slices.Sorted(slices.Values(v))
+		return strings.Join(all, "\n")
+	}
+	s := fmt.Sprint(v)
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return valueText(t)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return s
 }
 
 // writeNote atomically writes dir/name (0600) with a YAML header.
@@ -175,7 +247,7 @@ func writeNote(ctx context.Context, dir, name string, header obj, body string) e
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = fmt.Fprintf(f, "---\n%s---\n%s", head, body)
+	_, err = fmt.Fprintf(f, "---\n%s%s: %s\n---\n%s", head, headSHA, hash(string(head)), body)
 	closeErr := f.Close()
 	if err != nil {
 		return err
@@ -189,18 +261,22 @@ func writeNote(ctx context.Context, dir, name string, header obj, body string) e
 	return os.Rename(f.Name(), path)
 }
 
+func noteHeader(r Record, doc document) obj {
+	return obj{"kirok_id": r.ID, "template": r.Variant, "title": doc.Title, "type": doc.Type, "provider": r.Provider, "recorded_at": r.Meta.RecordedAt, "duration_min": r.Meta.DurationSec / 60, "speakers": r.Meta.Speakers, "tags": []string{"kirok", doc.Type}}
+}
+
 func (m markdown) Deliver(ctx context.Context, r Record) error {
 	dir, err := openDir(m.dir)
 	if err != nil {
 		return err
 	}
 	doc := render(r)
-	name, _, err := findNote(dir, noteName(r, doc.Title), " "+clean(r.ID)+"-"+clean(r.Variant)+".md", func(h obj) bool {
+	header := noteHeader(r, doc)
+	name, _, err := findNote(dir, noteName(r, doc.Title), " "+clean(r.ID)+"-"+clean(r.Variant)+".md", header, func(h obj) bool {
 		return h["kirok_id"] == r.ID && h["template"] == r.Variant
 	})
 	if err != nil {
 		return err
 	}
-	header := obj{"kirok_id": r.ID, "template": r.Variant, "title": doc.Title, "type": doc.Type, "provider": r.Provider, "recorded_at": r.Meta.RecordedAt, "duration_min": r.Meta.DurationSec / 60, "speakers": r.Meta.Speakers, "tags": []string{"kirok", doc.Type}}
 	return writeNote(ctx, dir, name, header, "# "+doc.Title+"\n\n"+doc.Body)
 }

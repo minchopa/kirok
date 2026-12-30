@@ -234,11 +234,14 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                     )
                 }) { panes ->
                     Box(Modifier.widened((panes?.widen ?: 0f).dp)) {
-                        DetailScreen(
-                            id, settings, back, openSettings, initialJumpMs = jumpMs,
-                            initialQuery = queryArg, initialJumpPlay = playArg != 0,
-                            contentMax = if (panes?.shared == true) (SettingsPanes.MAX_DETAIL + 2 * panes.widen).dp else GtSpace.maxContentWidth,
-                        ) { map = it }
+                        // singleTop keeps this screen when it goes on to another recording: what was typed or opened there must not come along.
+                        key(id) {
+                            DetailScreen(
+                                id, settings, back, openSettings, initialJumpMs = jumpMs,
+                                initialQuery = queryArg, initialJumpPlay = playArg != 0,
+                                contentMax = if (panes?.shared == true) (SettingsPanes.MAX_DETAIL + 2 * panes.widen).dp else GtSpace.maxContentWidth,
+                            ) { map = it }
+                        }
                     }
                 }
             }

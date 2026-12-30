@@ -55,7 +55,8 @@ class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
         val finalDir = File(baseDir, id)
         val exact = SttArchive.exactBytes(url, downloadBytes, installedBytes)
         if (isReady(id, required, exact)) return@withContext finalDir
-        if (!baseDir.exists() && !baseDir.mkdirs()) throw SttDownloadException("모델 폴더를 만들 수 없습니다")
+        // False also when another download has just made it.
+        if (!baseDir.mkdirs() && !baseDir.isDirectory) throw SttDownloadException("모델 폴더를 만들 수 없습니다")
         val part = File(baseDir, "$id.part")
         onPhase(SttDownloadPhase.DOWNLOADING)
         var attempt = 0

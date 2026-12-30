@@ -92,7 +92,8 @@ func TestDamageAndRestart(t *testing.T) {
 	}
 }
 
-// The user edits again while the phone applies the first edit.
+// The user edits again while the phone applies the first edit. The mark stays the
+// first one; the phone knows what this edit has set.
 func TestEditDuringSync(t *testing.T) {
 	for _, order := range []string{"edit before put", "edit after put"} {
 		s := newStore(t)
@@ -112,7 +113,7 @@ func TestEditDuringSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, edits, _ := s.Sync(dev)
-		if len(edits) != 1 || *edits[0].Set.Title != "가나" || edits[0].Base["title"] != "t:가" || edits[0].Base["note"] != "n:메모" {
+		if len(edits) != 1 || *edits[0].Set.Title != "가나" || edits[0].Base["title"] != "t:처음" || edits[0].Base["note"] != "n:메모" {
 			t.Errorf("%s: %+v", order, edits[0])
 		}
 	}

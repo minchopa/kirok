@@ -212,6 +212,9 @@ fun DetailScreen(
                 DetailUiRules.switchToTranscriptOnJump(timedTranscriptState.value)
             }
             if (switch) tab = 2
+        } else if (!jumped) {
+            jumped = true
+            if (DetailUiRules.switchToTranscriptWithoutTime(initialQuery, d.transcript?.text)) tab = 2
         }
         vm.events.collect { e ->
             when (e) {

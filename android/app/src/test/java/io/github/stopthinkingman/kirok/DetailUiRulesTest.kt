@@ -20,6 +20,13 @@ class DetailUiRulesTest {
         assertFalse(DetailUiRules.switchToTranscriptOnSearch(null, hasTranscript = true))
     }
 
+    @Test fun aHitWithoutATimeOpensWhereItIs() {
+        assertTrue(DetailUiRules.switchToTranscriptWithoutTime("견적", "내일까지 견적을 보내기로 했습니다"))
+        assertFalse(DetailUiRules.switchToTranscriptWithoutTime("견적", "내일 만나기로 했습니다"))
+        assertFalse(DetailUiRules.switchToTranscriptWithoutTime("견적", null))
+        assertFalse(DetailUiRules.switchToTranscriptWithoutTime(null, "견적"))
+    }
+
     @Test fun askFabHidesWhileGuessViewIsOpen() {
         assertTrue(DetailUiRules.showAskFab(hasTranscript = true, bridgeConfigured = true, tab = 2, guessViewOpen = false))
         assertFalse(DetailUiRules.showAskFab(hasTranscript = true, bridgeConfigured = true, tab = 2, guessViewOpen = true))

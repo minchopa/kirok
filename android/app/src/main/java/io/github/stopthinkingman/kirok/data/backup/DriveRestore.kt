@@ -37,6 +37,9 @@ object DriveRestoreRules {
         return ids
     }
 
+    /** Google Drive has it not at all, damaged, or under another password: the PC may still have it. */
+    fun asksPc(restoredFromDrive: Boolean): Boolean = !restoredFromDrive
+
     data class AudioChoice(val file: DriveFile?, val otherKey: Boolean)
 
     /** Among files for [sha], the first with an accepted keyId; [otherKey] tells that only other keys exist. */

@@ -21,14 +21,19 @@ object SrtFormatter {
 
     fun cues(t: Transcript, eff: List<EffectiveUtterance>, aliases: Map<String, String>, speakerNames: Boolean): List<SrtCue>? {
         if (t.words.isEmpty() || eff.isEmpty() || eff.first().wordStart < 0) return null
+        // [t] may carry the corrections already: there a corrected utterance is one word (EffectiveTranscript.toTranscript).
+        val corrected = t.words.size != eff.last().wordEnd
+        var at = 0
         val raw = mutableListOf<Triple<Long, Long, String>>()
         for (u in eff) {
             val prefix = if (speakerNames && u.speaker != null) "[${SpeakerLabels.display(u.speaker, aliases)}] " else ""
+            val from = if (corrected) at else u.wordStart
+            at = from + if (u.textEdited && corrected) 1 else u.wordEnd - u.wordStart
             if (u.textEdited) {
                 raw += Triple(u.startMs, u.endMs, prefix + u.text)
                 continue
             }
-            val words = t.words.subList(u.wordStart, u.wordEnd)
+            val words = t.words.subList(from, at)
             var start = 0
             for (i in 1..words.size) {
                 val chunk = words.subList(start, i)

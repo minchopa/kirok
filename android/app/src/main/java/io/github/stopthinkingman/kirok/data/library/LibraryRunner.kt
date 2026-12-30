@@ -109,6 +109,7 @@ class LibraryRunner(private val context: Context, private val graph: AppGraph, p
         } finally {
             _status.value = Status(error = error)
             if (edits.restored.isNotEmpty()) scope.launch { runCatching { graph.deletes.restoredOnWeb(edits.restored) } }
+            if (edits.hidden.isNotEmpty()) scope.launch { runCatching { graph.deletes.deletedOnWeb(edits.hidden) } }
             // What the web changed is part of the next backup.
             if (edits.changed > 0) scope.launch { runCatching { WorkScheduler.backupIfActive(context, graph.settings.current()) } }
         }

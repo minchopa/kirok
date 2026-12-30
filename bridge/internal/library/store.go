@@ -78,12 +78,10 @@ type Conflict struct {
 type state struct {
 	Edit     *Edit     `json:"edit"`
 	Conflict *Conflict `json:"conflict"`
-	// Tried holds earlier values of the pending edit. The phone may have
-	// applied one of them before it saw the latest.
-	Tried []Set `json:"tried,omitempty"`
 }
 
-const maxTried = 8
+// restoredOnPhone is shown on the web. The app gives the same reason.
+const restoredOnPhone = "폰에서 되돌린 녹음입니다"
 
 type stamp struct {
 	size int64
@@ -405,43 +403,44 @@ func (s *Store) PutDoc(dev, uid, sha string, body []byte) error {
 		if err := errors.Join(safefs.Mkdir(root, dev), safefs.Mkdir(root, path.Join(dev, "docs"))); err != nil {
 			return err
 		}
+		// Before the document: if only this is written, nothing is purged.
+		if st := d.state(uid); !p.trashed && st.restored(d.doc(uid)) {
+			if err := s.saveState(root, dev, uid, d, st); err != nil {
+				return err
+			}
+		}
 		h := header{s.nextRev(d, uid), sha}
 		sp, err := writeStamped(root, docPath(dev, uid), h.Rev, body)
 		if err != nil {
 			return err
 		}
 		d.docs[uid] = newDocEntry(p, sp, h)
-		if st := d.state(uid); st.rebased(p) {
-			return s.saveState(root, dev, uid, d, st)
-		}
 		return nil
 	})
 }
 
-// rebased handles an edit that was changed again while the phone applied its
-// earlier value: the phone now holds that value, so it is the new base.
-// Without this the second change would come back as a conflict.
-func (st *state) rebased(p *parsed) bool {
-	if st.Edit == nil {
+// restored refuses a pending trash or purge when the phone sends as live what
+// was in the trash here (old; nil when that cannot be read). The web asked for
+// it before it could see that the recording was brought back.
+func (st *state) restored(old *docEntry) bool {
+	if st.Edit == nil || (st.Edit.Action != ActionTrash && st.Edit.Action != ActionPurge) || (old != nil && !old.trashed) {
 		return false
 	}
+	c := Conflict{}
+	if st.Conflict != nil {
+		c = *st.Conflict
+	}
+	c.Action, c.Reason = st.Edit.Action, restoredOnPhone
+	st.Conflict = &c
+	if len(st.Edit.Set.names()) == 0 {
+		st.Edit = nil
+		return true
+	}
 	e := *st.Edit
-	e.Base = map[string]string{}
-	changed := false
-	for f, b := range st.Edit.Base {
-		e.Base[f] = b
-		now := p.markOf(f)
-		if now == "" || now == b || !e.Set.has(f) {
-			continue
-		}
-		if slices.ContainsFunc(st.Tried, func(t Set) bool { return t.sameField(&p.vals, f) }) {
-			e.Base[f], changed = now, true
-		}
-	}
-	if changed {
-		st.Edit = &e
-	}
-	return changed
+	e.Action = ""
+	e.Rev++ // an answer to the refused action does not count for the rest
+	st.Edit = &e
+	return true
 }
 
 // DeleteDoc removes a document with its edits. The edits go first: if that is
@@ -450,20 +449,54 @@ func (s *Store) DeleteDoc(dev, uid string) error {
 	if !ValidID(uid) {
 		return ErrBadID
 	}
-	err := s.session(dev, false, func(root *os.Root, d *device) error {
-		for _, p := range []string{editPath(dev, uid), path.Join(dev, "edits", uid+".damaged"), docPath(dev, uid)} {
-			if err := safefs.Remove(root, p); err != nil {
-				return err
-			}
-		}
-		delete(d.states, uid)
-		delete(d.docs, uid)
-		return nil
-	})
+	err := s.session(dev, false, func(root *os.Root, d *device) error { return d.remove(root, dev, uid) })
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	return err
+}
+
+func (d *device) remove(root *os.Root, dev, uid string) error {
+	for _, p := range []string{editPath(dev, uid), path.Join(dev, "edits", uid+".damaged"), docPath(dev, uid)} {
+		if err := safefs.Remove(root, p); err != nil {
+			return err
+		}
+	}
+	delete(d.states, uid)
+	delete(d.docs, uid)
+	return nil
+}
+
+// trashFor is how long the phone keeps a deleted recording.
+const trashFor = 30 * 24 * time.Hour
+
+// Expire removes the copies of recordings that have been in the phone's trash
+// for trashFor, in case that phone never comes by to do it. The time counts from
+// when the copy arrived here, so never earlier than on the phone; a phone that
+// still has the recording sends it again. What was typed on the web and has not
+// reached the phone, or was refused by it, exists only here: that one stays.
+func (s *Store) Expire() {
+	devs, err := s.Devices()
+	if err != nil {
+		log.Printf("library: trash not tidied: %s", safefs.Reason(err))
+		return
+	}
+	for _, di := range devs {
+		err := s.session(di.ID, false, func(root *os.Root, d *device) error {
+			for uid, doc := range d.docs {
+				if st := d.state(uid); doc.bad || !doc.trashed || s.now().Sub(doc.mod) < trashFor || st.Edit != nil || st.Conflict != nil {
+					continue
+				}
+				if err := d.remove(root, di.ID, uid); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			log.Printf("library: trash not tidied: %s", safefs.Reason(err))
+		}
+	}
 }
 
 // DeleteDevice removes everything of one phone.
@@ -888,7 +921,9 @@ func (s *Store) next(st state, uid string) *Edit {
 	return &e
 }
 
-// Patch adds set to the pending edit. The first base of a field stays.
+// Patch adds set to the pending edit. The first base of a field stays, also when
+// the phone applied an earlier value meanwhile: it knows what this edit has set,
+// and here that looks the same as a change of its own.
 func (s *Store) Patch(dev, uid string, rev int64, set *Set) (*View, error) {
 	return s.change(dev, uid, rev, func(p *parsed, st state) (state, bool, error) {
 		e := s.next(st, uid)
@@ -920,12 +955,7 @@ func (s *Store) Patch(dev, uid string, rev int64, set *Set) (*View, error) {
 			st.Edit = nil // only the conflict went away
 			return st, true, nil
 		}
-		if st.Edit != nil {
-			st.Tried = append(slices.Clone(st.Tried), st.Edit.Set)
-			st.Tried = st.Tried[max(len(st.Tried)-maxTried, 0):]
-		}
 		st.Edit = e
-		st.rebased(p)
 		return st, true, nil
 	})
 }

@@ -211,4 +211,12 @@ class SummaryParserTest {
         assertTrue(RecordingType.AUTO !in RecordingType.CONTENT_TYPES)
         assertEquals(listOf("auto", "call", "meeting", "lecture", "memo"), RecordingType.LEGACY_TEMPLATES.map { it.wire })
     }
+
+    @Test
+    fun theTitleComesFromTheFirstLineThatSaysSomething() {
+        fun title(json: String) = SummaryParser.parse(json).title
+        assertEquals("회의 내용", title("""{"title":"","type":"memo","summary":"\n  \n 회의 내용\n둘째 줄"}"""))
+        assertEquals("첫 줄", title("""{"title":"  ","type":"memo","summary":"첫 줄\n둘째 줄"}"""))
+        assertEquals("제목 없음", title("""{"title":"","type":"meeting","summary":" \n","meeting":{"decisions":["가"]}}"""))
+    }
 }

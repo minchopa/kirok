@@ -267,6 +267,11 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         driveEngine(DeviceInfo(graph.settings.current().backupDeviceId, "")).forget()
     }
 
+    /** See [DriveBackup.deleteBackups]. */
+    suspend fun deleteDriveBackups(ids: suspend () -> List<String>): Int = withContext(Dispatchers.IO) {
+        driveEngine(DeviceInfo(graph.settings.current().backupDeviceId, "")).deleteBackups(ids)
+    }
+
     private fun driveEngine(dev: DeviceInfo): DriveBackup {
         val store = io.github.stopthinkingman.kirok.network.gdrive.DriveClient(graph.http, graph.driveAuth, gate = graph.sendGate)
         return DriveBackup(
@@ -493,6 +498,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         // Committed but its staging is gone: photos that cannot be moved are dropped from their notes, marks cleared.
         if (engine.committedSnapshot() != null) engine.finishPhotos()
         if (s.restoreInProgress) graph.settings.setRestoreInProgress(false)
+        runCatching { pruneRestoreAudio() }
         interrupted && committed == null
     }
 

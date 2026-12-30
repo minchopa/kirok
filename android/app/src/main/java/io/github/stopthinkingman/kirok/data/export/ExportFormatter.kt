@@ -174,22 +174,16 @@ object ExportFormatter {
     private fun transcriptLines(i: ExportInput, o: ExportOptions, markdown: Boolean): List<String> {
         val t = i.transcript ?: return emptyList()
         val aliases = i.aliases
-        if (o.polished && i.utterances.isNotEmpty() && t.words.isNotEmpty()) {
-            return i.utterances.map { u ->
-                val who = if (o.speakerNames && u.speaker != null) SpeakerLabels.display(u.speaker, aliases) else null
-                val ts = if (o.timestamps) "[${TranscriptFormatter.timestamp(u.startMs)}]" else null
-                val text = i.polished[u.wordStart] ?: u.text
-                if (markdown) listOfNotNull(who?.let { "**$it**" }, ts, text).joinToString(" ")
-                else listOfNotNull(ts, who?.let { "$it:" }, text).joinToString(" ")
-            }
-        }
         if (t.words.isEmpty()) return listOf(t.text)
-        return t.utterances().map { u ->
-            val who = if (o.speakerNames && u.speaker != null) SpeakerLabels.display(u.speaker, aliases) else null
-            val ts = if (o.timestamps) "[${TranscriptFormatter.timestamp(u.startMs)}]" else null
-            if (markdown) listOfNotNull(who?.let { "**$it**" }, ts, u.text).joinToString(" ")
-            else listOfNotNull(ts, who?.let { "$it:" }, u.text).joinToString(" ")
+        fun line(speaker: String?, startMs: Long, text: String): String {
+            val who = if (o.speakerNames && speaker != null) SpeakerLabels.display(speaker, aliases) else null
+            val ts = if (o.timestamps) "[${TranscriptFormatter.timestamp(startMs)}]" else null
+            return if (markdown) listOfNotNull(who?.let { "**$it**" }, ts, text).joinToString(" ")
+            else listOfNotNull(ts, who?.let { "$it:" }, text).joinToString(" ")
         }
+        // Grouped again, two utterances next to each other would become one when one was given to the other's speaker.
+        if (i.utterances.isEmpty()) return t.utterances().map { line(it.speaker, it.startMs, it.text) }
+        return i.utterances.map { u -> line(u.speaker, u.startMs, i.polished[u.wordStart]?.takeIf { o.polished } ?: u.text) }
     }
 
     /**

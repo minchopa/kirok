@@ -1,5 +1,8 @@
 package io.github.stopthinkingman.kirok.ui.detail
 
+import io.github.stopthinkingman.kirok.data.search.SearchHits
+import io.github.stopthinkingman.kirok.data.search.SearchQuery
+
 /** Small screen-level decisions kept pure for JVM tests. */
 object DetailUiRules {
     /** Jumping to a moment/highlight switches to the transcript tab only when timed words exist. */
@@ -8,6 +11,12 @@ object DetailUiRules {
     /** A search hit with a transcript (even one without word timings) opens the transcript tab with find. */
     fun switchToTranscriptOnSearch(query: String?, hasTranscript: Boolean): Boolean =
         !query.isNullOrBlank() && hasTranscript
+
+    /** A hit that names no time: in the transcript when that has none, else in the summary, a note or the title. */
+    fun switchToTranscriptWithoutTime(query: String?, transcript: String?): Boolean =
+        !query.isNullOrBlank() && transcript != null && SearchHits.find(
+            SearchQuery.tokens(query), null, null, null, listOf(0L to transcript), timed = false, summary = null, note = null, extra = null,
+        ) != null
 
     /**
      * The "✦ AI에게 질문" FAB floats over the bottom-right corner; the guess review view keeps its

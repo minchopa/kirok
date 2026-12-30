@@ -107,6 +107,8 @@ class DriveBackup(
         data class Done(val fileId: String) : Up()
         data class Incomplete(val offset: Long) : Up()
         object Missing : Up()
+        /** The password was set or changed meanwhile: nothing of this archive stays. */
+        object OtherKey : Up()
     }
 
     private sealed class AudioUp {
@@ -133,6 +135,12 @@ class DriveBackup(
 
     /** Disconnected: nothing of it stays. The run that is on its way would write its files again, so its end is waited for. */
     suspend fun forget() = lock.withLock { workDir.deleteRecursively() }
+
+    /** What waits to be sent goes first, or it would be on Drive again after the next run. Returns how many could not be deleted. */
+    suspend fun deleteBackups(ids: suspend () -> List<String>): Int {
+        forget()
+        return deleteEach(ids()) { store.delete(it) }
+    }
 
     private fun audioOn(cfg: DriveConfig, byHand: Boolean): Boolean =
         audio != null && cfg.connected && cfg.includeAudio && (cfg.autoOn || byHand)
@@ -190,6 +198,11 @@ class DriveBackup(
     }
 
     private suspend fun runInner(options: Options): Outcome {
+        while (true) runOnce(options)?.let { return it }
+    }
+
+    /** Null: the key changed while the archive was sent, so it is made again. */
+    private suspend fun runOnce(options: Options): Outcome? {
         rootId = null
         audioFolderId = null
         val cfg0 = config()
@@ -219,6 +232,7 @@ class DriveBackup(
         }
         var pending = state.pending
         var archiveUploaded = false
+        var uploadedMs = 0L
         var recordings = 0
 
         if (pending != null) {
@@ -227,7 +241,8 @@ class DriveBackup(
                 return Outcome.Held
             }
             when (val up = uploadArchive(pending, key, options.deadlineMs)) {
-                is Up.Done -> { archiveUploaded = true; pending = null }
+                is Up.Done -> { archiveUploaded = true; uploadedMs = pending.createdMs; pending = null }
+                Up.OtherKey -> return null
                 is Up.Incomplete -> return if (config().restoreInProgress) Outcome.Restoring else Outcome.Done(recordings, false, 0, 0)
                 Up.Missing -> {
                     state = DriveBackupState.load(stateFile).copy(pending = null)
@@ -288,7 +303,8 @@ class DriveBackup(
                         return Outcome.Held
                     }
                     when (val up = uploadArchive(p, key, options.deadlineMs)) {
-                        is Up.Done -> archiveUploaded = true
+                        is Up.Done -> { archiveUploaded = true; uploadedMs = p.createdMs }
+                        Up.OtherKey -> return null
                         is Up.Incomplete -> return if (config().restoreInProgress) Outcome.Restoring else Outcome.Done(recordings, false, 0, 0)
                         Up.Missing -> {
                             state = DriveBackupState.load(stateFile).copy(pending = null)
@@ -299,7 +315,7 @@ class DriveBackup(
             }
         }
 
-        if (archiveUploaded) cleanupRetention(cfg0.device.id)
+        if (archiveUploaded) cleanupRetention(cfg0.device.id, uploadedMs)
 
         var audioUploaded = 0
         var audioPending = 0
@@ -446,11 +462,18 @@ class DriveBackup(
             }
             val cur = session!!
             val out = try {
-                store.uploadFrom(cur, file, offset, deadlineMs) { config().let { it.connected && !it.restoreInProgress } }
+                store.uploadFrom(cur, file, offset, deadlineMs) { config().let { it.connected && !it.restoreInProgress && sameKey(p, it) } }
             } catch (e: DriveException.Expired) {
                 UploadOutcome.Expired
             }
             val current = config()
+            if (!sameKey(p, current)) {
+                // It may have arrived all the same.
+                if (out is UploadOutcome.Done) store.delete(out.fileId)
+                file.delete()
+                DriveBackupState.save(stateFile, DriveBackupState.load(stateFile).copy(pending = null))
+                return Up.OtherKey
+            }
             when (out) {
                 is UploadOutcome.Done -> { finishArchive(p, file); return Up.Done(out.fileId) }
                 is UploadOutcome.Incomplete -> return Up.Incomplete(out.offset)
@@ -463,6 +486,8 @@ class DriveBackup(
             }
         }
     }
+
+    private fun sameKey(p: DriveBackupState.PendingArchive, cfg: DriveConfig): Boolean = keyIdOf(cfg, p.keyId.orEmpty()) == p.keyId
 
     private fun setPendingSession(p: DriveBackupState.PendingArchive, session: String?, parent: String?) {
         val state = DriveBackupState.load(stateFile)
@@ -598,11 +623,13 @@ class DriveBackup(
         return created
     }
 
-    private suspend fun cleanupRetention(deviceId: String) {
+    /** [justMade]: that archive stays whatever the clock said when the others were made. */
+    private suspend fun cleanupRetention(deviceId: String, justMade: Long) {
         val files = runCatching { store.list(ARCHIVE_Q, SPACE) }.getOrNull() ?: return
         val mine = files.filter { it.appProperties[APP_DEVICE] == deviceId }.sortedWith(
             compareByDescending<io.github.stopthinkingman.kirok.network.gdrive.DriveFile> {
-                it.appProperties[APP_CREATED_MS]?.toLongOrNull() ?: 0L
+                val made = it.appProperties[APP_CREATED_MS]?.toLongOrNull() ?: 0L
+                if (made == justMade) Long.MAX_VALUE else made
             }.thenByDescending { it.name },
         )
         mine.drop(BackupRunner.KEEP_FOLDER_FILES).forEach { f -> runCatching { store.delete(f.id) } }

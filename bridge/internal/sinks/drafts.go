@@ -190,8 +190,9 @@ func (d *drafts) save(ctx context.Context, r Record, w work, status, text string
 	if err != nil {
 		return err
 	}
+	header := obj{"kirok_followup_of": r.ID, "template": r.Variant, "status": status, "tool": d.tool, "recorded_at": r.Meta.RecordedAt}
 	// The note's own name ends in "<id>-<template>.md", so this one never matches it.
-	name, old, err := findNote(dir, noteName(r, w.Title), " "+clean(r.ID)+"-"+clean(r.Variant)+" 후속.md", func(h obj) bool {
+	name, old, err := findNote(dir, noteName(r, w.Title), " "+clean(r.ID)+"-"+clean(r.Variant)+" 후속.md", header, func(h obj) bool {
 		return h["kirok_followup_of"] == r.ID && h["template"] == r.Variant
 	})
 	if err != nil {
@@ -200,6 +201,5 @@ func (d *drafts) save(ctx context.Context, r Record, w work, status, text string
 	if status == "failed" && old["status"] == "done" {
 		return nil
 	}
-	header := obj{"kirok_followup_of": r.ID, "template": r.Variant, "status": status, "tool": d.tool, "recorded_at": r.Meta.RecordedAt}
 	return writeNote(ctx, dir, name, header, "# "+oneLine(w.Title)+" 후속 처리\n\n"+text)
 }

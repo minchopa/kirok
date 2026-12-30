@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.data.backup
 
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.Tags
 
 /**
  * The merge table (BACKUP_PLAN §6.3), one recording as a whole. Restoring never deletes local data and never
@@ -32,7 +33,10 @@ object RestoreMerger {
         return Action.FILL
     }
 
-    /** Columns of a local row kept by [Action.FILL] / [Action.REVIVE]: the link to this device's file and its identity. */
+    /**
+     * Columns of a local row kept by [Action.FILL] / [Action.REVIVE]: the link to this device's file and its identity. What
+     * the user wrote here stays as well, see [fill]; only where that is empty the backup's comes in.
+     */
     val KEEP_LOCAL = setOf(
         "id", "mediaUri", "sourceId", "volume", "relativePath", "displayName", "sizeBytes", "durationMs", "dateAddedSec",
         "mimeType", "audioSha256", "source", "createdAtMs", "remoteFileName",
@@ -46,7 +50,25 @@ object RestoreMerger {
         createdAtMs = local.createdAtMs,
         // The orphan sweep still deletes a remote upload of the local row.
         remoteFileName = local.remoteFileName,
+        title = if (local.titleEdited) local.title else normalizedBackup.title ?: local.title,
+        titleEdited = local.titleEdited || normalizedBackup.titleEdited,
+        userNote = local.userNote?.takeIf { it.isNotBlank() } ?: normalizedBackup.userNote,
+        tags = local.tags?.takeIf { Tags.parse(it).isNotEmpty() } ?: normalizedBackup.tags,
+        starred = local.starred || normalizedBackup.starred,
+        starredAtMs = if (local.starred) local.starredAtMs else normalizedBackup.starredAtMs,
+        collectionId = local.collectionId ?: normalizedBackup.collectionId,
+        askExcluded = local.askExcluded || normalizedBackup.askExcluded,
         interactionId = null, bridgeJobId = null, attempts = 0,
         deletedAtMs = if (revive) null else local.deletedAtMs,
+    )
+
+    /**
+     * Tables whose local rows stay as well: they need no transcript to be written. The columns tell whether a row of the
+     * backup is one that is here already. The other tables belong to a transcript, which this recording does not have.
+     */
+    val KEEP_ROWS = mapOf(
+        "moments" to listOf("tMs", "text", "origin", "createdAtMs"),
+        "highlights" to listOf("startMs", "endMs", "text", "createdAtMs"),
+        "ask_messages" to listOf("role", "text", "createdAtMs"),
     )
 }

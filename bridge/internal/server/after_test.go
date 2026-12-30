@@ -90,7 +90,7 @@ func TestAfterCLIKeepsSafetyFlags(t *testing.T) {
 			joined := " " + strings.Join(args, " ") + " "
 			for _, flag := range map[string][]string{
 				"claude": {" --tools  ", " --strict-mcp-config ", " --setting-sources  ", " --disable-slash-commands ", " --no-session-persistence "},
-				"agy":    {" --sandbox ", `"command(*)"`, `"read_file(*)"`, `"write_file(*)"`, `"mcp(*)"`, `"search_web(*)"`},
+				"agy":    {" --sandbox ", `"command(*)"`, `"read_file(*)"`, `"write_file(*)"`, `"mcp(*)"`, `"read_url(*)"`, `"execute_url(*)"`},
 				"codex":  {" --sandbox read-only ", " --ignore-user-config ", " --disable shell_tool ", " --disable unified_exec ", ` web_search="disabled" `, " --ephemeral "},
 			}[name] {
 				if !strings.Contains(joined, flag) {

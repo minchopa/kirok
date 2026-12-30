@@ -53,7 +53,13 @@ object SummaryBackoff {
         val before = if (h.slow == slow) h.failures else 0
         val failures = if (manual) before.coerceAtLeast(1) else before + 1
         val asked = (retryAfterSec ?: 0).coerceIn(0, MAX_HOLD_MS / 1000) * 1000
-        val wait = maxOf(if (slow) slowMs(failures) else delayMs(failures), asked, if (h.slow == slow) remainingMs(h, nowMs) else 0)
+        val left = remainingMs(h, nowMs)
+        val own = if (slow) slowMs(failures) else delayMs(failures)
+        val wait = when {
+            !manual || left == 0L -> maxOf(own, asked, if (h.slow == slow) left else 0)
+            h.slow == slow -> maxOf(left, asked)
+            else -> maxOf(minOf(left, own), asked)
+        }
         return SummaryHold(nowMs + wait, failures, nowMs, slow)
     }
 

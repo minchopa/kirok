@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/Stopthinkingman/kirok/bridge/internal/backup"
 	"github.com/Stopthinkingman/kirok/bridge/internal/config"
@@ -33,6 +35,23 @@ func openLibrary(cfg *config.Config) (*library.Store, *webAuth) {
 	}
 	log.Printf("web: disabled: %s", safefs.Reason(err))
 	return nil, nil
+}
+
+// TidyTrash empties the web library's trash of what is past its time, until ctx ends.
+func (s *Server) TidyTrash(ctx context.Context) {
+	if s.library == nil {
+		return
+	}
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		s.library.Expire()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func openReadable(cfg *config.Config) *readable.Store {

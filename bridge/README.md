@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.10.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.10.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.10.1 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.10.1" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 

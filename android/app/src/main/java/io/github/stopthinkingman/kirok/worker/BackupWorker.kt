@@ -156,6 +156,8 @@ class RestoreAudioWorker(context: Context, params: WorkerParameters) : Coroutine
             }
             if (runner.relinkFromStaged(p)) continue
             if (devicePass && runCatching { runner.relinkFromDevice(p) }.getOrDefault(false)) continue
+            var fromDrive = false
+            var otherKey = false
             // Drive source (before the PC source): works for restore-only connected devices (gdrive_enabled off).
             if (drive) {
                 if (io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(applicationContext)) { waitingForWifi = true; break }
@@ -176,17 +178,18 @@ class RestoreAudioWorker(context: Context, params: WorkerParameters) : Coroutine
                     } catch (e: Exception) {
                         return Result.retry()
                     }
-                    if (ok) runner.relinkFromStaged(p)
-                    continue
+                    fromDrive = ok && runner.relinkFromStaged(p)
                 }
-                if (choice.otherKey) { otherKeySkipped++; continue }
+                otherKey = choice.otherKey
             }
+            if (!DriveRestoreRules.asksPc(fromDrive)) continue
+            if (otherKey) otherKeySkipped++
             if (!download || !s.bridgeConfigured || !s.bridgeCapabilities.backupAudio) continue
             if (io.github.stopthinkingman.kirok.util.NetworkGate.isMetered(applicationContext)) { waitingForWifi = true; break }
             if (applicationContext.filesDir.usableSpace < io.github.stopthinkingman.kirok.data.imports.ImportRules.MIN_FREE_BYTES + p.size) break
             try {
                 runner.client(s).downloadAudio(p.sha, java.io.File(runner.restoreAudioDir, p.sha))
-                runner.relinkFromStaged(p)
+                if (runner.relinkFromStaged(p) && otherKey) otherKeySkipped--
             } catch (e: CancellationException) {
                 throw e
             } catch (e: BridgeException.Api) {

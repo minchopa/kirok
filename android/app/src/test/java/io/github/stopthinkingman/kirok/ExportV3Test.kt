@@ -139,4 +139,34 @@ class ExportV3Test {
         assertFalse(hundred.truncated)
         assertTrue(hundred.pageCount in 80..140)
     }
+
+    private fun corrected(vararg e: TranscriptEditEntity): ExportInput {
+        val t = Transcript("안녕 하세요 네 알겠습니다", listOf(
+            TranscriptWord("안녕", 0, 500, "speaker_1"), TranscriptWord("하세요", 500, 1_000, "speaker_1"),
+            TranscriptWord("네", 2_000, 2_500, "speaker_2"), TranscriptWord("알겠습니다", 2_500, 3_000, "speaker_2"),
+        ), diarized = true)
+        val eff = EffectiveTranscript.build(t, e.toList())
+        // As the detail screen hands it over.
+        return ExportInput("통화", null, 3_000, null, null, EffectiveTranscript.toTranscript(t, eff), utterances = eff)
+    }
+
+    @Test fun subtitlesAfterACorrectedUtteranceStayInPlace() {
+        for ((edit, texts) in listOf(
+            TranscriptEditEntity(1, 0, "안녕하세요!", null) to listOf("안녕하세요!", "네 알겠습니다"),
+            TranscriptEditEntity(1, 2, "넵", null) to listOf("안녕 하세요", "넵"),
+            TranscriptEditEntity(1, 2, null, "speaker_1") to listOf("안녕 하세요", "네 알겠습니다"),
+        )) {
+            val i = corrected(edit)
+            val cues = SrtFormatter.parse(SrtFormatter.build(i.transcript!!, i.utterances, i.aliases, speakerNames = false)!!)!!
+            assertEquals(texts, cues.map { it.text })
+            assertEquals(listOf(0L, 2_000L), cues.map { it.startMs })
+        }
+    }
+
+    @Test fun anUtteranceGivenToAnotherSpeakerStaysALineOfItsOwn() {
+        val i = corrected(TranscriptEditEntity(1, 2, null, "speaker_1"))
+        val o = ExportOptions(scope = ExportScope.TRANSCRIPT)
+        for (text in listOf(ExportFormatter.markdown(i, o), ExportFormatter.plainText(i, o)))
+            assertEquals(listOf("안녕 하세요", "네 알겠습니다"), text.lines().filter { "[00:0" in it }.map { it.substringAfterLast("] ").substringAfter(": ") })
+    }
 }

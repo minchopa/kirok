@@ -379,15 +379,14 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
                     try {
                         val s = repo.current()
                         val client = DriveClient(g.http, g.driveAuth)
-                        val failed = withContext(Dispatchers.IO) {
+                        WorkScheduler.cancelDriveBackup(context)
+                        val failed = g.backup.deleteDriveBackups {
                             if (kind == "own") {
-                                val mine = (client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveReadable.FILE_Q)).filter { it.appProperties[DriveBackup.APP_DEVICE] == s.backupDeviceId }
-                                DriveBackup.deleteEach(mine.map { it.id }) { client.delete(it) }
+                                (client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveReadable.FILE_Q)).filter { it.appProperties[DriveBackup.APP_DEVICE] == s.backupDeviceId }.map { it.id }
                             } else {
-                                val all = client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveBackup.AUDIO_Q) +
+                                (client.list(DriveBackup.ARCHIVE_Q) + client.list(DriveBackup.AUDIO_Q) +
                                     client.list(DriveBackup.AUDIO_ROOT_Q) + client.list(DriveReadable.FILE_Q) + client.list(DriveReadable.FOLDER_Q) +
-                                    client.list(DriveBackup.ROOT_Q)
-                                DriveBackup.deleteEach(all.map { it.id }) { client.delete(it) }
+                                    client.list(DriveBackup.ROOT_Q)).map { it.id }
                             }
                         }
                         if (failed > 0) {
@@ -406,7 +405,8 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     drivePasswordAction?.let { action ->
         PasswordSheet(
             title = "Google Drive 백업 암호",
-            note = "Google Drive에 저장되는 백업을 암호로 보호합니다. 이 기기에만 저장되고, 암호를 잊으면 복원할 수 없습니다.",
+            note = "Google Drive에 저장되는 백업을 암호로 보호합니다. 이 기기에만 저장되고, 암호를 잊으면 복원할 수 없습니다." +
+                if (settings.gdrivePlainOk) " 이미 암호 없이 올린 백업은 Drive에 그대로 남습니다. 지우려면 'Drive 백업 삭제'를 누르세요." else "",
             onDismiss = { drivePasswordAction = null },
         ) { password ->
             drivePasswordAction = null

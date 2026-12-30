@@ -105,6 +105,7 @@ class VoiceBook(
     /**
      * Adds the voice of a speaker that was just matched to [profileId] on its own, when [VoiceAutoLearn] allows it.
      * Only a name the app gave: a name stored before that was written down counts as the user's, which confirms no voice.
+     * Not from an imported file: it may be a call that nothing marks as one.
      * [segments]: how many voice segments were compared with each other (handed over, not stored).
      * [unchanged]: transcript and speaker corrections are still those the vector was computed from.
      */
@@ -114,7 +115,7 @@ class VoiceBook(
         if (!enabled() || !autoEnabled() || !unchanged()) return@run false
         val linked = sql.long(
             "SELECT COUNT(*) FROM speaker_aliases a JOIN recordings r ON r.id = a.recordingId " +
-                "WHERE a.recordingId = ? AND a.speaker = ? AND a.origin = 'voice' AND a.byApp = 1 AND a.profileId = ? AND r.deletedAtMs IS NULL",
+                "WHERE a.recordingId = ? AND a.speaker = ? AND a.origin = 'voice' AND a.byApp = 1 AND a.profileId = ? AND r.deletedAtMs IS NULL AND r.source NOT IN ('CALL', 'IMPORTED')",
             listOf(recordingId, speaker, profileId),
         )
         val sv = speakerVoice(recordingId, speaker)

@@ -241,7 +241,7 @@ object SummaryParser {
         val type = RecordingType.fromWire(str(obj["type"]))?.takeIf { it != RecordingType.AUTO } ?: fallbackType
         val summary = str(obj["summary"]) ?: str(obj["overview"]) ?: ""
         val title = str(obj["title"])?.takeIf { it.isNotBlank() }
-            ?: summary.lineSequence().firstOrNull()?.take(40)
+            ?: summary.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(40)
             ?: "제목 없음"
         if (summary.isBlank() && obj.keys.none { k -> RecordingType.entries.any { k == it.wire || k == "${it.wire}_details" } || k == "sections" || k == "custom_details" }) {
             throw SummaryParseException("요약 본문(summary)이 비어 있습니다")

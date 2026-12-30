@@ -471,4 +471,14 @@ class VoiceBookTest {
         assertEquals(0L, all() + db.count("SELECT COUNT(*) FROM voice_profiles"))
         scope.cancel()
     }
+
+    /** An imported file may be a call nobody marked as one. The user may still confirm its voice. */
+    @Test fun aFileFromElsewhereAddsNothingOnItsOwn() {
+        profile(1, "가람")
+        for ((rid, source) in listOf(1L to "IMPORTED", 2L to "CALL", 3L to "RECORDED")) {
+            voice(rid, "A", vec(0.93, rid / 100.0), channel = "mic")
+            db.exec("UPDATE recordings SET source = ? WHERE id = ?", listOf(source, rid))
+        }
+        assertFalse(learn(1)); assertFalse(learn(2)); assertTrue(learn(3))
+    }
 }

@@ -43,7 +43,7 @@ commands:
 Run "kirok-bridge <command> -h" for command flags.
 `
 
-var Version = "0.10.0"
+var Version = "0.10.1"
 
 func main() {
 	if Version != "" {
@@ -138,6 +138,7 @@ func cmdServe(args []string) error {
 	defer api.Close()
 	api.SeedHealth(health)
 	api.AllowProviderOrder(*cfgPath)
+	go api.TidyTrash(ctx)
 	srv := &http.Server{
 		// Requests inherit the signal context so an in-flight /v1/ask is
 		// cancelled (and its CLI cleaned up) on shutdown.

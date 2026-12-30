@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go.yaml.in/yaml/v3"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -215,5 +217,109 @@ func TestPublicNames(t *testing.T) {
 	defer none.Close()
 	if got := none.PublicNames(); got == nil || len(got) != 0 {
 		t.Fatal(got)
+	}
+}
+
+// Only the header was edited, as a tag is added in a notes app. The note stays
+// as it is and the new summary goes beside it.
+func TestMarkdownHeaderEdit(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		dir := t.TempDir()
+		r := sample()
+		r.Provider, r.Meta.DurationSec, r.Meta.RecordedAt = "claude", 5400, "2026-12-30T10:00:00+09:00"
+		deliver := func(word string) {
+			t.Helper()
+			r.Result = json.RawMessage(strings.Replace(string(sample().Result), "overview", word, 1))
+			if err := (markdown{dir}).Deliver(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func() (all []string) {
+			files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+			for _, f := range files {
+				b, _ := os.ReadFile(f)
+				all = append(all, string(b))
+			}
+			return all
+		}
+		// As written by a bridge before 0.10.1.
+		old := func() {
+			if !legacy {
+				return
+			}
+			files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+			b, _ := os.ReadFile(files[0])
+			_ = os.WriteFile(files[0], []byte(regexp.MustCompile(`(?m)^kirok_head_sha: .*\n`).ReplaceAllString(string(b), "")), 0o600)
+		}
+		deliver("one")
+		old()
+		deliver("two")
+		if all := read(); len(all) != 1 || !strings.Contains(all[0], "two") {
+			t.Fatalf("legacy %v: untouched note not replaced: %d", legacy, len(all))
+		}
+		old()
+		files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+		note := files[0]
+		b, _ := os.ReadFile(note)
+		for _, edit := range [][2]string{{"tags:\n", "tags:\n    - mytag\n"}, {"---\n", "---\nmine: 1\n"}, {"---\n", "---\nstatus: done\n"}, {"---\n", "---\nstatus: failed\n"}, {"---\n", "---\nmine: null\n"}, {"title: ", "title: my "}, {"duration_min: 90", "duration_min: 91"}, {"provider: claude\n", ""}} {
+			files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+			for _, f := range files {
+				_ = os.Remove(f)
+			}
+			edited := strings.Replace(string(b), edit[0], edit[1], 1)
+			if edited == string(b) {
+				t.Fatalf("%q is not in\n%s", edit[0], b)
+			}
+			_ = os.WriteFile(note, []byte(edited), 0o600)
+			deliver("three")
+			deliver("four")
+			all := read()
+			if len(all) != 2 || (all[0] != edited && all[1] != edited) || !strings.Contains(all[0]+all[1], "four") || strings.Contains(all[0]+all[1], "three") {
+				t.Errorf("legacy %v, %q: %d notes", legacy, edit[1], len(all))
+			}
+		}
+	}
+}
+
+// A note without the hash that another program only wrote down differently is
+// not an edited one.
+func TestMarkdownHeaderReformatted(t *testing.T) {
+	r := sample()
+	r.Provider, r.Meta.DurationSec, r.Meta.RecordedAt = "claude", 5400, "2026-12-30T10:00:00+09:00"
+	next := noteHeader(r, render(r))
+	b, _ := yaml.Marshal(next)
+	same := string(b)
+	for _, edit := range [][2]string{
+		{"", ""},
+		{"duration_min: 90", "duration_min: 90.0"},
+		{`recorded_at: "2026-12-30T10:00:00+09:00"`, "recorded_at: 2026-12-30T01:00:00Z"},
+		{"    - kirok\n    - memo\n", "    - memo\n    - kirok\n"},
+		{"tags:\n    - kirok\n    - memo\n", "tags: [memo, kirok]\n"},
+		{"provider: claude", `provider: "claude"`},
+	} {
+		if !strings.Contains(same, edit[0]) {
+			t.Fatalf("%q is not in\n%s", edit[0], same)
+		}
+		raw := strings.Replace(same, edit[0], edit[1], 1)
+		var meta obj
+		if err := yaml.Unmarshal([]byte(raw), &meta); err != nil {
+			t.Fatal(err)
+		}
+		if headerEdited(raw, meta, next) {
+			t.Errorf("%q", edit[1])
+		}
+	}
+}
+
+// Follow-up files from before the hash: finishing a failed one still replaces it.
+func TestDraftsHeaderEdit(t *testing.T) {
+	head := func(status, tool string) obj {
+		return obj{"kirok_followup_of": "a", "template": "memo", "status": status, "tool": tool, "recorded_at": ""}
+	}
+	if headerEdited("", head("failed", "claude"), head("done", "claude")) {
+		t.Error("status")
+	}
+	if !headerEdited("", head("done", "claude"), head("done", "codex")) || !headerEdited("", head("mine", "claude"), head("done", "claude")) {
+		t.Error("edited")
 	}
 }

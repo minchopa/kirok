@@ -188,8 +188,8 @@ func TestTodoConflictCheckedAgain(t *testing.T) {
 	}
 }
 
-// Unchecked again while the phone applied the check: the phone's value is the
-// new base, and the edit on disk is what the phone gets.
+// Unchecked again while the phone applied the check: the mark stays the
+// first one, and the edit on disk is what the phone gets.
 func TestTodoDuringSync(t *testing.T) {
 	for _, order := range []string{"uncheck before put", "uncheck after put"} {
 		s := newStore(t)
@@ -206,10 +206,10 @@ func TestTodoDuringSync(t *testing.T) {
 			t.Fatal(order, err)
 		}
 		_, edits, _ := s.Sync(dev)
-		if len(edits) != 1 || edits[0].Base["todo:"+todoA] != "1" || edits[0].Set.Todos[todoA] || v.Edit.Set.Todos[todoA] {
+		if len(edits) != 1 || edits[0].Base["todo:"+todoA] != "0" || edits[0].Set.Todos[todoA] || v.Edit.Set.Todos[todoA] {
 			t.Errorf("%s: %+v", order, edits[0])
 		}
-		// The first edit, whose checks the history holds, was not written into.
+		// The first edit was not written into.
 		if !first.Set.Todos[todoA] {
 			t.Errorf("%s: the earlier edit changed", order)
 		}

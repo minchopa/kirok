@@ -263,14 +263,17 @@ class RecorderService : Service() {
     // ---- user actions
 
     private fun userPause() {
+        if (stopRequested) return
         synchronized(policy) { policy.userPause(now()) }
         publishPause(null)
         persistState(RecorderSessionEntity.STATE_PAUSED)
     }
 
     private fun userResume() {
+        if (stopRequested) return
         val ok = synchronized(policy) { policy.userResume(now()) }
         if (!ok) { _state.update { it.copy(message = CALL_RESUME_MESSAGE) }; return }
+        runCatching { graph.playback.pause() }
         _state.update { it.copy(status = Status.RECORDING, pausedReason = null, message = null) }
         persistState(RecorderSessionEntity.STATE_RECORDING)
         updateNotification()
@@ -299,6 +302,8 @@ class RecorderService : Service() {
     }
 
     private fun handle(action: InterruptionPolicy.Action) {
+        // It is being saved: a call now changes nothing any more.
+        if (stopRequested) return
         when (action) {
             is InterruptionPolicy.Action.AutoPause -> {
                 mark(action.label, MomentEntity.ORIGIN_AUTO)
@@ -307,6 +312,7 @@ class RecorderService : Service() {
                 alert(action.label)
             }
             is InterruptionPolicy.Action.AutoResume -> {
+                runCatching { graph.playback.pause() }
                 mark(action.label, MomentEntity.ORIGIN_AUTO)
                 _state.update { it.copy(status = Status.RECORDING, pausedReason = null) }
                 persistState(RecorderSessionEntity.STATE_RECORDING)
@@ -326,8 +332,13 @@ class RecorderService : Service() {
         val id = session?.id ?: return
         val samples = feeder.encodedSamples
         scope.launch {
-            val dao = graph.db.recorderSessions()
-            dao.get(id)?.let { dao.update(it.copy(state = state, sampleCount = samples, updatedAtMs = System.currentTimeMillis())) }
+            // Only for a recovery: the recording goes on without it. The lock keeps it from writing over what the finalizer wrote.
+            runCatching {
+                RecorderRecovery.lock.withLock {
+                    val dao = graph.db.recorderSessions()
+                    if (!stopRequested) dao.get(id)?.let { dao.update(it.copy(state = state, sampleCount = samples, updatedAtMs = System.currentTimeMillis())) }
+                }
+            }
         }
     }
 

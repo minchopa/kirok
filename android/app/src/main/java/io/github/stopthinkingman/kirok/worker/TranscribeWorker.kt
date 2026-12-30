@@ -180,7 +180,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
         if (rec.durationMs > (client.caps.maxAudioMs ?: Long.MAX_VALUE)) return needsAction(rec, s, MAI_TOO_LONG)
         // A stale negative capability is refreshed by the live health check before every local POST.
-        client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED }?.let { return needsAction(rec, s, it) }
+        client.notReadyReason(s)?.takeUnless { it == LOCAL_DISABLED || rec.interactionId?.let { ref -> (client as? io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine)?.canGoOn(ref) } == true }?.let { return needsAction(rec, s, it) }
         // Before anything is claimed: the row stays as it is, and recordings for other engines go first.
         if (engine == SttEngineId.ON_DEVICE && busy()) {
             if (DiarizeStep.HEAVY.isLocked) sayWaiting(id)

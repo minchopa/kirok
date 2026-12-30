@@ -155,4 +155,16 @@ class ReportCodesTest {
         for (id in all) assertEquals(id, ReportCodes.model(id).wire)
         for (id in listOf("", "Gemini-Transcribe-1", "my-model")) assertEquals(ReportModel.CUSTOM, ReportCodes.model(id))
     }
+
+    /** Not every 400 is about the sound. */
+    @Test fun whatTheUserIsToldOfA400() {
+        fun said(body: String) = io.github.stopthinkingman.kirok.network.gemini.GeminiException.Http(400, "m", ReportCodes.gemini(400, body)).messageKo
+        val key = said("""{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}""")
+        assertTrue(key, "API 키" in key)
+        val pay = said("""{"error":{"code":"payment_required"}}""")
+        assertTrue(pay, "결제" in pay)
+        val state = said("""{"error":{"code":"failed_precondition"}}""")
+        assertTrue(state, "손상" !in state && "결제" in state)
+        assertTrue("손상" in said("""{"error":{"code":"invalid_request"}}"""))
+    }
 }

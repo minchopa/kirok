@@ -186,4 +186,11 @@ class DriveRestoreTest {
         assertFalse(File(dir, "$sha.gdrive.part").exists())
         assertEquals(emptyList<String>(), dir.list().orEmpty().toList())
     }
+
+    /** The PC may have what Google Drive has only under another password, or damaged. */
+    @Test
+    fun thePcIsAskedWhenDriveDidNotHelp() {
+        assertFalse(DriveRestoreRules.asksPc(restoredFromDrive = true))
+        assertTrue(DriveRestoreRules.asksPc(restoredFromDrive = false))
+    }
 }

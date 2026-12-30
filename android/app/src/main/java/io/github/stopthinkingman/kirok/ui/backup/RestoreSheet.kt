@@ -45,7 +45,9 @@ import io.github.stopthinkingman.kirok.ui.components.GtTextField
 import io.github.stopthinkingman.kirok.ui.components.Tone
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Where a restore is being opened from (file picker URI or a downloaded Drive file). */
@@ -132,9 +134,13 @@ class RestoreController(private val context: Context, private val scope: Corouti
         state = RestoreState.Working("복원하는 중… 앱을 닫지 마세요")
         try {
             val applied = runner.apply(p.staged, RestoreEngine.Options(reviveDeleted = revive, importSettings = importSettings && p.preview.emptyDevice), continueSet)
-            if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runner.placeholders().isNotEmpty() }) WorkScheduler.enqueueRestoreAudio(context, download = downloadAudio)
+            if (withContext(Dispatchers.IO) { runCatching { runner.pruneRestoreAudio() }; runner.placeholders().isNotEmpty() }) WorkScheduler.enqueueRestoreAudio(context, download = downloadAudio)
             state = RestoreState.Done(applied, downloadAudio, p.staged.fromDrive)
-        } catch (e: Exception) { fail(e) }
+        } catch (e: Exception) {
+            fail(e)
+            // Its audio is no use any more. The rest stays for the next start, which may have to finish it.
+            withContext(Dispatchers.IO) { runCatching { runner.pruneRestoreAudio() } }
+        }
     }
 
     fun dismiss() {

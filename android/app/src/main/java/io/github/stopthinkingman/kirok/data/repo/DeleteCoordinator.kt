@@ -10,9 +10,11 @@ import io.github.stopthinkingman.kirok.worker.Notifications
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import io.github.stopthinkingman.kirok.graph
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One delete action shown as "N개 삭제됨 · 실행 취소". */
 data class DeletedBatch(val ids: List<Long>, val blockedInProgress: Int, val label: String)
@@ -62,6 +64,12 @@ class DeleteCoordinator(
     /** The web brought them back: what follows an undo. */
     suspend fun restoredOnWeb(ids: Collection<Long>) = cameBack(ids.mapNotNull { repo.get(it) }.filter { it.deletedAtMs == null })
 
+    /** The web deleted them: nothing here shows or plays them any more. */
+    suspend fun deletedOnWeb(ids: Collection<Long>) {
+        ids.forEach { Notifications.cancelFor(context, it) }
+        withContext(Dispatchers.Main) { context.graph.playback.closeIf(ids) }
+    }
+
     suspend fun purgeNow(ids: Collection<Long>) = cleanup(repo.deleter.purge(ids))
 
     /** After 30 days. */
@@ -78,6 +86,7 @@ class DeleteCoordinator(
     }
 
     private suspend fun cleanup(purged: List<RecordingEntity>) {
+        purged.forEach { Notifications.cancelFor(context, it.id) }
         val checks = context.getSharedPreferences("todo_checks", Context.MODE_PRIVATE).edit()
         purged.forEach { checks.remove("rec-${it.id}") }
         checks.apply()

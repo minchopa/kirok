@@ -195,4 +195,12 @@ class VoiceLearnRulesTest {
         assertFalse(VoiceLearnRules.sameSample(a, floatArrayOf(0.3f, 0.2f, 0.1f)))
         assertFalse(VoiceLearnRules.sameSample(a, floatArrayOf(0.1f, 0.2f)))
     }
+
+    /** The AI took the other one for me: the chip would offer my own voice under the partner's name. */
+    @Test fun aGuessOfTheAiIsNotMe() {
+        val guess = SpeakerState("S1", "나", null, VoiceMatcher.DECISION_NONE, null, guessed = true)
+        assertNull(chip(speakers = listOf(guess, other)))
+        // My voice was found there as well.
+        assertNotNull(chip(speakers = listOf(guess.copy(decision = VoiceMatcher.DECISION_CANDIDATE, matchedProfileId = 1L), other)))
+    }
 }

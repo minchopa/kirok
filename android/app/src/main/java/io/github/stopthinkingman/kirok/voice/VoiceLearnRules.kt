@@ -176,11 +176,12 @@ object VoiceLearnRules {
 
     /**
      * Me: alias linked to my profile, alias equal to my name, or my profile matched — a candidate is enough because
-     * my enrollment is usually from the mic, not a call, and cross-channel matches never become automatic.
+     * my enrollment is usually from the mic, not a call, and cross-channel matches never become automatic. A name the AI only
+     * guessed says nothing.
      */
     fun isSelf(s: SpeakerState, selfProfileIds: Set<Long>, selfNames: Set<String>): Boolean =
         (s.aliasProfileId != null && s.aliasProfileId in selfProfileIds) ||
-            (s.alias.isNotBlank() && s.alias.trim() in selfNames) ||
+            (!s.guessed && s.alias.isNotBlank() && s.alias.trim() in selfNames) ||
             (s.matchedProfileId != null && s.matchedProfileId in selfProfileIds &&
                 (s.decision == VoiceMatcher.DECISION_AUTO || s.decision == VoiceMatcher.DECISION_CANDIDATE))
 

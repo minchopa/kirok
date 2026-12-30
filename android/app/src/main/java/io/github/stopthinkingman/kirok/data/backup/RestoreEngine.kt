@@ -21,6 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -215,7 +216,7 @@ class RestoreEngine(
                         }
                         val next = RestoreMerger.fill(local, normalized, revive)
                         updateRecording(next)
-                        TombstoneTables.PURGED.forEach { t -> sql.exec("DELETE FROM `$t` WHERE recordingId = ?", listOf(local.id)) }
+                        (TombstoneTables.PURGED - RestoreMerger.KEEP_ROWS.keys).forEach { t -> sql.exec("DELETE FROM `$t` WHERE recordingId = ?", listOf(local.id)) }
                         // An open budget reservation of the local row is given back (§6.3).
                         sql.exec("DELETE FROM cost_ledger WHERE recordingId = ? AND interactionId IS NULL", listOf(local.id))
                         remap.recordings[oldId] = local.id
@@ -280,6 +281,9 @@ class RestoreEngine(
             val rows = unit.children[table].orEmpty()
             val cap = if (table == "summaries") SummaryEntity.MAX_PER_RECORDING else BackupFormat.MAX_CHILD_ROWS
             val seenKeys = HashSet<String>()
+            val same = RestoreMerger.KEEP_ROWS[table]
+            val here = if (same == null) emptySet() else
+                sql.query("SELECT ${same.joinToString { "`$it`" }} FROM `$table` WHERE recordingId = ?", listOf(recordingId)).map { r -> same.map { r[it]?.toString() } }.toSet()
             var n = 0
             for (raw in rows) {
                 if (n >= cap) break
@@ -292,6 +296,7 @@ class RestoreEngine(
                     else -> null
                 }
                 if (uniq != null && !seenKeys.add(uniq)) continue
+                if (same != null && same.map { (o[it] as? JsonPrimitive)?.contentOrNull } in here) continue
                 if (table == "summaries") {
                     o = RestoreNormalizer.summary(o)
                     o.str("templateKey")?.let { o = o.with("templateKey" to remapKey(it)) }
@@ -524,7 +529,7 @@ class RestoreEngine(
             messages.subList(0, i).lastOrNull { it.str("role") == "user" }?.long("id")?.let { drop += it }
         }
         val kept = messages.filter { (it.long("id") ?: -1L) !in drop }
-        if (kept.isEmpty()) return true
+        if (kept.isEmpty() || threadIsHere(t.thread, kept)) return true
         val threadId = insertRow("ask_threads", t.thread.with("scopeJson" to scope))
         if (threadId <= 0) return false
         val msgIds = HashMap<Long, Long>()
@@ -541,6 +546,16 @@ class RestoreEngine(
             insertRow("ask_thread_sources", s.with("messageId" to mid, "recordingId" to rid), keepId = false)
         }
         return true
+    }
+
+    /** Restored before, and maybe gone on since: every message of the backup is in one thread here. */
+    private fun threadIsHere(thread: JsonObject, kept: List<JsonObject>): Boolean {
+        fun key(role: Any?, text: Any?, at: Any?) = Triple(role?.toString(), text?.toString(), at?.toString())
+        val wanted = kept.map { key(it.str("role"), it.str("text"), it.long("createdAtMs")) }
+        return sql.query("SELECT id FROM ask_threads WHERE createdAtMs = ?", listOf(thread.long("createdAtMs"))).any { t ->
+            sql.query("SELECT role, text, createdAtMs FROM ask_thread_messages WHERE threadId = ?", listOf(t["id"]))
+                .map { key(it["role"], it["text"], it["createdAtMs"]) }.toSet().containsAll(wanted)
+        }
     }
 
     // ---- commit mark, photo moves and interruption recovery (§6.4)

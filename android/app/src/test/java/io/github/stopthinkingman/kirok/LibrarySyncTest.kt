@@ -46,8 +46,15 @@ class LibrarySyncTest {
         /** The phone is gone before the answer arrives. */
         var cut = false
         var onAnswer: () -> Boolean = { true }
+        var onPut: () -> Unit = {}
+        /** As bridge 0.10.1: a purge made from the trash ends when the restored recording arrives. */
+        var refuses = false
         override suspend fun library() = LibraryClient.Remote(docs.mapValues { Hashing.sha256Hex(it.value) }, edits.toList())
-        override suspend fun putDoc(uid: String, body: ByteArray, sha: String) { assertEquals(sha, ReadableSet.sha(body)); docs[uid] = body.decodeToString(); log += "put $uid" }
+        override suspend fun putDoc(uid: String, body: ByteArray, sha: String) { onPut(); assertEquals(sha, ReadableSet.sha(body))
+            val was = docs[uid]?.let { doc(uid).trashed }
+            docs[uid] = body.decodeToString()
+            if (refuses && was == true && !doc(uid).trashed) edits.removeAll { it.uid == uid && it.action in setOf(WebEdit.TRASH, WebEdit.PURGE) }
+            log += "put $uid" }
         override suspend fun deleteDoc(uid: String) { docs.remove(uid); edits.removeAll { it.uid == uid }; log += "delete $uid" }
         override suspend fun answer(id: String, a: EditAnswer): Boolean {
             if (cut) throw java.io.IOException("cut")
@@ -352,6 +359,131 @@ class LibrarySyncTest {
         edit(4, action = WebEdit.PURGE, n = 5)
         round()
         assertEquals("applied", bridge.answers.last { it.first.endsWith("5") }.second.outcome)
+    }
+
+    @Test fun whatTheWebDeletedIsToldToTheApp() = runBlocking {
+        (1L..4L).forEach { rec(it) }
+        round()
+        edit(1, action = WebEdit.TRASH, n = 1)
+        edit(2, action = WebEdit.PURGE, n = 2)
+        edit(3, WebEdit.Values(note = "메모"), n = 3)
+        db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 4")
+        val e = edits
+        round(e)
+        assertEquals("their notifications and playback end", setOf(1L, 2L), e.hidden)
+    }
+
+    private fun bringBack() = db.exec("UPDATE recordings SET deletedAtMs = NULL WHERE id = 1")
+    private fun inTrash() = runBlocking {
+        rec(1)
+        db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 1")
+        round()
+        assertTrue(bridge.doc(uid(1)).trashed)
+        bringBack()
+    }
+    private fun assertKept(why: String) {
+        assertEquals(why, "rejected" to WebEdits.BACK, last().outcome to last().reason)
+        assertNull(why, text("SELECT deletedAtMs FROM recordings"))
+        assertNotEquals(why, null, text("SELECT transcriptText FROM recordings"))
+    }
+
+    @Test fun broughtBackOnThePhoneAndPurgedOnTheWebDuringTheRound() = runBlocking {
+        inTrash()
+        // The web still shows the trash while the restored recording is on its way.
+        bridge.onPut = { bridge.onPut = {}; edit(1, action = WebEdit.PURGE) }
+        round()
+        assertFalse(bridge.doc(uid(1)).trashed)
+        // Not answered at once, and the recording is changed and sent again before it is.
+        db.exec("UPDATE recordings SET state = 'SUMMARIZING', userNote = '고침' WHERE id = 1")
+        round()
+        assertEquals(1, bridge.edits.size)
+        db.exec("UPDATE recordings SET state = 'DONE' WHERE id = 1")
+        round()
+        assertKept("purge")
+        // Once the web has seen it as restored, it can be deleted for good there.
+        round()
+        edit(1, action = WebEdit.PURGE, n = 2)
+        round()
+        assertEquals("applied" to "삭제됨", last().outcome to text("SELECT stateReason FROM recordings"))
+    }
+
+    @Test fun broughtBackOnThePhoneAndSendingItFailed() = runBlocking {
+        for (action in listOf(WebEdit.PURGE, WebEdit.TRASH)) {
+            db.exec("DELETE FROM summaries"); db.exec("DELETE FROM recordings"); bridge.docs.clear()
+            inTrash()
+            bridge.onPut = { throw java.io.IOException("cut") }
+            repeat(2) { assertTrue(runCatching { round() }.isFailure) }
+            bridge.onPut = {}
+            edit(1, action = action)
+            round()
+            assertKept(action)
+            assertFalse(bridge.doc(uid(1)).trashed)
+        }
+    }
+
+    @Test fun broughtBackRightAfterTheWebDeletedIt() = runBlocking {
+        rec(1)
+        round()
+        edit(1, action = WebEdit.TRASH)
+        // Hidden by the edit, and brought back before the documents are made. The web purges before the answer arrives.
+        var scans = 0
+        bridge.onAnswer = { edit(1, action = WebEdit.PURGE, rev = 2); false }
+        LibrarySync(db, bridge, edits, { if (++scans == 2) bringBack(); LibraryScan(db, DocSamples.DEVICE, excluded) }, File(tmp.root, "library/web.json")).round()
+        assertFalse(bridge.doc(uid(1)).trashed)
+        bridge.onAnswer = { true }
+        round()
+        assertKept("purge")
+    }
+
+    /**
+     * The phone and the web act at every point of a round, and connections break. The note counts how often the recording was
+     * brought back on the phone, so the document tells which of these the web had seen when it asked for the purge.
+     */
+    @Test fun inWhateverOrderWhatWasBroughtBackIsNotWiped() = runBlocking {
+        var wiped = 0
+        val seeds = 400
+        for (seed in 0 until seeds) {
+            val rnd = kotlin.random.Random(seed)
+            bridge.refuses = seed % 2 == 1
+            db.exec("DELETE FROM library_edits"); db.exec("DELETE FROM summaries"); db.exec("DELETE FROM recordings")
+            bridge.docs.clear(); bridge.edits.clear(); File(tmp.root, "library/web.json").delete()
+            rec(1, note = "0")
+            var back = 0; var backLast = false; var seen = -1; var edit = 0; val steps = mutableListOf<String>()
+            fun hidden() = text("SELECT deletedAtMs FROM recordings") != null
+            fun act() {
+                if (text("SELECT stateReason FROM recordings") == "삭제됨") return
+                val doc = bridge.docs[uid(1)]?.let { bridge.doc(uid(1)) }
+                val e = bridge.edits.singleOrNull()
+                val trashed = when (e?.action) { null, "" -> doc?.trashed; WebEdit.RESTORE -> false; else -> true }
+                fun ask(action: String) { steps += "web $action"; edit(1, action = action, n = e?.id?.toInt(16) ?: (seed * 100 + ++edit), rev = (e?.rev ?: 0) + 1) }
+                when (rnd.nextInt(6)) {
+                    0 -> if (hidden()) { steps += "back"; backLast = true; db.exec("UPDATE recordings SET deletedAtMs = NULL, userNote = ?", listOf("${++back}")) }
+                    1 -> if (!hidden() && rnd.nextInt(3) == 0) { steps += "delete"; backLast = false; db.exec("UPDATE recordings SET deletedAtMs = 5") }
+                    2 -> if (trashed == false) ask(WebEdit.TRASH)
+                    3, 4 -> if (trashed == true && e?.action != WebEdit.PURGE) { seen = doc!!.note.toInt(); ask(WebEdit.PURGE) }
+                    5 -> if (trashed == true && rnd.nextInt(3) == 0) ask(WebEdit.RESTORE)
+                }
+            }
+            fun broken() { act(); if (rnd.nextInt(5) == 0) { steps += "cut"; throw java.io.IOException("cut") } }
+            bridge.onPut = { broken() }
+            bridge.onAnswer = {
+                val asked = bridge.edits.singleOrNull()?.rev
+                broken()
+                bridge.edits.singleOrNull()?.rev == asked
+            }
+            repeat(12) {
+                act()
+                steps += "| round, bridge ${bridge.docs[uid(1)]?.let { bridge.doc(uid(1)).let { d -> d.note + if (d.trashed) "T" else "" } }} ${bridge.edits.map { it.action + it.rev }}"
+                val e = WebEdits(db, {
+                    assertTrue("seed $seed: $steps here ${hidden()} saw $seen of $back", !backLast || seen == back)
+                    wiped++
+                    purge(it)
+                }) { now }
+                runCatching { LibrarySync(db, bridge, e, { act(); LibraryScan(db, DocSamples.DEVICE, excluded) }, File(tmp.root, "library/web.json")).round() }
+                    .exceptionOrNull()?.let { if (it !is java.io.IOException) throw it }
+            }
+        }
+        assertTrue("$wiped", wiped > 100)
     }
 
     @Test fun whatIsBeingTranscribedOrSummarizedIsNotDeletedYet() = runBlocking {

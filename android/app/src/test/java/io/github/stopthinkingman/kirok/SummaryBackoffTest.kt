@@ -136,9 +136,9 @@ class SummaryBackoffTest {
         val p = Phone().apply { pending += listOf(1, 2); default = SendOutcome.BridgeStop(null) }
         p.pass(); p.posts.clear()
         p.now += min
-        // Refused again: the automatic retry is not pushed further than one base step from now.
-        assertEquals(5 * min, p.pass(only = 2, manual = true).retryInMs)
-        assertEquals(5 * min, p.pass(only = 2, manual = true).retryInMs)
+        // Refused again: the automatic retry stays when it was.
+        assertEquals(4 * min, p.pass(only = 2, manual = true).retryInMs)
+        assertEquals(4 * min, p.pass(only = 2, manual = true).retryInMs)
         assertEquals(1, p.hold.failures)
         p.default = SendOutcome.Sent
         val r = p.pass(only = 2, manual = true)
@@ -199,5 +199,20 @@ class SummaryBackoffTest {
     @Test fun retryTimerHasItsOwnNameAndIsPausedForARestore() {
         assertFalse(WorkScheduler.SUMMARIZE_RETRY_KICK in setOf(WorkScheduler.SUMMARIZE_PENDING, WorkScheduler.SUMMARIZE_RETRY))
         assertTrue(WorkScheduler.SUMMARIZE_RETRY_KICK in WorkScheduler.RESTORE_CANCEL_WORKS)
+    }
+
+    /** The PC waits for its user, 7 hours in: a try by hand, an hour before the next one, does not put that off. */
+    @Test fun aTryByHandDoesNotPutOffTheNextOne() {
+        val hour = 60 * min
+        var h = SummaryHold()
+        for (t in listOf(0L, hour, 3 * hour)) h = SummaryBackoff.afterBridgeError(h, t, null, manual = false, slow = true)
+        assertEquals(7 * hour, h.notBeforeMs)
+        assertEquals(h.notBeforeMs, SummaryBackoff.afterBridgeError(h, 6 * hour, null, manual = true, slow = true).notBeforeMs)
+        assertEquals("only without a hold", 12 * hour, SummaryBackoff.afterBridgeError(h, 8 * hour, null, manual = true, slow = true).notBeforeMs)
+        // Another reason than before: not later than it was, and what the bridge asks for counts.
+        assertEquals(6 * hour + 5 * min, SummaryBackoff.afterBridgeError(h, 6 * hour, null, manual = true).notBeforeMs)
+        val short = SummaryBackoff.afterBridgeError(SummaryHold(), 0, null, manual = false)
+        assertEquals(short.notBeforeMs, SummaryBackoff.afterBridgeError(short, min, null, manual = true, slow = true).notBeforeMs)
+        assertEquals(min + 20 * min, SummaryBackoff.afterBridgeError(short, min, 20 * 60, manual = true).notBeforeMs)
     }
 }
