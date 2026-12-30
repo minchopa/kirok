@@ -84,7 +84,7 @@ class SttModelManager(
 
     fun isReady(id: String): Boolean {
         val spec = catalog.model(id) ?: return false
-        return downloader.isReady(id, spec.requiredFiles) && spec.requires.all { isSupportReady(it) }
+        return downloader.isReady(id, spec.requiredFiles, spec.exactBytes) && spec.requires.all { isSupportReady(it) }
     }
 
     fun stateOf(id: String): ModelState = shown[id] ?: if (isReady(id) || isSupportReady(id)) ModelState.Ready else ModelState.Absent

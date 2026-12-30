@@ -207,6 +207,7 @@ enum class ReportModel(override val wire: String) : Wire {
     WHISPER_TINY("whisper-tiny"),
     WHISPER_LARGE_V3_TURBO("whisper-large-v3-turbo"),
     NEMOTRON_3_5("nemotron-3.5-asr-streaming-0.6b"),
+    TINYASR_KO("tinyasr-ko"),
     PARAKEET_V3("parakeet-tdt-0.6b-v3"),
     PARAKEET_V2("parakeet-tdt-0.6b-v2"),
     PARAKEET_UNIFIED_EN("parakeet-unified-en-0.6b"),

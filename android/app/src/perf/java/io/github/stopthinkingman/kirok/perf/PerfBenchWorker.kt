@@ -108,7 +108,7 @@ class PerfBenchWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
     /**
      * R1 accuracy bench: transcribes every file named in `<external files>/perf-in/asr/list.txt` with each decoder
-     * (file-major, decoders alternating) through the real OnDeviceEngine (default model, diarization off) and appends
+     * (file-major, decoders alternating) through the real OnDeviceEngine (`--es model`, else the default; diarization off) and appends
      * one JSON line per (file, decoder) to `<external files>/perf/asr-results.jsonl`. Already present pairs are
      * skipped, so a stopped run continues where it stopped.
      */
@@ -122,7 +122,7 @@ class PerfBenchWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val done = if (out.isFile) out.readLines().mapNotNull {
             runCatching { org.json.JSONObject(it).let { j -> j.getString("file") + "|" + j.getString("decoder") } }.getOrNull()
         }.toHashSet() else HashSet()
-        val modelId = g.sttCatalog.defaultModelId(io.github.stopthinkingman.kirok.BuildConfig.FLAVOR).orEmpty()
+        val modelId = inputData.getString("model") ?: g.sttCatalog.defaultModelId(io.github.stopthinkingman.kirok.BuildConfig.FLAVOR).orEmpty()
         val engine = io.github.stopthinkingman.kirok.network.stt.ondevice.OnDeviceEngine(
             app, g.sttModels, modelId, io.github.stopthinkingman.kirok.BuildConfig.FLAVOR, diarizeEnabled = false,
         )
@@ -146,14 +146,15 @@ class PerfBenchWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val j = org.json.JSONObject().put("file", name).put("decoder", d).put("probe", probe)
             try {
                 val t = engine.transcribe(src, io.github.stopthinkingman.kirok.network.gemini.TranscriptionOptions(durationMs = 0), listener)
-                j.put("text", t.text)
+                j.put("text", t.text).put("words", t.words.size)
             } catch (e: Exception) {
                 j.put("error", "${e.javaClass.simpleName}: ${e.message}")
             } finally {
                 listener.jobRef?.let { runCatching { engine.deleteRemote(it) } }
                 listener.jobRef = null
             }
-            j.put("ms", SystemClock.elapsedRealtime() - t0)
+            j.put("ms", SystemClock.elapsedRealtime() - t0).put("model", modelId)
+            j.put("peakKb", File("/proc/self/status").readLines().firstOrNull { it.startsWith("VmHWM") }?.filter(Char::isDigit)?.toLongOrNull() ?: -1)
             out.appendText(j.toString() + "\n")
             PerfLog.mark("asr", "i=$i|file=$name|decoder=$d|probe=$probe|ms=${j.getLong("ms")}|err=${j.optString("error")}")
         }

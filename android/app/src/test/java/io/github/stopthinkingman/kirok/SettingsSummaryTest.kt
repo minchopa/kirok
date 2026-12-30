@@ -147,4 +147,15 @@ class SettingsSummaryTest {
         assertTrue(LicenseNotices.MIT_TEXT.contains("Copyright (c) Microsoft Corporation"))
         assertTrue(LicenseNotices.APACHE_TEXT.contains("http://www.apache.org/licenses/LICENSE-2.0"))
     }
+
+    @Test
+    fun `the app carries the whole Apache licence`() {
+        val shipped = File("src/main/assets/" + LicenseNotices.APACHE_FULL_ASSET).readText()
+        assertEquals(File("../rust/tinyasr/LICENSE").readText(), shipped)
+        val shown = LicenseNotices.paragraphs(shipped)
+        fun words(t: String) = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        assertEquals(words(shipped), words(shown))
+        assertTrue(shown.contains("END OF TERMS AND CONDITIONS"))
+        assertFalse(shown.lines().any { it.startsWith(" ") })
+    }
 }

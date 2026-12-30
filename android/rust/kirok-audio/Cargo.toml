@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 symphonia = { version = "=0.5.4", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac"] }
 
+# On-device Korean transcription (src/tiny.rs); an unmodified copy, see ../tinyasr/VENDOR.md. It does not build for 32-bit ARM.
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+tinyasr = { path = "../tinyasr" }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "=0.21.1", default-features = false }
 libc = "0.2"

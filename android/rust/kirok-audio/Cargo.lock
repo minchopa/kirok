@@ -125,6 +125,7 @@ dependencies = [
  "jni",
  "libc",
  "symphonia",
+ "tinyasr",
 ]
 
 [[package]]
@@ -354,6 +355,10 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

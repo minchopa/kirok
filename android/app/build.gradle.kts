@@ -29,8 +29,8 @@ android {
         applicationId = "io.github.stopthinkingman.kirok"
         minSdk = 33
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.16.0"
+        versionCode = 35
+        versionName = "0.17.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phase markers for scripts/perf-run.sh; only the perf build type logs them.
         buildConfigField("boolean", "PERF_LOG", "false")
@@ -267,6 +267,7 @@ val buildRustAudio = tasks.register<Exec>("buildRustAudio") {
     inputs.property("rustPathFlags", rustPathFlags)
     workingDir = rustCrate
     inputs.dir(rustCrate.resolve("src"))
+    inputs.dir(rootProject.file("rust/tinyasr"))
     inputs.file(rustCrate.resolve("Cargo.toml"))
     inputs.file(rustCrate.resolve("Cargo.lock"))
     outputs.dir(rustJniLibs)

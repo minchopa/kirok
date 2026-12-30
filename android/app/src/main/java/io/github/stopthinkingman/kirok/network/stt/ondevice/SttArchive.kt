@@ -4,12 +4,44 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.util.zip.GZIPInputStream
 
-/** Safe extraction of model tar.bz2 archives: no absolute paths, `..`, links or unbounded output. */
+/** Safe extraction of model archives (tar.bz2, or one gzipped file): no absolute paths, `..`, links or unbounded output. */
 object SttArchive {
     class ArchiveException(message: String) : Exception(message)
 
     private const val MAX_ENTRIES = 10_000
+
+    fun isTar(url: String): Boolean = url.endsWith(".tar.bz2", ignoreCase = true)
+    fun isGzip(url: String): Boolean = url.endsWith(".gz", ignoreCase = true)
+
+    /** The size of the one installed file, or null when the download is an archive of several. */
+    fun exactBytes(url: String, downloadBytes: Long, installedBytes: Long): Long? =
+        if (isTar(url)) null else if (isGzip(url)) installedBytes else downloadBytes
+
+    /** Unpacks a gzipped file; the result must be [bytes] long. */
+    fun gunzip(archive: File, out: File, bytes: Long) {
+        var total = 0L
+        try {
+            GZIPInputStream(archive.inputStream().buffered()).use { input ->
+                out.outputStream().buffered().use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > bytes) throw ArchiveException("extracted size exceeds limit")
+                        stream.write(buffer, 0, n)
+                    }
+                }
+            }
+        } catch (e: ArchiveException) {
+            throw e
+        } catch (e: Exception) {
+            throw ArchiveException("invalid archive: ${e.javaClass.simpleName}")
+        }
+        if (total != bytes) throw ArchiveException("extracted size is $total, not $bytes")
+    }
 
     fun extract(archive: File, destDir: File, wanted: Set<String>, maxBytes: Long) {
         require(wanted.isNotEmpty()) { "no wanted files" }

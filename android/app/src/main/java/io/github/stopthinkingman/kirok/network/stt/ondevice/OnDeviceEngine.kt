@@ -38,8 +38,8 @@ import java.io.File
 import java.util.UUID
 
 /**
- * On-device transcription via sherpa-onnx. Audio is decoded in streaming chunks to 16 kHz mono, segmented by
- * Silero VAD, and each segment is recognized and checkpointed to `filesDir/stt-jobs/<jobId>.jsonl`; a stopped
+ * On-device transcription via sherpa-onnx, or TinyASR for its own model. Audio is decoded in streaming chunks to
+ * 16 kHz mono, segmented by Silero VAD, and each segment is recognized and checkpointed to `filesDir/stt-jobs/<jobId>.jsonl`; a stopped
  * worker or force-stopped app resumes from the last completed segment without re-recognizing earlier ones.
  * The checkpoint outlives [transcribe]/[resume]: call [deleteRemote] once the transcript is stored.
  */
@@ -377,7 +377,22 @@ class OnDeviceEngine(
                 }
                 OnlineRecognizer(assetManager = null, config = config)
             }
+            "tinyasr" -> tinyRecognizer(p("model"))
             else -> throw EngineException("지원하지 않는 온디바이스 엔진 형식입니다: ${spec.engineType}", reportCode = ReportCode.ENGINE_UNSUPPORTED)
+        }
+    }
+
+    private fun tinyRecognizer(model: String): LocalRecognizer {
+        val vad = models.catalog.support(TinyAsr.VAD)?.let { File(models.modelDir(it.id), it.files.getValue("model")).absolutePath }
+            ?: throw EngineException("음성 구간 감지 모델 정보를 찾을 수 없습니다.", reportCode = ReportCode.VAD_UNKNOWN)
+        val tiny = TinyAsr.open(model, vad, THREADS)
+            ?: throw EngineException("전사 모델을 열 수 없습니다. 설정에서 모델을 지우고 다시 내려받아 주세요.", retryable = false, reportCode = ReportCode.ENGINE_FAILED)
+        return object : LocalRecognizer {
+            override fun transcribe(samples: FloatArray): LocalResult {
+                val pieces = tiny.transcribe(samples)
+                return LocalResult(pieces.joinToString("") { it.text }, pieces.map { it.text }, FloatArray(pieces.size) { pieces[it].atMs / 1000f })
+            }
+            override fun close() = tiny.close()
         }
     }
 

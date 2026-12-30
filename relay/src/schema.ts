@@ -13,7 +13,7 @@ export const ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
 export const STAGES = ["idle", "ondevice_stt", "diarize", "voice_embed", "audio_decode"];
 export const MODELS = [
   "gemini-transcribe-1", "mai-transcribe-2.5", "sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo",
-  "nemotron-3.5-asr-streaming-0.6b", "parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2", "parakeet-unified-en-0.6b", "custom",
+  "nemotron-3.5-asr-streaming-0.6b", "tinyasr-ko", "parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2", "parakeet-unified-en-0.6b", "custom",
 ];
 export const CODES = (
   "other wifi_wait charge_wait no_consent bridge_changed engine_not_ready too_long budget_exceeded audio_missing audio_permission " +

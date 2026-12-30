@@ -74,6 +74,50 @@ class SttDownloaderTest {
         base.deleteRecursively()
     }
 
+    private fun gz(bytes: ByteArray): ByteArray =
+        java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(bytes) } }.toByteArray()
+
+    /** Installs [body] as a gzipped model that should unpack to [installed] bytes. */
+    private suspend fun installGz(base: File, body: ByteArray, installed: Long): File = MockWebServer().use { server ->
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(body)))
+        server.start()
+        SttDownloader(base, OkHttpClient()).install(
+            id = "tiny", url = server.url("/ko.tzf.gz").toString(), sha256 = sha(body), downloadBytes = body.size.toLong(),
+            installedBytes = installed, files = mapOf("model" to "ko.tzf"),
+        )
+    }
+
+    @Test
+    fun gzippedModelIsUnpackedAndADamagedOneIsInstalledAgain() = runBlocking<Unit> {
+        val content = ByteArray(200_000) { (it * 7 + 3).toByte() }
+        val size = content.size.toLong()
+        val base = tempBase()
+        val file = File(installGz(base, gz(content), size), "ko.tzf")
+        assertArrayEquals(content, file.readBytes())
+        assertEquals(listOf("tiny"), base.list()!!.toList())
+        file.writeBytes(content.copyOf(1_000))
+        assertFalse(SttDownloader(base, OkHttpClient()).isReady("tiny", listOf("ko.tzf"), size))
+        installGz(base, gz(content), size)
+        assertArrayEquals(content, file.readBytes())
+        base.deleteRecursively()
+    }
+
+    @Test
+    fun gzippedModelOfAnotherSizeOrCutShortIsRefused() = runBlocking<Unit> {
+        val content = ByteArray(200_000) { (it * 7 + 3).toByte() }
+        val size = content.size.toLong()
+        for ((body, want) in listOf(gz(content) to size - 1, gz(content) to size + 1, gz(content).let { it.copyOf(it.size / 2) } to size, content to size)) {
+            val base = tempBase()
+            try {
+                installGz(base, body, want)
+                fail("should be refused")
+            } catch (_: SttDownloadException) {
+            }
+            assertEquals(emptyList<String>(), base.list()!!.toList())
+            base.deleteRecursively()
+        }
+    }
+
     @Test
     fun shaMismatchDeletesPartAndFails() = runBlocking<Unit> {
         val content = ByteArray(10_000) { 1 }

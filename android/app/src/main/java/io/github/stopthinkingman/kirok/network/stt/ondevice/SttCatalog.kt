@@ -36,11 +36,16 @@ data class SttModelSpec(
     val maxSegmentMs: Int = 20_000,
     /** Segments shorter than this are zero-padded before recognition (Nemotron streaming). */
     val minSegmentMs: Int = 0,
+    /** Its engine is not in the 32-bit library. */
+    val only64Bit: Boolean = false,
 ) {
     fun visibleIn(flavor: String): Boolean = !hidden && flavor !in hiddenFlavors
 
     /** Every file that must exist inside the installed model directory. */
     val requiredFiles: List<String> get() = files.values + notices
+
+    /** Size of the installed file when there is just one, else null. */
+    val exactBytes: Long? get() = SttArchive.exactBytes(url, downloadBytes, installedBytes)
 }
 
 @Serializable
@@ -61,8 +66,8 @@ data class SttSupportSpec(
 ) {
     val requiredFiles: List<String> get() = files.values + notices
 
-    /** Size of the installed file when the download is the file itself, else null (an archive). */
-    val exactBytes: Long? get() = downloadBytes.takeUnless { url.endsWith(".tar.bz2", ignoreCase = true) }
+    /** Size of the installed file when there is just one, else null. */
+    val exactBytes: Long? get() = SttArchive.exactBytes(url, downloadBytes, installedBytes)
 }
 
 @Serializable
@@ -72,6 +77,9 @@ data class SttCatalog(
     val models: List<SttModelSpec> = emptyList(),
     val support: List<SttSupportSpec> = emptyList(),
 ) {
+    /** Without the models this process cannot run. */
+    fun runnable(is64Bit: Boolean): SttCatalog = if (is64Bit) this else copy(models = models.filterNot { it.only64Bit })
+
     fun model(id: String): SttModelSpec? = models.firstOrNull { it.id == id }
     fun support(id: String): SttSupportSpec? = support.firstOrNull { it.id == id }
 
@@ -126,7 +134,7 @@ data class SttCatalog(
 
         fun load(context: Context): SttCatalog =
             context.assets.open(ASSET_NAME).bufferedReader(Charsets.UTF_8).use { read ->
-                parse(read.readText()) ?: error("내장 STT 모델 목록이 올바르지 않습니다")
+                parse(read.readText())?.runnable(android.os.Process.is64Bit()) ?: error("내장 STT 모델 목록이 올바르지 않습니다")
             }
 
         fun parse(raw: String): SttCatalog? {

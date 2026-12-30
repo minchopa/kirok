@@ -7,7 +7,7 @@ Kotlin + Jetpack Compose 앱. 기기의 음성·통화 녹음을 감지하고 �
 | Gemini Transcribe 1 (기본) | Google | 약 $0.19/시간 | Gemini 키, 화자 분리는 15분 이하(더 긴 녹음은 전사 뒤 이 기기에서 나눔, 모델 필요) |
 | MAI-Transcribe 2.5 | OpenRouter 경유 Microsoft Azure 또는 Azure 직접 연결 | 약 $0.10/시간 | 제공자별 키, Azure는 Speech 엔드포인트 필요, 2시간 이하 |
 | Cohere Transcribe 2.0 Nano | 내 PC의 kirok-bridge | 무료 | 브리지 로컬 전사 활성화 필요, 용어집 미지원. 화자는 전사 뒤 이 기기에서 나눔(모델 필요) |
-| 이 기기에서 전사(무료, 온디바이스) | 이 기기(sherpa-onnx) | 무료 | 모델을 골라 내려받음(SHA-256 검증). 화자 분리 베타·화자 수 지정, 용어집 미지원. Play 판은 SenseVoice 숨김 |
+| 이 기기에서 전사(무료, 온디바이스) | 이 기기(sherpa-onnx, TinyASR) | 무료 | 모델을 골라 내려받음(SHA-256 검증). 화자 분리 베타·화자 수 지정, 용어집 미지원. Play 판은 SenseVoice 숨김 |
 
 새 전송 대상은 선택할 때 동의를 받는다. MAI 데이터 보관은 [OpenRouter](https://openrouter.ai/privacy)와 [Microsoft](https://privacy.microsoft.com/privacystatement) 정책을 따른다. MAI, Gemini, PC 전사가 서버 오류(5xx, 408)를 보내거나 응답을 잃으면 추정 과금을 유지하고 한 번만 자동으로 다시 보낸다("실패하면 한 번 더 보내기"를 끄면 보내지 않는다). 같은 소리 구간은 앱이 스스로 최대 2번까지만 보내며, 읽을 수 없는 결과와 400, 401 같은 거절은 자동으로 다시 보내지 않는다. 요청이 많아 거절된 경우(429)와 연결하지 못한 경우는 요금이 없어 이 횟수에 넣지 않고, 첫 실패부터 48시간 동안 간격을 두고 다시 시도한다. 한 번이라도 보낸 녹음은 전사 엔진이나 MAI 제공자가 바뀌면 멈추고 확인을 받는다. 7분이 넘는 녹음은 다시 보낼 때 약 5분씩 나누고, OpenRouter에서는 60분이 넘거나, 7분이 넘으면서 변환한 파일이 25MB를 넘으면 처음부터 나눈다. Azure이거나 7분 이하이면 변환한 파일이 25MB를 넘을 때 보내지 않고 안내한다. 끝난 부분은 다시 보내지 않는다. 화자는 2시간 이하에서 항상 MAI에 요청한다. 나눠 보낸 녹음은 부분마다 화자 번호가 다르므로, CAM++ 모델이 있으면 이 기기에서 목소리를 비교해 같은 사람을 잇는다(녹음 길이에 따라 최대 2분~약 5분, AMR·HE-AAC·Opus 제외). 잇지 못하면 화자 없이 저장한다. 요약은 이 기기의 화자 분리를 기다리지 않는다. 직접 다시 시도하면 추가 비용이 들 수 있다. 로컬 전사는 실패해도 유료 서비스로 자동 전환하지 않는다.
 
@@ -60,7 +60,7 @@ export ANDROID_HOME=/path/to/android-sdk     # 또는 local.properties 의 sdk.d
 ./gradlew bundlePlayRelease      # app/build/outputs/bundle/playRelease/app-play-release.aab
 ```
 
-오디오 디코드 코어(`android/rust/kirok-audio`, Rust)는 Gradle이 `cargo ndk`로 함께 빌드해 `libkirok_audio.so`를 APK에 넣는다. 필요한 것:
+오디오 디코드 코어와 TinyASR(`android/rust/kirok-audio`, `android/rust/tinyasr`, Rust)은 Gradle이 `cargo ndk`로 함께 빌드해 `libkirok_audio.so`를 APK에 넣는다. 필요한 것:
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi

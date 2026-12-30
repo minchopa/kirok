@@ -22,15 +22,15 @@ class SttCatalogTest {
     fun assetCatalogParsesAndMatchesPlan() {
         val c = realCatalog()
         assertEquals(1, c.schemaVersion)
-        assertEquals(7, c.models.size)
-        assertEquals(setOf("silero-vad", "pyannote-segmentation-3.0", "campplus-zh-cn-16k-common"), c.support.map { it.id }.toSet())
+        assertEquals(8, c.models.size)
+        assertEquals(setOf("silero-vad", "silero-vad-v5", "pyannote-segmentation-3.0", "campplus-zh-cn-16k-common"), c.support.map { it.id }.toSet())
         val ids = c.models.map { it.id }
         assertTrue(ids.containsAll(listOf(
             "sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo", "nemotron-3.5-asr-streaming-0.6b",
             "parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2", "parakeet-unified-en-0.6b",
         )))
         val korean = c.models.filter { it.korean }.map { it.id }.toSet()
-        assertEquals(setOf("sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo", "nemotron-3.5-asr-streaming-0.6b"), korean)
+        assertEquals(setOf("sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo", "nemotron-3.5-asr-streaming-0.6b", "tinyasr-ko"), korean)
         assertTrue(c.models.filter { !it.korean }.all { it.englishOnly })
 
         assertTrue(c.model("parakeet-tdt-0.6b-v3")!!.hidden)
@@ -46,7 +46,8 @@ class SttCatalogTest {
         assertEquals("sense-voice-2024-07-17", c.defaults["github"])
         assertEquals("nemotron-3.5-asr-streaming-0.6b", c.defaults["play"])
 
-        assertEquals(4, github.count { id -> c.model(id)!!.korean })
+        assertTrue("tinyasr-ko" in github && "tinyasr-ko" in play)
+        assertEquals(5, github.count { id -> c.model(id)!!.korean })
         assertEquals(2, github.count { id -> c.model(id)!!.englishOnly })
         assertEquals(3, c.models.count { it.englishOnly })
 
@@ -57,7 +58,7 @@ class SttCatalogTest {
             assertTrue(m.requiredFiles.all { it.matches(Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")) })
             val deps = c.requiredSupport(m.id).map { it.id }
             assertTrue(deps.containsAll(listOf("silero-vad", "pyannote-segmentation-3.0", "campplus-zh-cn-16k-common")))
-            assertTrue(m.engineType in setOf("sense_voice", "whisper", "nemo_transducer", "nemotron_online"))
+            assertTrue(m.engineType in setOf("sense_voice", "whisper", "nemo_transducer", "nemotron_online", "tinyasr"))
             if (m.engineType == "sense_voice" || m.engineType == "whisper") assertTrue("${m.id} maxSegmentMs", m.maxSegmentMs < 30_000)
             assertTrue(m.maxSegmentMs in 1_000..60_000)
         }
@@ -66,6 +67,21 @@ class SttCatalogTest {
         assertEquals("sense-voice-2024-07-17", c.resolveModelId("not-a-model", "github"))
         assertEquals("nemotron-3.5-asr-streaming-0.6b", c.resolveModelId("", "play"))
         assertNotNull(c.model("whisper-tiny"))
+    }
+
+    @Test
+    fun tinyAsrIsPinnedAndLeftOutOf32Bit() {
+        val c = realCatalog()
+        val m = c.model("tinyasr-ko")!!
+        assertTrue("a fixed commit", Regex("/resolve/[0-9a-f]{40}/").containsMatchIn(m.url))
+        assertEquals(m.installedBytes, m.exactBytes)
+        assertTrue("silero-vad-v5" in c.requiredSupport(m.id).map { it.id })
+        val old = c.runnable(is64Bit = false)
+        assertNull(old.model("tinyasr-ko"))
+        assertEquals(c.models.size - 1, old.models.size)
+        assertEquals("sense-voice-2024-07-17", old.resolveModelId("tinyasr-ko", "github"))
+        assertEquals(c, c.runnable(is64Bit = true))
+        assertNull("several files", c.model("sense-voice-2024-07-17")!!.exactBytes)
     }
 
     private fun minimal(json: String) = SttCatalog.parse(json)

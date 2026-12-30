@@ -180,6 +180,43 @@
       "minSegmentMs": 1600
     },
     {
+      "id": "tinyasr-ko",
+      "label": "TinyASR 한국어",
+      "family": "tinyasr",
+      "engineType": "tinyasr",
+      "languages": [
+        "ko"
+      ],
+      "korean": true,
+      "recommended": false,
+      "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/ko.tzf.gz",
+      "sha256": "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+      "downloadBytes": 37771646,
+      "installedBytes": 42241406,
+      "files": {
+        "model": "ko.tzf"
+      },
+      "timestamps": "token",
+      "streamingOnly": false,
+      "license": "Apache-2.0",
+      "licenseUrl": "https://huggingface.co/TelegramMessenger/TinyASR",
+      "attribution": "TelegramMessenger/TinyASR (dkaraush/tinyasr)",
+      "targets": [
+        "android"
+      ],
+      "hidden": false,
+      "hiddenFlavors": [],
+      "requires": [
+        "silero-vad",
+        "silero-vad-v5",
+        "pyannote-segmentation-3.0",
+        "campplus-zh-cn-16k-common"
+      ],
+      "estimatedRtf": 0.12,
+      "maxSegmentMs": 28000,
+      "only64Bit": true
+    },
+    {
       "id": "parakeet-tdt-0.6b-v3",
       "label": "Parakeet TDT 0.6B v3",
       "family": "parakeet",
@@ -339,6 +376,22 @@
       "installedBytes": 643854,
       "files": {
         "model": "silero_vad.onnx"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/snakers4/silero-vad",
+      "attribution": "snakers4/silero-vad",
+      "requires": []
+    },
+    {
+      "id": "silero-vad-v5",
+      "label": "Silero VAD v5",
+      "family": "vad",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx",
+      "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
+      "downloadBytes": 2313101,
+      "installedBytes": 2313101,
+      "files": {
+        "model": "silero_vad_v5.onnx"
       },
       "license": "MIT",
       "licenseUrl": "https://github.com/snakers4/silero-vad",

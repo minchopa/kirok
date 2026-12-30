@@ -53,7 +53,7 @@ class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
         val required = (files.values + notices)
         require(required.isNotEmpty() && required.all { it.isSafeFileName() }) { "invalid model file list" }
         val finalDir = File(baseDir, id)
-        val exact = downloadBytes.takeUnless { url.endsWith(".tar.bz2", ignoreCase = true) }
+        val exact = SttArchive.exactBytes(url, downloadBytes, installedBytes)
         if (isReady(id, required, exact)) return@withContext finalDir
         if (!baseDir.exists() && !baseDir.mkdirs()) throw SttDownloadException("모델 폴더를 만들 수 없습니다")
         val part = File(baseDir, "$id.part")
@@ -83,13 +83,16 @@ class SttDownloader(private val baseDir: File, private val http: OkHttpClient) {
         try {
             staging.deleteRecursively()
             if (!staging.mkdirs()) throw SttDownloadException("모델을 풀 폴더를 만들 수 없습니다")
-            if (url.endsWith(".tar.bz2", ignoreCase = true)) {
+            if (SttArchive.isTar(url)) {
                 onPhase(SttDownloadPhase.EXTRACTING)
                 SttArchive.extract(part, staging, required.toSet(), maxBytes = installedBytes)
             } else {
                 val name = files.values.singleOrNull()
                     ?: throw SttDownloadException("단일 파일 모델에 파일 이름이 하나가 아닙니다")
-                if (!part.renameTo(File(staging, name))) {
+                if (SttArchive.isGzip(url)) {
+                    onPhase(SttDownloadPhase.EXTRACTING)
+                    SttArchive.gunzip(part, File(staging, name), installedBytes)
+                } else if (!part.renameTo(File(staging, name))) {
                     part.copyTo(File(staging, name), overwrite = true)
                 }
             }

@@ -49,7 +49,7 @@ class M2RulesTest {
         assertEquals("sense-voice-2024-07-17", c.resolveModelId("sense-voice-2024-07-17", "github"))
         assertEquals("nemotron-3.5-asr-streaming-0.6b", c.resolveModelId("sense-voice-2024-07-17", "play"))
         assertEquals("Apache-2.0 (Hugging Face model card) · MIT (openai/whisper upstream)", c.model("whisper-tiny")!!.license)
-        assertEquals(listOf("sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo", "nemotron-3.5-asr-streaming-0.6b"),
+        assertEquals(listOf("sense-voice-2024-07-17", "whisper-tiny", "whisper-large-v3-turbo", "nemotron-3.5-asr-streaming-0.6b", "tinyasr-ko"),
             c.visibleModels("github").filter { it.korean }.map { it.id })
         assertTrue(c.model("whisper-large-v3-turbo")!!.slowWarning)
         assertTrue(c.model("nemotron-3.5-asr-streaming-0.6b")!!.slowWarning)

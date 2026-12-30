@@ -305,6 +305,34 @@ Other merge checks:
 Status when written: ready to merge.
 
 
+## On-device Korean models: TinyASR, SenseVoice, Nemotron 3.5 (2026-12-30)
+
+Same tablet, in the app itself (debug build with the perf activity, `--es mode asr --es model <id>`), a fresh process
+per model, 2 threads, app VAD (Silero v4). Public read speech with reference text: FLEURS ko and Zeroth-Korean test
+utterances joined into files; `tel8k` is FLEURS at 8 kHz with a phone band, the noise files have pink noise or babble
+at 5 dB. CER is on letters without spaces and punctuation; digits and spelled-out numbers both count as right.
+
+| CER % | length | TinyASR | SenseVoice | Nemotron 3.5 |
+|---|---|---|---|---|
+| clean, FLEURS | 11.5 min | 8.55 | 11.97 | 16.72 |
+| clean, Zeroth | 8.3 min | 4.39 | 5.64 | 14.22 |
+| phone, 8 kHz | 9.3 min | 6.86 | 10.10 | 20.57 |
+| pink noise 5 dB | 7.1 min | 20.56 | 24.24 | 31.93 |
+| babble 5 dB | 8.0 min | 30.85 | 29.24 | 39.10 |
+| one long file | 36.1 min | 7.59 | 8.04 | 15.84 |
+| all | 80.3 min | 10.59 | 11.92 | 19.91 |
+| processing time / audio time | | 0.093 | 0.072 | 0.320 |
+| peak memory, whole process | | 331 MB | 592 MB | 968 MB |
+| download | | 38 MB | 1,048 MB | 475 MB |
+
+- The noise numbers are high for every model because the shared VAD leaves out part of the noisy speech.
+- TinyASR runs on the segments the VAD cuts. Fed the long file as one stream it left out whole sentences (CER 9.43 on
+  the PC), so the app does not use it that way. A stretch of 2.5 s or more without words is read once more with a
+  short lead of silence (CER 8.28 to 7.63 on the PC).
+- Added to the APK: 655,688 bytes for arm64-v8a, 328 bytes for armeabi-v7a (unsigned release builds). The crate does
+  not build for 32-bit ARM, so the model is not offered there.
+- Not measured: real conversations and calls. All of this is read speech.
+
 ## Verdict numbers
 
 - Kotlin share of the transcription pass: 1.7% (M0 2.9%). Far below 25%, so moving Kotlin code to Rust is not worth

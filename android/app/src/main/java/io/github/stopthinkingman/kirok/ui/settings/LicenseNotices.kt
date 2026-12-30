@@ -22,6 +22,7 @@ object LicenseNotices {
             "https://github.com/minchopa/kirok/blob/main/THIRD_PARTY_NOTICES.md", "sherpa-onnx와 ONNX Runtime에 정적 링크된 라이브러리. 전체 목록과 고지는 링크 참고"),
         Entry("Symphonia", "MPL-2.0", "https://github.com/pdeljanov/Symphonia",
             "Rust 오디오 디코더 (AAC·MP3·WAV·FLAC), 수정 없이 libkirok_audio.so에 포함"),
+        Entry("tinyasr", "Apache-2.0", "https://github.com/dkaraush/tinyasr", "한국어 전사 엔진, 수정 없이 libkirok_audio.so(64비트)에 포함"),
         Entry("jni · libc 외 Rust 크레이트", "MIT / Apache-2.0", "https://crates.io/crates/jni",
             "libkirok_audio.so의 JNI 바인딩과 기반 라이브러리"),
         Entry("Apache Commons Compress", "Apache-2.0", "https://commons.apache.org/proper/commons-compress/",
@@ -60,6 +61,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License."""
+
+    /** The whole Apache License 2.0, shipped with the app: whoever hands the app on hands the licence on with it. */
+    const val APACHE_FULL_ASSET = "licenses/apache-2.0.txt"
+
+    /** The licence file is wrapped for 75 columns; a phone wraps by itself, so only the paragraphs are kept. */
+    fun paragraphs(text: String): String =
+        text.trim().split(Regex("\\n\\s*\\n")).joinToString("\n\n") { p -> p.lines().joinToString(" ") { it.trim() }.trim() }
 
     private fun noteFor(name: String, attribution: String): String {
         val parts = listOfNotNull(attribution.takeIf { it.isNotBlank() },

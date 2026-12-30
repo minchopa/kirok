@@ -21,7 +21,11 @@ use symphonia::core::probe::Hint;
 
 #[cfg(target_os = "android")]
 mod jni_api;
+#[cfg(all(target_os = "android", target_pointer_width = "64"))]
+mod jni_tiny;
 mod mp4;
+#[cfg(target_pointer_width = "64")]
+pub mod tiny;
 
 pub const OUT_RATE: u32 = 16_000;
 

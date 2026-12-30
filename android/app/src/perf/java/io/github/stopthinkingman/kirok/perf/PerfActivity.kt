@@ -76,6 +76,7 @@ class PerfActivity : Activity() {
                             "coolSec" to intent.getIntExtra("coolSec", 180),
                             "repeat" to intent.getIntExtra("repeat", 1),
                             "mode" to (intent.getStringExtra("mode") ?: "diar"),
+                            "model" to intent.getStringExtra("model"),
                             "decoders" to (intent.getStringExtra("decoders") ?: "mediacodec,rust"),
                         )
                         androidx.work.WorkManager.getInstance(app).enqueueUniqueWork(
@@ -117,7 +118,7 @@ class PerfActivity : Activity() {
             PerfLog.mark("queue_error", "missing=$name")
             return
         }
-        val modelId = g.sttCatalog.defaultModelId(io.github.stopthinkingman.kirok.BuildConfig.FLAVOR).orEmpty()
+        val modelId = intent.getStringExtra("model") ?: g.sttCatalog.defaultModelId(io.github.stopthinkingman.kirok.BuildConfig.FLAVOR).orEmpty()
         g.settings.setSttOnDeviceModel(modelId)
         g.settings.setOnDeviceDiarize(diarize)
         g.settings.setOnDeviceDiarizeSpeakers(0)

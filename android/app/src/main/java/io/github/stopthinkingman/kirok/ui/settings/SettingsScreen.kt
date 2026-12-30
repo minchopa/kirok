@@ -421,6 +421,14 @@ private fun LicensesSection() {
         Text(LicenseNotices.THREE_D_SPEAKER_NOTICE + "\n\n" + LicenseNotices.APACHE_TEXT,
             style = Gt.type.caption.copy(fontWeight = io.github.stopthinkingman.kirok.ui.theme.GtType.W400), color = Gt.colors.textSecondary)
     }
+    var apacheFull by rememberSaveable { mutableStateOf(false) }
+    SettingsGroup {
+        SettingsRow("Apache License 2.0 전문", value = if (apacheFull) "접기" else "펼치기", onClick = { apacheFull = !apacheFull })
+    }
+    if (apacheFull) SettingsCard {
+        val full = remember { LicenseNotices.paragraphs(context.assets.open(LicenseNotices.APACHE_FULL_ASSET).bufferedReader().use { it.readText() }) }
+        Text(full, style = Gt.type.caption.copy(fontWeight = io.github.stopthinkingman.kirok.ui.theme.GtType.W400), color = Gt.colors.textSecondary)
+    }
     SettingsGroup(footer = "모델은 앱에 들어 있지 않고 필요할 때 내려받습니다.") {
         SettingsRow("전체 고지 보기", chevron = true, onClick = { openUrl(context, LicenseNotices.FULL_NOTICES_URL) })
     }

@@ -1,6 +1,6 @@
 # Third-Party Notices — Kirok (키록)
 
-This notice applies to Kirok v0.16.0 (Android app 0.16.0, PC bridge 0.10.0).
+This notice applies to Kirok v0.17.0 (Android app 0.17.0, PC bridge 0.10.0).
 
 Kirok includes or supports the following third-party components for its on-device transcription and optional local voice fingerprint features. No model files are bundled in the APK or repository; they are downloaded on demand with pinned SHA-256 checksums.
 
@@ -186,6 +186,12 @@ trademarks mentioned herein are the property of their respective owners.
 - Project: https://developers.google.com/android/guides/setup
 - License: Google APIs Terms of Service / Android Software Development Kit License Agreement (proprietary Google Play services library)
 
+## tinyasr (Apache-2.0)
+
+- Component: tinyasr, commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, compiled unmodified into the 64-bit `libkirok_audio.so`; source copy in `android/rust/tinyasr`
+- Project: https://github.com/dkaraush/tinyasr
+- License: Apache License 2.0 — full text in `android/rust/tinyasr/LICENSE`; the app carries it too (Settings > 오픈소스 라이선스 > Apache License 2.0 전문)
+
 ## Apache Commons Compress (Apache-2.0)
 
 - Component: `org.apache.commons:commons-compress` (safe tar.bz2 extraction of downloaded model archives)
@@ -194,7 +200,7 @@ trademarks mentioned herein are the property of their respective owners.
 
 ## On-device transcription models (downloaded on demand, not bundled)
 
-Downloaded from the upstream [k2-fsa/sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) with pinned SHA-256 and size checks. The app catalog (`android/app/src/main/assets/stt-catalog.json`) records the exact URL, checksum, license and attribution for each.
+Downloaded from the upstream [k2-fsa/sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases), TinyASR from [its Hugging Face repository](https://huggingface.co/TelegramMessenger/TinyASR) at a fixed commit, with pinned SHA-256 and size checks. The app catalog (`android/app/src/main/assets/stt-catalog.json`) records the exact URL, checksum, license and attribution for each.
 
 - **SenseVoice Small (2024-07-17 build)**, exported by sherpa-onnx from FunAudioLLM/SenseVoiceSmall (Alibaba Group): model weights under the FunASR Model Open Source License Agreement v1.1 — https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE (the SenseVoice and FunASR source code repositories are MIT; that license does not cover the weights). Attribution: FunAudioLLM/SenseVoiceSmall / FunASR (Alibaba Group). Offered in the GitHub release build only; the Google Play build does not list this model (its default on-device model is Nemotron 3.5).
 - **Whisper Tiny** (OpenAI; ONNX export by sherpa-onnx): Apache-2.0 per the Hugging Face model card (https://huggingface.co/openai/whisper-tiny); the upstream OpenAI Whisper repository (https://github.com/openai/whisper) is MIT.
@@ -202,6 +208,7 @@ Downloaded from the upstream [k2-fsa/sherpa-onnx releases](https://github.com/k2
 - **Nemotron 3.5 ASR Streaming 0.6B** (NVIDIA; ONNX export by sherpa-onnx): OpenMDW-1.1 (https://openmdw.ai/license/1-1/). Attribution: NVIDIA Nemotron 3.5 ASR Streaming 0.6B.
 - **Parakeet TDT 0.6B v2 / v3** (NVIDIA; ONNX export by sherpa-onnx): CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Attribution: NVIDIA parakeet-tdt-0.6b-v2 / v3. NVIDIA does not endorse this app. v3 is hidden pending sherpa-onnx issue #4509.
 - **Parakeet Unified EN 0.6B** (NVIDIA; ONNX export by sherpa-onnx): NVIDIA Open Model License (https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/). The downloaded archive includes the required notice files (`privacy.md`, `safety.md`, `bias.md`, `explainability.md`). NVIDIA does not endorse this app.
+- **TinyASR Korean** (TelegramMessenger/TinyASR, dkaraush/tinyasr): Apache-2.0 (https://huggingface.co/TelegramMessenger/TinyASR/blob/main/LICENSE). According to its authors it was trained mostly on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3, CC BY 3.0).
 - **Silero VAD** (snakers4/silero-vad): MIT (https://github.com/snakers4/silero-vad/blob/master/LICENSE).
 - **pyannote segmentation 3.0** (CNRS / pyannote): MIT (https://huggingface.co/pyannote/segmentation-3.0).
 - **3D-Speaker CAM++** (Alibaba DAMO Academy / ModelScope): Apache-2.0 (https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common). Used both for speaker diarization and the local voice fingerprint feature.
