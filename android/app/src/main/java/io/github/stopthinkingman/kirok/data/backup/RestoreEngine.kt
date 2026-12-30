@@ -115,13 +115,16 @@ class RestoreEngine(
 
     private fun localByKey(key: String): RecordingEntity? {
         if (key.startsWith("legacy-")) {
-            val idx = legacyIndex ?: sql.query("SELECT * FROM recordings WHERE audioSha256 IS NULL").map { BackupRows.recording(BackupRows.toJson(it)) }
+            val idx = legacyIndex ?: sql.query("SELECT id FROM recordings WHERE audioSha256 IS NULL").mapNotNull { localRow(it) }
                 .associateBy { BackupExporter.keyOf(it) }.also { legacyIndex = it }
             return idx[key]
         }
-        return sql.query("SELECT * FROM recordings WHERE audioSha256 = ? LIMIT 1", listOf(key)).firstOrNull()
-            ?.let { BackupRows.recording(BackupRows.toJson(it)) }
+        return sql.query("SELECT id FROM recordings WHERE audioSha256 = ? LIMIT 1", listOf(key)).firstOrNull()?.let(::localRow)
     }
+
+    /** The whole row, of any size. */
+    private fun localRow(found: SqlRow): RecordingEntity? =
+        BackupExporter.readRow(sql, (found.getValue("id") as Number).toLong())?.let { BackupRows.recording(BackupRows.toJson(it)) }
 
     private fun isEmptyDevice() = (sql.long("SELECT COUNT(*) FROM recordings") ?: 0L) == 0L
 

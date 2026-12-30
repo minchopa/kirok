@@ -75,6 +75,7 @@ func (s *Server) webHandler() http.Handler {
 	api("GET /web/api/devices", s.handleWebDevices)
 	api("GET /web/api/d/{device}/items", s.handleWebItems)
 	api("GET /web/api/d/{device}/items/{uid}", s.handleWebItem)
+	api("GET /web/api/d/{device}/items/{uid}/events.ics", s.handleWebCalendar)
 	api("PATCH /web/api/d/{device}/items/{uid}", s.handleWebPatch)
 	api("POST /web/api/d/{device}/items/{uid}/{action}", s.handleWebAction)
 
@@ -110,6 +111,31 @@ func handleAsset(w http.ResponseWriter, r *http.Request) {
 func fromLoopback(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+// behindProxy: an https public_url can only be served by a proxy in front,
+// such as tailscale serve. That is the one proxy the bridge trusts.
+func (s *Server) behindProxy() bool {
+	pub, err := url.Parse(s.cfg.PublicURL)
+	return err == nil && pub.Scheme == "https" && pub.Host != ""
+}
+
+// clientAddr is who is asking. Behind tailscale serve every request comes from
+// this PC, and the proxy adds the caller's address as the last one of
+// X-Forwarded-For. Without that proxy, or from another machine, the header is
+// only what the caller wrote and is not believed.
+func (s *Server) clientAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if v := r.Header.Values("X-Forwarded-For"); len(v) > 0 && s.behindProxy() && fromLoopback(r) {
+		all := strings.Split(v[len(v)-1], ",")
+		if ip := net.ParseIP(strings.TrimSpace(all[len(all)-1])); ip != nil {
+			return ip.String()
+		}
+	}
+	return host
 }
 
 // isHTTPS: the bridge itself speaks plain HTTP, so only a proxy on this PC
@@ -227,7 +253,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	secret, err := s.webAuth.login(req.Code)
+	secret, err := s.webAuth.login(req.Code, s.clientAddr(r))
 	switch {
 	case errors.Is(err, errLoginLimit):
 		w.Header().Set("Retry-After", "60")

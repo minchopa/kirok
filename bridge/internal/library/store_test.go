@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,70 @@ func TestConflictText(t *testing.T) {
 	}
 	if v = patch(t, s, `{"note":""}`); v.Conflict != nil {
 		t.Errorf("%+v", v.Conflict)
+	}
+}
+
+// A refused trash, restore or purge has no text to keep, yet the page must hear
+// of it.
+func TestRefusedAction(t *testing.T) {
+	s := newStore(t)
+	put(t, s, uid, "처음", "")
+	act := func(action string) *View {
+		t.Helper()
+		v, err := s.Get(dev, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err = s.Act(dev, uid, v.Rev, action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	answer := func(e *Edit, outcome, reason string) *View {
+		t.Helper()
+		if err := s.Finish(dev, e.ID, Result{Rev: e.Rev, Outcome: outcome, Reason: reason}); err != nil {
+			t.Fatal(err)
+		}
+		v, err := s.Get(dev, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := answer(act(ActionTrash).Edit, "rejected", "폰에 없는 녹음입니다")
+	if v.Edit != nil || v.Conflict == nil || v.Conflict.Action != ActionTrash || v.Conflict.Reason != "폰에 없는 녹음입니다" || len(v.Conflict.Set.names()) != 0 {
+		t.Fatalf("%+v %+v", v.Edit, v.Conflict)
+	}
+	if string(v.Doc["trashed"]) == "true" {
+		t.Error("shown as deleted")
+	}
+	items, err := s.Items(context.Background(), dev, "")
+	if err != nil || string(items[0]["conflict"]) != "true" {
+		t.Errorf("list: %v %s", err, items[0]["conflict"])
+	}
+	// Asked again: the old notice goes; applied: nothing is left.
+	again := act(ActionTrash)
+	if again.Conflict != nil {
+		t.Errorf("while asked again: %+v", again.Conflict)
+	}
+	if v = answer(again.Edit, "applied", ""); v.Conflict != nil {
+		t.Errorf("applied: %+v", v.Conflict)
+	}
+	// Text kept from before stays when an action is refused and dismissed goes all.
+	e := patch(t, s, `{"note":"내 메모"}`).Edit
+	answer(e, "rejected", "x")
+	v = answer(act(ActionTrash).Edit, "conflict", "y")
+	if v.Conflict == nil || v.Conflict.Action != ActionTrash || v.Conflict.Set.Note == nil {
+		t.Fatalf("%+v", v.Conflict)
+	}
+	// Typing the note again answers the text, not the action.
+	v = patch(t, s, `{"note":"내 메모"}`)
+	if v.Conflict == nil || v.Conflict.Action != ActionTrash || v.Conflict.Set.Note != nil {
+		t.Fatalf("after retyping: %+v", v.Conflict)
+	}
+	if v, err = s.Dismiss(dev, uid, v.Rev); err != nil || v.Conflict != nil {
+		t.Errorf("dismiss: %v %+v", err, v.Conflict)
 	}
 }
 

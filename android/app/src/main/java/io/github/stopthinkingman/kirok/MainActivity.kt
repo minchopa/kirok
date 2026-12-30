@@ -4,6 +4,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import io.github.stopthinkingman.kirok.recorder.RecorderRecovery
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import android.content.Intent
 import android.net.Uri
@@ -86,6 +87,15 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val g = graph
+        val app = applicationContext
+        (application as KirokApp).appScope.launch {
+            // §5.3: a recording that could not be saved while this process lived on.
+            runCatching { if (!g.settings.current().restoreInProgress) RecorderRecovery.run(app) }
+        }
+        (application as KirokApp).appScope.launch {
+            // What has been in the trash for 30 days, once a day.
+            runCatching { if (!g.settings.current().restoreInProgress && (application as KirokApp).trashSweep.due()) g.deletes.purgeExpired() }
+        }
         (application as KirokApp).appScope.launch { runCatching { g.separation.appOpened() } }
     }
 
@@ -153,7 +163,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
         deletes.events.collectLatest { batch ->
             val excluded = if (batch.blockedInProgress > 0) " · 처리 중 ${batch.blockedInProgress}개 제외" else ""
             val result = withTimeoutOrNull(DeleteCoordinator.UNDO_WINDOW_MS) {
-                snackbar.showSnackbar("${batch.ids.size}개 삭제됨 · 원본 파일은 그대로 있어요$excluded",
+                snackbar.showSnackbar("${batch.ids.size}개를 휴지통으로 옮겼어요 · 30일 동안 복원할 수 있어요$excluded",
                     actionLabel = "실행 취소", duration = SnackbarDuration.Indefinite)
             }
             if (result == SnackbarResult.ActionPerformed) deletes.undo(batch)
@@ -244,6 +254,7 @@ private fun AppNav(settings: AppSettings, pendingRecording: Long?, consumed: () 
                 io.github.stopthinkingman.kirok.ui.ask.CrossAskScreen(ids, back, openRecording = { rid, ms -> nav.navigate("detail/$rid" + (ms?.let { "?t=$it" } ?: "")) })
             }
             composable("tags") { io.github.stopthinkingman.kirok.ui.organize.TagsScreen(back) }
+            composable("trash") { io.github.stopthinkingman.kirok.ui.trash.TrashScreen(back) }
             composable("glossary") { io.github.stopthinkingman.kirok.ui.glossary.GlossaryScreen(back) }
             composable("voices") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceProfilesScreen(back, onAddOther = { nav.navigate("voices/add") }) } }
             composable("voices/add") { io.github.stopthinkingman.kirok.ui.settings.SettingsTheme { io.github.stopthinkingman.kirok.ui.voice.VoiceAddOtherScreen(settings, back) } }

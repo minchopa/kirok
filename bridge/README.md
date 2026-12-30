@@ -53,8 +53,8 @@ $env:Path = "$bin;$env:Path"
 cd bridge
 go test -race ./...
 go build -o bin/kirok-bridge ./cmd/bridge
-# 버전 주입(선택, 기본 0.9.0 — /v1/health의 version):
-#   go build -ldflags "-X main.Version=0.9.0" -o bin/kirok-bridge ./cmd/bridge
+# 버전 주입(선택, 기본 0.10.0 — /v1/health의 version):
+#   go build -ldflags "-X main.Version=0.10.0" -o bin/kirok-bridge ./cmd/bridge
 install -Dm755 bin/kirok-bridge ~/.local/bin/kirok-bridge
 ```
 
@@ -623,7 +623,7 @@ readable:
 - 두 폴더의 글은 암호화하지 않습니다. 동기화 폴더 안에 두면 그 서비스로 올라갑니다.
 - 밖에서는 `tailscale serve`의 HTTPS 주소로만 접속하세요. Funnel은 쓰지 마세요.
 - 웹 로그인으로는 `/v1/*`를 쓸 수 없고, 페어링 토큰으로는 `/web/api/*`를 쓸 수 없습니다.
-- 로그인 실패가 1분에 10번이면 잠시 막습니다. `kirok-bridge pair --rotate` 후 재시작하면 모든 브라우저가 로그아웃됩니다.
+- 로그인 실패가 한 주소에서 1분에 10번(모든 주소를 합쳐 100번)이면 잠시 막습니다. `tailscale serve` 뒤에서는 프록시가 `X-Forwarded-For`에 적는 주소를 봅니다. `public_url`이 `https://`가 아니면 그 헤더는 믿지 않고 접속한 주소를 그대로 봅니다. `kirok-bridge pair --rotate` 후 재시작하면 모든 브라우저가 로그아웃됩니다.
 
 ### API (Bearer 인증)
 

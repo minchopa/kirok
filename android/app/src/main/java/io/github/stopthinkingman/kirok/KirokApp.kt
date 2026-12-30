@@ -24,6 +24,9 @@ class KirokApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** The trash is emptied at the start of the process; one that lives on does it again when the app is opened. */
+    val trashSweep = io.github.stopthinkingman.kirok.util.Throttle(24 * 60 * 60 * 1000L, android.os.SystemClock::elapsedRealtime)
+
     /** A restore was cut off before its commit (process death): the backup screen says so once. */
     @Volatile var restoreInterrupted: Boolean = false
 
@@ -76,8 +79,8 @@ class KirokApp : Application() {
             // v3: DataStore vocabulary → glossary_terms (§7.3 ③; retried next start on failure).
             runCatching { graph.glossary.migrateIfNeeded(graph.settings) }
             runCatching { graph.db.scanLedger().deleteOlderThan(System.currentTimeMillis() - io.github.stopthinkingman.kirok.data.db.ScanLedgerEntity.KEEP_MS) }
-            // Deletions whose undo window was cut short by the process dying are finished now.
-            runCatching { graph.deletes.purgePending() }
+            // What has been in the trash for 30 days.
+            runCatching { graph.deletes.purgeExpired() }
             runCatching { graph.library.watch() }
             // Shares cancelled by a crash / process death leave copies nobody references (§9.2).
             runCatching { graph.imports.cleanupOrphans() }

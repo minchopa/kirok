@@ -3,6 +3,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="app_name">Kirok</string>
     <string name="share_label">Transcribe with Kirok</string>
+    <string name="tile_record">녹음</string>
 
     <!-- Onboarding -->
     <string name="ob_progress">시작하기 %1$d/%2$d</string>

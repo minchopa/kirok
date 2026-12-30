@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok.data.repo
 
 import io.github.stopthinkingman.kirok.data.budget.BudgetDecision
 import io.github.stopthinkingman.kirok.data.budget.BudgetLedger
+import io.github.stopthinkingman.kirok.data.db.QueueRow
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 
@@ -12,7 +13,7 @@ interface TombstoneStore {
     suspend fun getRaw(id: Long): RecordingEntity?
     suspend fun hasActiveUri(uri: String): Boolean
     suspend fun put(e: RecordingEntity)
-    suspend fun tombstones(): List<RecordingEntity>
+    suspend fun tombstones(): List<QueueRow>
     /** Every [io.github.stopthinkingman.kirok.data.db.TombstoneTables.PURGED] table + cross-recording Ask messages. */
     suspend fun deleteChildren(recordingId: Long)
     /** Gives back an open (not yet confirmed) budget reservation; no-op when there is none. */
@@ -98,11 +99,12 @@ data class SoftDeleteResult(val deleted: List<Long>, val blockedInProgress: List
  * In-place tombstone deletion (V2_UX_PLAN §4.3). The row is never removed: its unique `mediaUri` and
  * `audioSha256` keep the detector from treating the audio as new (which would bill it again).
  *
- *  1. [softDelete] – `deletedAtMs = now` (hidden everywhere, undoable for a few seconds)
+ *  1. [softDelete] – `deletedAtMs = now`: the trash. Hidden everywhere else, with everything it has, for [KEEP_MS]
  *  2. [purge]      – contents wiped in one transaction, state forced to SKIPPED / not auto-eligible
  *
- * [undo] reverses step 1 before the purge, [revive] brings a purged tombstone back as an unprocessed
- * ("미처리") item that is only transcribed when the user explicitly asks.
+ * [undo] brings it back from the trash, [purgeExpired] empties what was there long enough, and [revive] shows a purged
+ * tombstone again as an unprocessed ("미처리") item that is only transcribed when the user explicitly asks.
+ * A deletion on the phone and one on the web are the same: the row is all that is known of it.
  */
 class RecordingDeleter(
     private val store: TombstoneStore,
@@ -110,13 +112,8 @@ class RecordingDeleter(
     private val dropJob: (String) -> Unit = {},
     /** Gets the id of each such row: what it has sent, and the pieces it was cut into. */
     private val dropFiles: (Long) -> Unit = {},
-    /** Whether a hidden row was deleted on the web, asked in the transaction that would wipe it. */
-    private val web: (RecordingEntity) -> Web = { Web.NO },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    /** Deleted on the web: [KEPT] for 30 days, then [EXPIRED]. [NO]: deleted on the phone. */
-    enum class Web { NO, KEPT, EXPIRED }
-
     suspend fun softDelete(ids: Collection<Long>): SoftDeleteResult = store.tx {
         val deleted = mutableListOf<Long>()
         val blocked = mutableListOf<Long>()
@@ -126,15 +123,15 @@ class RecordingDeleter(
             if (cur.deletedAtMs != null) continue
             // Checked inside the transaction (never from the UI's possibly stale copy).
             if (!canDelete(cur)) { blocked += id; continue }
-            // A queued item may hold a budget reservation that would otherwise stay on the month total.
-            if (cur.state in RELEASE_ON_DELETE) store.releaseBudget(id)
+            // An open reservation would otherwise stay on the month total for as long as the row is in the trash.
+            store.releaseBudget(id)
             store.put(cur.copy(deletedAtMs = now, updatedAtMs = now))
             deleted += id
         }
         SoftDeleteResult(deleted, blocked)
     }
 
-    /** Undo within the snackbar window: only rows that were not purged yet come back unchanged. */
+    /** Out of the trash, as it was. Only rows that were not purged yet. */
     suspend fun undo(ids: Collection<Long>): List<RecordingEntity> = store.tx {
         ids.mapNotNull { id ->
             val cur = store.getRaw(id) ?: return@mapNotNull null
@@ -143,27 +140,28 @@ class RecordingDeleter(
         }
     }
 
-    /**
-     * Wipes the contents of soft-deleted rows. Returns the purged rows (to release URI grants, notifications). What the web
-     * deleted stays for its 30 days unless the user wants it gone [now].
-     */
-    suspend fun purge(ids: Collection<Long>, now: Boolean = false): List<RecordingEntity> = wiping { jobs ->
-        ids.mapNotNull { id ->
-            val cur = store.getRaw(id) ?: return@mapNotNull null
-            if (cur.deletedAtMs == null || isPurged(cur)) return@mapNotNull null
-            if (!now && web(cur) == Web.KEPT) return@mapNotNull null
-            cur.interactionId?.let { jobs += it }
-            store.deleteChildren(id)
-            // Unconditional: a worker may have reserved budget between our state check and the hide.
-            store.releaseBudget(id)
-            purged(cur, clock()).also { store.put(it) }
-        }
-    }
+    /** Wipes the contents of rows in the trash, now. Returns the purged rows (to release URI grants, notifications). */
+    suspend fun purge(ids: Collection<Long>): List<RecordingEntity> = wipe(ids) { true }
 
-    /** The wipe clears `interactionId`, so the references are collected first and dropped once it is committed. */
-    private suspend fun wiping(block: suspend (MutableList<String>) -> List<RecordingEntity>): List<RecordingEntity> {
+    /** What has been in the trash for [KEEP_MS]. */
+    suspend fun purgeExpired(): List<RecordingEntity> =
+        wipe(store.tombstones().filter { isExpired(it, clock()) }.map { it.id }) { isExpired(it, clock()) }
+
+    /** [still]: asked again in the transaction, the row may have been restored and deleted anew meanwhile. */
+    private suspend fun wipe(ids: Collection<Long>, still: (RecordingEntity) -> Boolean): List<RecordingEntity> {
         val jobs = mutableListOf<String>()
-        val rows = store.tx { block(jobs) }
+        val rows = store.tx {
+            ids.mapNotNull { id ->
+                val cur = store.getRaw(id) ?: return@mapNotNull null
+                if (cur.deletedAtMs == null || isPurged(cur) || !still(cur)) return@mapNotNull null
+                cur.interactionId?.let { jobs += it }
+                store.deleteChildren(id)
+                // Unconditional: a worker may have reserved budget between our state check and the hide.
+                store.releaseBudget(id)
+                purged(cur, clock()).also { store.put(it) }
+            }
+        }
+        // The wipe clears `interactionId`, so the references were collected first and are dropped once it is committed.
         jobs.forEach { runCatching { dropJob(it) } }
         rows.forEach { runCatching { dropFiles(it.id) } }
         return rows
@@ -173,40 +171,43 @@ class RecordingDeleter(
         if (!store.hasActiveUri(uri)) release()
     }
 
-    /** Leftovers from an earlier session (app killed during the undo window), and what the web deleted 30 days ago. */
-    suspend fun purgePending(): List<RecordingEntity> =
-        purge(store.tombstones().filter { !isPurged(it) }.map { it.id })
-
     /**
-     * "삭제한 녹음 다시 표시": the row stays (deleting it would make the next scan re-queue and bill it);
+     * "영구 삭제한 녹음 다시 표시": the row stays (deleting it would make the next scan re-queue and bill it);
      * it reappears as SKIPPED + not auto-eligible, i.e. under "미처리" with a manual "처리하기".
+     * One that still is in the trash comes back as it was.
      */
-    suspend fun revive(ids: Collection<Long>): List<RecordingEntity> = wiping { jobs ->
+    suspend fun revive(ids: Collection<Long>): List<RecordingEntity> = store.tx {
         ids.mapNotNull { id ->
             val cur = store.getRaw(id) ?: return@mapNotNull null
             if (cur.deletedAtMs == null) return@mapNotNull null
-            if (!isPurged(cur) && web(cur) != Web.NO) {
-                // Its contents are still here: back as it was.
-                return@mapNotNull cur.copy(deletedAtMs = null, updatedAtMs = clock()).also { store.put(it) }
-            }
-            val base = if (isPurged(cur)) cur else { cur.interactionId?.let { jobs += it }; store.deleteChildren(id); purged(cur, clock()) }
-            base.copy(deletedAtMs = null, stateReason = REVIVED_REASON, updatedAtMs = clock()).also { store.put(it) }
+            val back = cur.copy(deletedAtMs = null, updatedAtMs = clock())
+            (if (isPurged(cur)) back.copy(stateReason = REVIVED_REASON) else back).also { store.put(it) }
         }
     }
 
-    suspend fun reviveAll(): List<RecordingEntity> = revive(store.tombstones().map { it.id })
+    /** Everything that was deleted for good. The trash stays as it is. */
+    suspend fun reviveAll(): List<RecordingEntity> = revive(store.tombstones().filter { isPurged(it) }.map { it.id })
 
     companion object {
         const val PURGED_REASON = "삭제됨"
         const val REVIVED_REASON = "삭제했던 녹음 · 직접 선택하면 처리합니다"
 
+        /** How long the trash keeps a recording. */
+        const val KEEP_MS = 30L * 24 * 60 * 60 * 1000
+
+        /** Days until the trash empties it, 0 to 30. */
+        fun daysLeft(deletedAtMs: Long, nowMs: Long): Int = ((deletedAtMs + KEEP_MS - nowMs + 86_399_999) / 86_400_000).toInt().coerceIn(0, 30)
+
+        fun inTrash(r: QueueRow): Boolean = r.deletedAtMs != null && !isPurged(r)
+
+        fun isExpired(r: QueueRow, nowMs: Long): Boolean = inTrash(r) && nowMs - r.deletedAtMs!! >= KEEP_MS
+
         /** Already billed or held by a running worker. */
         val IN_PROGRESS = setOf(RecordingState.UPLOADING, RecordingState.TRANSCRIBING, RecordingState.SUMMARIZING)
-        val RELEASE_ON_DELETE = setOf(RecordingState.QUEUED, RecordingState.RETRYING)
 
         fun canDelete(r: RecordingEntity): Boolean = r.state !in IN_PROGRESS
 
-        fun isPurged(r: RecordingEntity): Boolean =
+        fun isPurged(r: QueueRow): Boolean =
             r.deletedAtMs != null && r.state == RecordingState.SKIPPED && r.stateReason == PURGED_REASON
 
         /**

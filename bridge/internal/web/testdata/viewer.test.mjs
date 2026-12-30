@@ -52,6 +52,14 @@ test("깨진 문서도 읽는다", () => {
   assert.equal(K.normDoc({ title: "a\u202eb" }).title, "ab");
 });
 
+test("보내는 중인 할 일 체크", () => {
+  const doc = K.normDoc(fx.normalDocs()[0]), [a, b] = doc.summaries[0].todos;
+  const shown = K.withTicks(doc, new Map([[a.id, false], [b.id, true]]));
+  eq(shown.summaries[0].todos.map((t) => t.done), [false, true, false]);
+  eq(doc.summaries[0].todos.map((t) => t.done), [true, false, false]); // 받은 문서는 그대로
+  assert.equal(K.hasTodo(doc, a.id), true); assert.equal(K.hasTodo(doc, fx.todoId("없는 일")), false);
+});
+
 test("화자 비중", () => {
   eq(K.shares([{ name: "a", ms: 1, chars: 0 }]), []);
   eq(K.shares([{ name: "a", ms: 0, chars: 0 }, { name: "b", ms: 0, chars: 0 }]), []);

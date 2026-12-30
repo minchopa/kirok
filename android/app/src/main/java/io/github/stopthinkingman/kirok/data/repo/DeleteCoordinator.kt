@@ -10,8 +10,6 @@ import io.github.stopthinkingman.kirok.worker.Notifications
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import io.github.stopthinkingman.kirok.graph
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -20,8 +18,8 @@ import kotlinx.coroutines.launch
 data class DeletedBatch(val ids: List<Long>, val blockedInProgress: Int, val label: String)
 
 /**
- * App-wide two-step delete (V2_UX_PLAN §4.2/§4.3): hide now, purge after the undo window. Lives in the app scope
- * so a delete started on the detail screen still purges after navigating back, and Home can show the undo.
+ * App-wide deletion: into the trash at once, wiped after 30 days or when the user says so (V2_UX_PLAN §4.2/§4.3).
+ * Lives in the app scope, so Home can show the undo of a delete started on the detail screen.
  */
 class DeleteCoordinator(
     private val context: Context,
@@ -30,28 +28,19 @@ class DeleteCoordinator(
 ) {
     private val _events = MutableSharedFlow<DeletedBatch>(extraBufferCapacity = 4)
     val events: SharedFlow<DeletedBatch> = _events
-    private val pending = mutableMapOf<List<Long>, Job>()
 
     suspend fun delete(ids: Collection<Long>, label: String): DeletedBatch? {
         val r = repo.deleter.softDelete(ids)
         if (r.deleted.isEmpty()) return DeletedBatch(emptyList(), r.blockedInProgress.size, label).takeIf { r.blockedInProgress.isNotEmpty() }
         r.deleted.forEach { Notifications.cancelFor(context, it) }
         val batch = DeletedBatch(r.deleted, r.blockedInProgress.size, label)
-        synchronized(pending) {
-            pending[r.deleted] = scope.launch {
-                delay(UNDO_WINDOW_MS + 500)
-                purge(r.deleted)
-            }
-        }
         _events.tryEmit(batch)
+        scope.launch { runCatching { deletionReachesBackups() } }
         return batch
     }
 
     fun undo(batch: DeletedBatch) {
-        synchronized(pending) { pending.remove(batch.ids)?.cancel() }
-        scope.launch {
-            cameBack(repo.deleter.undo(batch.ids))
-        }
+        scope.launch { restore(batch.ids) }
     }
 
     private suspend fun cameBack(back: List<RecordingEntity>) {
@@ -62,11 +51,10 @@ class DeleteCoordinator(
             separation.summaries.releaseDue()
         }
         if (back.any { it.state == RecordingState.QUEUED || it.state == RecordingState.RETRYING }) WorkScheduler.enqueueTranscribe(context)
+        if (back.isNotEmpty()) runCatching { WorkScheduler.backupIfActive(context, context.graph.settings.current()) }
     }
 
-    // ---- deleted on the web (WEB_LIBRARY_PLAN §4)
-
-    private val trash get() = context.graph.readable.trash
+    // ---- the trash
 
     /** Back as they were. */
     suspend fun restore(ids: Collection<Long>) = cameBack(repo.deleter.undo(ids))
@@ -74,26 +62,22 @@ class DeleteCoordinator(
     /** The web brought them back: what follows an undo. */
     suspend fun restoredOnWeb(ids: Collection<Long>) = cameBack(ids.mapNotNull { repo.get(it) }.filter { it.deletedAtMs == null })
 
-    suspend fun purgeNow(ids: Collection<Long>) = cleanup(repo.deleter.purge(ids, now = true))
+    suspend fun purgeNow(ids: Collection<Long>) = cleanup(repo.deleter.purge(ids))
 
     /** After 30 days. */
-    suspend fun purgeExpired() = trash.expired().let { if (it.isNotEmpty()) cleanup(repo.deleter.purge(it)) }
+    suspend fun purgeExpired() = cleanup(repo.deleter.purgeExpired())
 
-    suspend fun reviveAll(): Int {
-        return repo.deleter.reviveAll().also { all -> cameBack(all.filter { it.stateReason != RecordingDeleter.REVIVED_REASON }) }.size
+    suspend fun reviveAll(): Int = repo.deleter.reviveAll().size
+
+    /** §6.1 트리거: the deletion reaches the backups as a tombstone, and a copy that waited for Google Drive goes. */
+    private suspend fun deletionReachesBackups() {
+        val g = context.graph
+        // On its own: it may have to wait for an upload to stop.
+        scope.launch { runCatching { g.backup.tidyDrive() } }
+        WorkScheduler.backupIfActive(context, g.settings.current())
     }
-
-    private suspend fun purge(ids: List<Long>) {
-        synchronized(pending) { pending.remove(ids) }
-        val purged = runCatching { repo.deleter.purge(ids) }.getOrDefault(emptyList())
-        cleanup(purged)
-    }
-
-    suspend fun purgePending() = cleanup(repo.deleter.purgePending())
 
     private suspend fun cleanup(purged: List<RecordingEntity>) {
-        // A copy of it that waited for Google Drive. On its own: it may have to wait for an upload to stop.
-        if (purged.isNotEmpty()) scope.launch { runCatching { context.graph.backup.tidyDrive() } }
         val checks = context.getSharedPreferences("todo_checks", Context.MODE_PRIVATE).edit()
         purged.forEach { checks.remove("rec-${it.id}") }
         checks.apply()
@@ -112,11 +96,7 @@ class DeleteCoordinator(
                 runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(it.mediaUri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
         }
-        // §6.1 트리거: the deletion reaches the PC backup as a tombstone.
-        if (purged.isNotEmpty()) runCatching {
-            val g = (context.applicationContext as io.github.stopthinkingman.kirok.KirokApp).graph
-            io.github.stopthinkingman.kirok.worker.WorkScheduler.backupIfActive(context, g.settings.current())
-        }
+        if (purged.isNotEmpty()) runCatching { deletionReachesBackups() }
     }
 
     companion object {

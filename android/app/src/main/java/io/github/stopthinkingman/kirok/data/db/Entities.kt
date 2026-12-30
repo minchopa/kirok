@@ -27,7 +27,7 @@ import kotlinx.serialization.Serializable
 /** @Serializable only for the backup row codec (column names = property names); Room ignores it. */
 @Serializable
 data class RecordingEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) override val id: Long = 0,
     val mediaUri: String,
     val displayName: String,
     val relativePath: String? = null,
@@ -39,8 +39,8 @@ data class RecordingEntity(
     val audioSha256: String? = null,
     val counterpart: String? = null,
     val recordedAtMs: Long? = null,
-    val state: RecordingState,
-    val stateReason: String? = null,
+    override val state: RecordingState,
+    override val stateReason: String? = null,
     /** Automatic queue entries must still satisfy current folder rules. Explicit requests bypass them. */
     val autoEligible: Boolean = true,
     // Summary
@@ -59,15 +59,15 @@ data class RecordingEntity(
     val transcriptJson: String? = null,
     val diarized: Boolean = false,
     // Resume bookkeeping (Gemini)
-    val interactionId: String? = null,
-    val remoteFileName: String? = null,
-    val attempts: Int = 0,
+    override val interactionId: String? = null,
+    override val remoteFileName: String? = null,
+    override val attempts: Int = 0,
     val costMicros: Long = 0,
     val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
+    override val updatedAtMs: Long = System.currentTimeMillis(),
     // ---- v2 (MIGRATION_1_2)
     /** Tombstone: hidden from every list; the row stays so detection never re-imports (and re-bills) it. */
-    val deletedAtMs: Long? = null,
+    override val deletedAtMs: Long? = null,
     @ColumnInfo(defaultValue = "0") val starred: Boolean = false,
     val starredAtMs: Long? = null,
     val userNote: String? = null,
@@ -88,7 +88,9 @@ data class RecordingEntity(
     @ColumnInfo(defaultValue = "0") val askExcluded: Boolean = false,
     /** Non-primary summaries, moment notes and photo text, for full-text search. */
     val searchExtra: String? = null,
-)
+) : QueueRow {
+    override val hasTranscript: Boolean get() = transcriptText != null
+}
 
 object Tags {
     const val MAX = 10

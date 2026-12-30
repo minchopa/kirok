@@ -13,6 +13,7 @@
   const LIMIT = { title: 200, note: 20000, summary: 20000, tags: 10, tag: 30 };
   const FIELDS = ["title", "tags", "summary", "note"];
   const FIELD_NAME = { title: "제목", tags: "태그", note: "메모", summary: "요약" };
+  const TODO_ID = /^[0-9a-f]{64}$/; // 폰이 할 일 글에서 만든 이름
 
   const str = (v) => (typeof v === "string" ? v : typeof v === "number" && isFinite(v) ? String(v) : "");
   const arr = (v) => (Array.isArray(v) ? v : []);
@@ -154,6 +155,10 @@
     return d;
   }
 
+  /** 보내는 중인 체크를 먼저 보여 준다. want: 할 일 이름 → 끝냄. */
+  const withTicks = (doc, want) => Object.assign({}, doc, { summaries: doc.summaries.map((s) => Object.assign({}, s, { todos: s.todos.map((t) => (want.has(t.id) ? Object.assign({}, t, { done: want.get(t.id) }) : t)) })) });
+  const hasTodo = (doc, id) => doc.summaries.some((s) => s.todos.some((t) => t.id === id));
+
   /** 말한 시간(없으면 글자 수)의 비중. 합이 0이거나 혼자면 비운다. */
   function shares(speakers) {
     const by = speakers.some((s) => s.ms) ? "ms" : "chars", sum = speakers.reduce((a, s) => a + s[by], 0);
@@ -232,7 +237,7 @@
     return next;
   }
 
-  const pure = { stamp, relative, group, clock, span, eventWhen, blocks, inline, fileHref, normItem, normDoc, shares, plain, stats, short, parseRoute, routeHash, tidy, changes, problem, merge, today, dayNum, show };
+  const pure = { stamp, relative, group, clock, span, eventWhen, blocks, inline, fileHref, normItem, normDoc, shares, plain, stats, short, parseRoute, routeHash, tidy, changes, problem, merge, withTicks, hasTodo, today, dayNum, show };
   if (typeof document === "undefined") { globalThis.KirokViewer = pure; return; }
 
   // ---------------------------------------------------------------- DOM
@@ -344,7 +349,7 @@
 
   const S = {
     mode: "web", now: today(), devices: [], dev: "", items: [], hits: null, q: "", filter: null, route: parseRoute(""),
-    detail: null, draft: null, ui: {}, online: true, ready: false,
+    detail: null, draft: null, ui: {}, online: true, ready: false, ticks: new Map(),
   };
 
   function card(it, o) {
@@ -491,23 +496,29 @@
 
   // ---------------------------------------------------------------- 상세
 
-  function eventsCard(events) {
+  /** `file`: 같은 출처의 캘린더 파일 주소. PC 웹에만 있다(내보낸 HTML에는 없다). */
+  function eventsCard(events, file) {
     const rows = events.map((e) => ({ e, w: eventWhen(e, S.now) }));
     rows.sort((a, b) => (a.w.past - b.w.past) || (a.w.st ? a.w.st.day : 1e9) - (b.w.st ? b.w.st.day : 1e9));
-    return h("section", { class: "card events" }, head("일정", "event", h("span", { class: "sub num" }, rows.length + "개")), h("ul", {}, rows.map(({ e, w }) =>
+    return h("section", { class: "card events" }, head("일정", "event", h("span", { class: "sub num" }, rows.length + "개"),
+      file && rows.some(({ w }) => w.st) && h("a", { class: "btn sm ghost", href: file, download: "" }, "캘린더 파일 받기")), h("ul", {}, rows.map(({ e, w }) =>
       h("li", { class: "ev" + (w.past ? " past" : "") },
         w.st ? h("div", { class: "day", "aria-hidden": "true" }, w.p.m + "월", h("b", {}, w.p.d), WEEK[w.p.w] + "요일") : h("div", { class: "day none", "aria-hidden": "true" }, h("b", {}, "?"), "미정"),
         h("div", { class: "grow" }, h("h3", { class: "iso" }, show(e.title)), h("p", { class: "when" }, iso(w.when, "num"), w.far && h("span", { class: "badge" + (w.past ? "" : " info") }, w.far)),
           show(e.place) && h("p", { class: "sub iso" }, show(e.place)), w.said && h("p", { class: "sub iso" }, "“" + w.said + "”"))))));
   }
 
-  function todosCard(todos) {
+  /** `tick(id, done)`: PC 웹에서만 누를 수 있다. 이름이 없는 할 일(예전 앱이 보낸 것)은 보기만 한다. */
+  function todosCard(todos, tick) {
     const done = todos.filter((t) => t.done === true).length;
+    const row = (t) => {
+      const on = t.done === true, id = tick && TODO_ID.test(str(t.id)) ? t.id : "";
+      const body = [icon(on ? "checkbox_on" : "checkbox_off"), h("span", { class: "grow" }, !id && h("span", { class: "sr" }, on ? "끝냄: " : "남음: "), iso(show(t.text), "tx"),
+        (show(t.owner) || show(t.due)) && h("span", { class: "marks" }, show(t.owner) && h("span", { class: "badge iso" }, show(t.owner)), show(t.due) && h("span", { class: "badge info iso" }, show(t.due))))];
+      return h("li", { class: "todo" + (on ? " done" : "") }, id ? h("button", { type: "button", class: "tick", role: "checkbox", "aria-checked": String(on), "data-todo": id, on: { click: () => tick(id, !on) } }, body) : body);
+    };
     return h("section", { class: "card todos" }, head("할 일", "checkbox_on", h("span", { class: "sub num", "aria-label": todos.length + "개 중 " + done + "개 끝냄" }, done + " / " + todos.length)),
-      hbar(done / todos.length, "thin"),
-      h("ul", {}, todos.map((t) => h("li", { class: "todo" + (t.done === true ? " done" : "") }, icon(t.done === true ? "checkbox_on" : "checkbox_off"),
-        h("div", { class: "grow" }, h("span", { class: "sr" }, t.done === true ? "끝냄: " : "남음: "), iso(show(t.text), "tx"),
-          (show(t.owner) || show(t.due)) && h("div", { class: "marks" }, show(t.owner) && h("span", { class: "badge iso" }, show(t.owner)), show(t.due) && h("span", { class: "badge info iso" }, show(t.due))))))));
+      hbar(done / todos.length, "thin"), h("ul", {}, todos.map(row)));
   }
 
   const color = (i) => (i < 0 ? "var(--faint)" : "var(--c" + (i % 8) + ")");
@@ -588,7 +599,7 @@
     const ui = o.ui, sum = doc.summaries.find((s) => s.key === ui.key) || doc.summaries.find((s) => s.primary) || doc.summaries[0];
     const speakers = shares(doc.speakers), pend = o.pending || [];
     const parted = sum && [
-      (sum.todos.length > 0 || sum.events.length > 0) && h("div", { class: "duo" }, sum.todos.length > 0 && todosCard(sum.todos), sum.events.length > 0 && eventsCard(sum.events)),
+      (sum.todos.length > 0 || sum.events.length > 0) && h("div", { class: "duo" }, sum.todos.length > 0 && todosCard(sum.todos, o.tick), sum.events.length > 0 && eventsCard(sum.events, o.ics && o.ics(sum.key))),
       sum.sections.length > 0 && h("div", { class: "duo" }, sum.sections.map((s) => h("section", { class: "card" }, h("h2", { class: "iso" }, s.heading || "내용"), h("ul", { class: "dotlist" }, s.items.map((t) => h("li", {}, iso(t))))))),
     ];
     return h("article", { class: "stack" },
@@ -652,7 +663,7 @@
     window.addEventListener("hashchange", onHash);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
-    window.addEventListener("beforeunload", (e) => { if (dirty()) { e.preventDefault(); e.returnValue = ""; } });
+    window.addEventListener("beforeunload", (e) => { if (dirty() || S.ticks.size) { e.preventDefault(); e.returnValue = ""; } });
     setInterval(() => { if (document.visibilityState === "visible" && loginBox.hidden) refresh(); }, 20000);
     const code = takeCode();
     if (code) login(code); else begin();
@@ -685,6 +696,7 @@
     if (!loginBox.hidden && !error) return;
     if (!dirty()) { // 쓰던 글이 없으면 화면에 남은 내용도 지운다
       Object.assign(S, { draft: null, items: [], hits: null, detail: null, devices: [], itemsText: "", sig: "", loaded: false });
+      S.ticks.clear();
       swap(mainPane); if (listBox.stop) listBox.stop(); swap(listBox);
     }
     app.hidden = true;
@@ -725,7 +737,7 @@
     if (all && !(await ask("모든 기기에서 로그아웃할까요?", "이 PC 웹에 로그인한 모든 브라우저가 로그아웃돼요.", "로그아웃"))) return;
     S.draft = null;
     try { await api("logout", all ? { all: true } : {}); } catch (e) { if (e.status !== 401) { toast(say(e)); return; } }
-    S.q = ""; S.filter = null; S.ready = false; S.ui = {};
+    S.q = ""; S.filter = null; S.ready = false; S.ui = {}; S.ticks.clear();
     history.replaceState(null, "", location.pathname);
     showLogin();
   }
@@ -791,8 +803,8 @@
     if (moved) drawMain(!!(old && old.doc));
   }
   function answer(uid, data) {
-    const o = obj(data), c = obj(obj(o.conflict).set);
-    return { uid, text: JSON.stringify(o), rev: typeof o.rev === "number" ? o.rev : 0, doc: normDoc(o.doc), edit: obj(o.edit), conflict: Object.keys(c).length ? c : null, reason: show(obj(o.conflict).reason) };
+    const o = obj(data), c = obj(obj(o.conflict).set), refused = str(obj(o.conflict).action);
+    return { uid, text: JSON.stringify(o), rev: typeof o.rev === "number" ? o.rev : 0, doc: normDoc(o.doc), edit: obj(o.edit), conflict: Object.keys(c).length || refused ? c : null, refused, reason: show(obj(o.conflict).reason) };
   }
   let busy = false, again = 0;
   async function refresh(force) {
@@ -898,17 +910,22 @@
     const D = S.detail, up = icb("arrow_back", "목록으로", close);
     if (!D) { put(h("div", { class: "stack" }, h("div", { class: "dhead" }, up), h("div", { class: "card skel" }), h("div", { class: "card skel" }))); return; }
     if (!D.doc) { put(h("div", { class: "dhead" }, up), D.gone ? empty("delete", "지워졌거나 없는 녹음이에요") : empty("sync", D.error, null, btn("다시 시도", "", () => loadDetail()))); return; }
-    const doc = D.doc, action = str(D.edit.action), set = obj(D.edit.set), purge = action === "purge";
-    const pending = FIELDS.filter((f) => f in set).map((f) => FIELD_NAME[f]).concat(action === "trash" ? "삭제" : action === "restore" ? "되돌리기" : purge ? "완전히 삭제" : []);
+    const action = str(D.edit.action), set = obj(D.edit.set), purge = action === "purge";
+    const dev = S.dev, mine = S.ticks.get(dev + "/" + D.uid), doc = mine ? withTicks(D.doc, mine.want) : D.doc;
+    const held = mainPane.contains(document.activeElement) && str(document.activeElement.getAttribute("data-todo"));
+    const pending = FIELDS.filter((f) => f in set).map((f) => FIELD_NAME[f]).concat("todos" in set ? "할 일 체크" : [], action === "trash" ? "삭제" : action === "restore" ? "되돌리기" : purge ? "완전히 삭제" : []);
     const ui = S.ui[D.uid] || (S.ui[D.uid] = {});
     const redraw = (k) => { drawMain(true); if (k) { const c = mainPane.querySelector('.tags [aria-pressed="true"]'); if (c) c.focus({ preventScroll: true }); } };
     put(detail(doc, {
       ui, back: up, pending, redraw, notice: D.conflict && conflictCard(D),
+      ics: (key) => "api/" + at(S.dev, D.uid, "events.ics") + (key ? "?key=" + encodeURIComponent(key) : ""),
+      tick: doc.trashed || purge ? null : (id, done) => tick(dev, D, id, done),
       actions: purge ? null : doc.trashed
         ? [btn("되돌리기", "sm", () => act("restore", "되돌렸어요")), icb("delete", "완전히 삭제", async () => { if (await ask("완전히 삭제할까요?", "요약, 메모, 전사문이 지워지고 되돌릴 수 없어요. 폰의 음성 파일은 그대로예요.", "완전히 삭제", true)) act("purge", "폰이 연결되면 완전히 지워져요"); })]
         : [D.doc.can.length > 0 && icb("edit", "편집", () => { S.pushed = true; go(Object.assign({}, r, { edit: true })); }), icb("delete", "삭제", async () => { if (await ask("휴지통으로 옮길까요?", "폰에서도 숨겨져요. 30일 동안 되돌릴 수 있어요.", "삭제", true)) act("trash", "휴지통으로 옮겼어요"); })],
     }));
     if (keep) mainPane.scrollTop = y; else if (document.activeElement === document.body || narrow()) mainPane.querySelector("h1").focus({ preventScroll: true });
+    if (held && TODO_ID.test(held)) { const b = mainPane.querySelector('[data-todo="' + held + '"]'); if (b) b.focus({ preventScroll: true }); }
   }
   function close() { if (S.route.edit) leaveEdit(); else go({ dev: S.dev, trash: S.route.trash }); }
 
@@ -926,9 +943,55 @@
   }
   let busyAct = false;
 
+  // ---- 할 일 체크: 누르는 즉시 보이고, 녹음마다 차례로 보낸다
+
+  function tick(dev, D, id, done) {
+    const key = dev + "/" + D.uid;
+    let t = S.ticks.get(key);
+    if (!t) S.ticks.set(key, (t = { dev, uid: D.uid, rev: D.rev, want: new Map(), busy: false }));
+    t.want.set(id, done);
+    drawMain(true);
+    if (!t.busy) sendTicks(key, t);
+  }
+
+  async function sendTicks(key, t) {
+    t.busy = true;
+    const shownNow = () => S.dev === t.dev && !!S.detail && S.detail.uid === t.uid;
+    const took = (next) => { t.rev = next.rev; if (shownNow()) { detailRun++; S.detail = next; } };
+    let lost = 0, offline = false;
+    while (t.want.size && S.ticks.get(key) === t) {
+      if (shownNow() && S.detail.rev > t.rev) t.rev = S.detail.rev;
+      const sent = new Map(t.want);
+      try {
+        took(answer(t.uid, (await api(at(t.dev, t.uid), { rev: t.rev, set: { todos: Object.fromEntries(sent) } }, "PATCH")).data));
+        for (const [id, done] of sent) if (t.want.get(id) === done) t.want.delete(id);
+        lost = 0;
+      } catch (e) {
+        if (e.status === 409 && e.body.doc && ++lost <= 3) { // 그사이 바뀌었다: 남아 있는 할 일만 다시 보낸다
+          const next = answer(t.uid, e.body), gone = Array.from(t.want.keys()).filter((id) => !hasTodo(next.doc, id));
+          took(next);
+          gone.forEach((id) => t.want.delete(id));
+          if (gone.length) toast("할 일 목록이 바뀌어 체크를 되돌렸어요. 다시 확인해 주세요");
+          continue;
+        }
+        t.want.clear(); offline = !e.status;
+        if (e.status !== 401) toast("체크를 되돌렸어요. " + say(e));
+      }
+    }
+    if (S.ticks.get(key) !== t) return; // 로그아웃했다
+    S.ticks.delete(key);
+    if (!S.draft && shownNow()) drawMain(true);
+    if (!offline) refresh(true); // 끊겼을 때 다시 읽으면 위의 알림을 덮는다
+  }
+
   /** 폰에서 먼저 바뀐 값이 이긴 뒤: 내가 쓴 글을 보여 주고 고르게 한다. */
   function conflictCard(D) {
     const mine = FIELDS.filter((f) => f in D.conflict);
+    const no = { trash: "폰에서 삭제하지 못했어요", restore: "폰에서 되돌리지 못했어요", purge: "폰에서 완전히 삭제하지 못했어요" }[D.refused];
+    const why = D.reason && h("p", { class: "sub iso" }, "이유: " + D.reason);
+    const checks = "todos" in D.conflict && h("p", { class: "sub" }, "할 일 체크는 폰의 상태로 되돌렸어요. 필요하면 다시 체크해 주세요.");
+    // 삭제, 되돌리기, 완전히 삭제, 할 일 체크만 거절된 것: 남길 글이 없으니 알리기만 한다.
+    if (!mine.length) return noteCard("", no || (checks ? "할 일 체크를 폰에 반영하지 못했어요" : "폰에 반영하지 못했어요"), checks, why, h("div", { class: "row wrap" }, btn("확인", "", () => act("dismiss-conflict", "확인했어요"))));
     const again = btn("다시 적용", "pri", async () => {
       const set = {};
       for (const f of mine) if (D.doc.can.includes(f)) set[f] = tidy(f, f === "tags" ? arr(D.conflict[f]).map(str) : str(D.conflict[f]));
@@ -941,7 +1004,7 @@
       } catch (e) { again.disabled = false; toast(say(e)); }
       refresh(true);
     });
-    return noteCard("", "폰에 반영하지 못한 내용이 있어요", h("p", { class: "sub" }, "지금은 폰의 값이에요. 내가 쓴 내용은 아래에 있어요."), D.reason && h("p", { class: "sub iso" }, "이유: " + D.reason),
+    return noteCard("", "폰에 반영하지 못한 내용이 있어요", h("p", { class: "sub" }, "지금은 폰의 값이에요. 내가 쓴 내용은 아래에 있어요."), no && h("p", { class: "sub" }, no + "."), checks, why,
       mine.map((f) => h("div", { class: "field" }, h("p", { class: "lab" }, "내가 쓴 " + FIELD_NAME[f]), h("p", { class: "quote iso", tabindex: "0" }, valueText(f, D.conflict[f])))),
       h("div", { class: "row wrap" }, again, btn("버리기", "", async () => { if (await ask("내가 쓴 내용을 버릴까요?", "되돌릴 수 없어요.", "버리기", true)) act("dismiss-conflict", "버렸어요"); })));
   }

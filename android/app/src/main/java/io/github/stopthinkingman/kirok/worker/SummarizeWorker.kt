@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.github.stopthinkingman.kirok.data.budget.NetworkHold
 import io.github.stopthinkingman.kirok.data.budget.UploadPolicy
+import io.github.stopthinkingman.kirok.data.db.QueueRow
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.SummaryEntity
 import io.github.stopthinkingman.kirok.data.model.RecorderFilenameParser
@@ -75,7 +76,7 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             .filter { now - it.updatedAtMs > STALE_SUMMARIZING_MS }
             .forEach { g.recordings.transition(it.id, RecordingState.SUMMARY_PENDING, "요약 대기 중") }
         g.summaries.resetStale(STALE_SUMMARIZING_MS)
-        val targets = if (id > 0) listOfNotNull(g.recordings.get(id))
+        val targets: List<QueueRow> = if (id > 0) listOfNotNull(g.recordings.get(id))
         else g.recordings.inStates(RecordingState.TRANSCRIBED, RecordingState.SUMMARY_PENDING)
         val report = SummaryPass(
             now = System::currentTimeMillis,
@@ -85,7 +86,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             wifiOk = { bridgeAllowed(g.settings.current()) },
         ).run(
             manual = id > 0 && inputData.getBoolean(WorkScheduler.KEY_MANUAL, false),
-            primaries = g.separation.summaries.notHeld(targets.filter { it.transcriptText != null && it.state in SummaryStart.WAITING }) { it.id },
+            // Ids only: the rows with their bodies are read one at a time, when their turn comes.
+            primaries = g.separation.summaries.notHeld(targets.filter { it.hasTranscript && it.state in SummaryStart.WAITING }.map { it.id }) { it },
             sendPrimary = { summarizePrimary(it, g.settings.current()) },
             // Additional summaries of finished recordings (chips), oldest first.
             extras = { g.summaries.pending() },
@@ -121,8 +123,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         g.db.summaryTemplates().active().associateBy { it.id }
 
     /** The recording's own summary: v2 state machine + projection. */
-    private suspend fun summarizePrimary(listed: RecordingEntity, s: AppSettings): SendOutcome {
-        var rec = listed
+    private suspend fun summarizePrimary(id: Long, s: AppSettings): SendOutcome {
+        var rec = g.recordings.get(id) ?: return SendOutcome.Skipped
         if (rec.deletedAtMs != null) return SendOutcome.Skipped
         val client = g.bridge(s)
         var row: SummaryEntity? = null
@@ -130,8 +132,8 @@ class SummarizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (!client.isConfigured) throw BridgeException.NotConfigured()
             // A summary waiting for its speakers is left alone, whoever woke this pass. Nothing is written to the row.
             // The row is taken as it is now: it may have got its speakers since the list was read.
-            rec = g.separation.summaries.startUnlessHeld(listed.id) {
-                g.recordings.transition(listed.id, RecordingState.SUMMARIZING, "요약 중")
+            rec = g.separation.summaries.startUnlessHeld(id) {
+                g.recordings.transition(id, RecordingState.SUMMARIZING, "요약 중")
             } ?: return SendOutcome.Skipped
             val settings = if (rec.summaryTemplate.requiresNewBridge || s.defaultTemplate.requiresNewBridge) s else {
                 val caps = runCatching { client.health().capabilities }.getOrDefault(s.bridgeCapabilities)

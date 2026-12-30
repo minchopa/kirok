@@ -3,6 +3,8 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +24,15 @@ const (
 	maxTag     = 30
 	maxSummary = 20000
 	maxBase    = 64
+	// maxTodos is how many checks one request may carry.
+	maxTodos = 500
 )
+
+// A to-do is a field of its own, "todo:<id>". The phone makes the id from the
+// to-do's text, so a check made before a new summary cannot land on another one.
+const todoField = "todo:"
+
+var todoIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Actions on a recording.
 const (
@@ -37,9 +47,16 @@ type Set struct {
 	Note    *string   `json:"note,omitempty"`
 	Tags    *[]string `json:"tags,omitempty"`
 	Summary *string   `json:"summary,omitempty"`
+	// Todos holds checks by to-do id. It is replaced, never written into:
+	// copies of a Set share it.
+	Todos map[string]bool `json:"todos,omitempty"`
 }
 
 func (s *Set) has(f string) bool {
+	if id, ok := strings.CutPrefix(f, todoField); ok {
+		_, has := s.Todos[id]
+		return has
+	}
 	switch f {
 	case "title":
 		return s.Title != nil
@@ -55,6 +72,22 @@ func (s *Set) has(f string) bool {
 
 // copyField takes f from src; a nil value there clears it.
 func (s *Set) copyField(src *Set, f string) {
+	if id, ok := strings.CutPrefix(f, todoField); ok {
+		todos := maps.Clone(s.Todos)
+		if done, has := src.Todos[id]; has {
+			if todos == nil {
+				todos = map[string]bool{}
+			}
+			todos[id] = done
+		} else {
+			delete(todos, id)
+		}
+		if len(todos) == 0 {
+			todos = nil
+		}
+		s.Todos = todos
+		return
+	}
 	switch f {
 	case "title":
 		s.Title = src.Title
@@ -76,12 +109,27 @@ func (s *Set) names() []string {
 			out = append(out, f)
 		}
 	}
+	for _, id := range slices.Sorted(maps.Keys(s.Todos)) {
+		out = append(out, todoField+id)
+	}
+	return out
+}
+
+// pending names what waits for the phone, all to-do checks as one.
+func (s *Set) pending() []string {
+	out := slices.DeleteFunc(s.names(), func(f string) bool { return strings.HasPrefix(f, todoField) })
+	if len(s.Todos) > 0 {
+		out = append(out, "todos")
+	}
 	return out
 }
 
 func (s *Set) sameField(o *Set, f string) bool {
 	if !s.has(f) || !o.has(f) {
 		return false
+	}
+	if id, ok := strings.CutPrefix(f, todoField); ok {
+		return s.Todos[id] == o.Todos[id]
 	}
 	switch f {
 	case "title":
@@ -148,6 +196,18 @@ func ParseSet(raw json.RawMessage) (*Set, error) {
 				return nil, badInput("at most 10 tags")
 			}
 			set.Tags = &tags
+		case "todos":
+			var in map[string]*bool
+			if json.Unmarshal(v, &in) != nil || len(in) == 0 || len(in) > maxTodos {
+				return nil, badInput("todos must be an object of to-do checks")
+			}
+			set.Todos = map[string]bool{}
+			for id, done := range in {
+				if !todoIDRe.MatchString(id) || done == nil {
+					return nil, badInput("todos must be an object of to-do checks")
+				}
+				set.Todos[id] = *done
+			}
 		default:
 			err = badInput("set holds an unknown field")
 		}
@@ -192,6 +252,7 @@ type summaryView struct {
 		Items   []string `json:"items"`
 	} `json:"sections"`
 	Todos []struct {
+		ID   string `json:"id"`
 		Text string `json:"text"`
 		Done bool   `json:"done"`
 	} `json:"todos"`
@@ -257,6 +318,14 @@ func parseDoc(body []byte, uid string) (*parsed, error) {
 			p.primary = i
 			p.vals.Summary = &sv.Summary
 		}
+		for _, t := range sv.Todos {
+			if todoIDRe.MatchString(t.ID) {
+				if p.vals.Todos == nil {
+					p.vals.Todos = map[string]bool{}
+				}
+				p.vals.Todos[t.ID] = t.Done
+			}
+		}
 	}
 	if !ok {
 		return nil, errBadDoc
@@ -271,6 +340,52 @@ func mustJSON(v any) json.RawMessage {
 		panic(err) // only plain values get here
 	}
 	return b
+}
+
+// markOf is what an edit of f is made from; "" means f cannot be edited. A
+// check has no mark from the phone: the value the web saw is the mark.
+func (p *parsed) markOf(f string) string {
+	id, ok := strings.CutPrefix(f, todoField)
+	if !ok {
+		return p.base[f]
+	}
+	done, has := p.vals.Todos[id]
+	switch {
+	case !has:
+		return ""
+	case done:
+		return "1"
+	}
+	return "0"
+}
+
+// check shows the pending checks. One whose to-do is gone shows nowhere.
+func (p *parsed) check(checks map[string]bool) {
+	if len(checks) == 0 {
+		return
+	}
+	changed := false
+	for _, s := range p.summaries {
+		var todos []rawDoc
+		if json.Unmarshal(s["todos"], &todos) != nil {
+			continue
+		}
+		hit := false
+		for _, t := range todos {
+			var id string
+			_ = json.Unmarshal(t["id"], &id)
+			if done, has := checks[id]; has && p.vals.has(todoField+id) {
+				t["done"], hit = mustJSON(done), true
+				p.vals.copyField(&Set{Todos: checks}, todoField+id)
+			}
+		}
+		if hit {
+			s["todos"], changed = mustJSON(todos), true
+		}
+	}
+	if changed {
+		p.raw["summaries"] = mustJSON(p.summaries)
+	}
 }
 
 // overlay shows the pending edit e on top of what the phone sent.
@@ -292,6 +407,7 @@ func (p *parsed) overlay(e *Edit) {
 		p.summaries[p.primary]["summary"], p.vals.Summary = mustJSON(e.Set.Summary), e.Set.Summary
 		p.raw["summaries"] = mustJSON(p.summaries)
 	}
+	p.check(e.Set.Todos)
 	if e.Action != "" {
 		p.trashed = e.Action != ActionRestore
 		p.raw["trashed"] = mustJSON(p.trashed)

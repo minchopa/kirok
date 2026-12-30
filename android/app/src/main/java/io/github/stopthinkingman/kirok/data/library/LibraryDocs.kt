@@ -42,6 +42,8 @@ object DocMarks {
     fun note(note: String?): String = mark("note", note.orEmpty())
     fun tags(tags: List<String>): String = mark("tags", tags.joinToString("\n"))
     fun summary(key: String, text: String): String = mark("summary", key + "\n" + text)
+    /** A check is its own mark: the bridge writes it from the value the web saw. */
+    fun done(done: Boolean): String = if (done) "1" else "0"
     private fun mark(field: String, value: String) = Hashing.sha256Hex(field + "\n" + value).take(32)
 }
 
@@ -60,6 +62,18 @@ object LibraryDocs {
 
     /** The key a checked to-do is kept under (`summaries.todoStateJson`). */
     fun todoKey(section: String, item: String): String = Hashing.sha256Hex("$section/$item")
+
+    /** Made of the text: after a new summary a check of the web lands on the same to-do or on none. */
+    fun todoId(templateKey: String, key: String): String = Hashing.sha256Hex("$templateKey\n$key")
+
+    /** The to-dos of a summary: [todoId] → [todoKey]. */
+    fun todoKeys(row: SummaryEntity): Map<String, String> = result(row)?.sections().orEmpty().filter { it.isTodo }
+        .flatMap { s -> s.items.map { todoKey(s.title, it) } }.associateBy { todoId(row.templateKey, it) }
+
+    fun checks(row: SummaryEntity): Set<String> =
+        row.todoStateJson?.let { runCatching { json.decodeFromString(setSer, it) }.getOrNull() }.orEmpty()
+
+    fun checksJson(checks: Set<String>): String = json.encodeToString(setSer, checks)
 
     fun build(i: DocInput, zone: ZoneId = ZoneId.systemDefault(), maxBytes: Int = MAX_BYTES): LibraryDoc {
         val rec = i.rec
@@ -101,7 +115,7 @@ object LibraryDocs {
             ?: rec.transcriptText?.takeIf { it.isNotBlank() }?.let { Transcript(it) }
 
     private fun summary(row: SummaryEntity, r: SummaryResult): DocSummary {
-        val checks = row.todoStateJson?.let { runCatching { json.decodeFromString(setSer, it) }.getOrNull() }.orEmpty()
+        val checks = checks(row)
         val (todos, lists) = r.sections().partition { it.isTodo }
         fun one(heading: String, vararg items: String?) = items.filterNot { it.isNullOrBlank() }.filterNotNull().takeIf { it.isNotEmpty() }?.let { DocSection(heading, it) }
         return DocSummary(
@@ -116,7 +130,8 @@ object LibraryDocs {
                     val t = CalendarDraftRules.task(item)
                     // Whose list of a call it is in would be lost otherwise.
                     val owner = t.owner.ifEmpty { when (s.key) { "my_todos" -> "나"; "their_todos" -> "상대"; else -> "" } }
-                    DocTodo(t.text, owner, t.due, todoKey(s.title, item) in checks)
+                    val key = todoKey(s.title, item)
+                    DocTodo(t.text, owner, t.due, key in checks, todoId(row.templateKey, key))
                 }
             },
             // The bridge puts the place and what to bring into one note.

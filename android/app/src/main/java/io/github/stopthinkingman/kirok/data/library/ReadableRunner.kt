@@ -33,7 +33,6 @@ class ReadableRunner(private val context: Context, private val graph: AppGraph) 
 
     private val dir get() = File(context.filesDir, "library")
     private val sql by lazy { RoomBackupSql(graph.db) }
-    val trash by lazy { WebTrash(sql, File(dir, "web-trash.json")) }
     val viewer: ViewerFiles by lazy {
         fun text(name: String) = context.assets.open("viewer/$name").use { it.readBytes().decodeToString() }
         ViewerFiles(text("index.html"), text("viewer.js"), text("viewer.css"))
@@ -42,7 +41,7 @@ class ReadableRunner(private val context: Context, private val graph: AppGraph) 
     suspend fun deviceId(): String = graph.settings.ensureBackupDeviceId(BackupRunner::newDeviceId)
 
     fun scan(s: AppSettings, deviceId: String) =
-        LibraryScan(sql, deviceId, s.noSinkIds.mapNotNull { it.toLongOrNull() }.toSet(), trash.ids(), BackupSettingsPolicy.secretsOf(s))
+        LibraryScan(sql, deviceId, s.noSinkIds.mapNotNull { it.toLongOrNull() }.toSet(), BackupSettingsPolicy.secretsOf(s))
 
     private suspend fun plan(goesOn: suspend () -> Boolean): ReadableSet.Plan? = PLAN.withLock {
         val s = graph.settings.current()

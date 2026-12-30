@@ -202,6 +202,7 @@ private fun SubScreen(sub: SettingsSub, settings: AppSettings, back: () -> Unit,
         SettingsSub.FOLDERS -> FoldersScreen(settings, back, openIndex = { open("index") })
         SettingsSub.GLOSSARY -> GlossaryScreen(back)
         SettingsSub.TAGS -> TagsScreen(back)
+        SettingsSub.TRASH -> io.github.stopthinkingman.kirok.ui.trash.TrashScreen(back)
         SettingsSub.TEMPLATES -> TemplatesScreen(settings, back)
         SettingsSub.DETECT_LOG -> DetectLogScreen(back)
         SettingsSub.VOICES -> SettingsTheme { VoiceProfilesScreen(back, onAddOther = { open(SettingsSub.VOICE_ADD.route) }) }

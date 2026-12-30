@@ -1,5 +1,6 @@
 package io.github.stopthinkingman.kirok.worker
 
+import io.github.stopthinkingman.kirok.data.db.QueueRow
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import io.github.stopthinkingman.kirok.data.budget.WifiWait
@@ -35,30 +36,30 @@ object TranscribeQueue {
     )
 
     /** DETECTED/SKIPPED are never picked; RETRYING with a transcript is a summary retry, not ours. */
-    fun isRunnable(r: RecordingEntity): Boolean = r.state in RUNNABLE && r.transcriptText == null
+    fun isRunnable(r: QueueRow): Boolean = r.state in RUNNABLE && !r.hasTranscript
 
     /**
      * Next recording to process in this pass. Each id is attempted at most once per pass (no hot loop on
      * an item that just went to RETRYING or waits for Wi‑Fi). Already-billed interactions (resume) first,
      * then oldest first.
      */
-    fun next(candidates: List<RecordingEntity>, attempted: Set<Long>, nowMs: Long): RecordingEntity? =
+    fun <T : QueueRow> next(candidates: List<T>, attempted: Set<Long>, nowMs: Long): T? =
         candidates.filter { isRunnable(it) && it.id !in attempted && isDue(it, nowMs) }
-            .minWithOrNull(compareBy<RecordingEntity>({ if (it.interactionId != null) 0 else 1 }, { it.id }))
+            .minWithOrNull(compareBy<T>({ if (it.interactionId != null) 0 else 1 }, { it.id }))
 
     /**
      * RETRYING rows wait out their backoff, so chained/appended queue passes cannot burn through the
      * attempts of a transient 503/429 in seconds.
      */
-    fun isDue(r: RecordingEntity, nowMs: Long): Boolean =
+    fun isDue(r: QueueRow, nowMs: Long): Boolean =
         r.state != RecordingState.RETRYING || dueAtMs(r) <= nowMs || nowMs < r.updatedAtMs // the clock was set back
 
     /** The five minutes after an answer that never came ([AutoSend]) are not a backoff: no attempt was counted. */
-    fun dueAtMs(r: RecordingEntity): Long =
+    fun dueAtMs(r: QueueRow): Long =
         r.updatedAtMs + if (r.stateReason == AutoSend.LATER_REASON) AutoSend.LATER_MS else backoffMs(r.attempts)
 
     /** Delay until the earliest RETRYING row becomes due, or null when none is waiting. */
-    fun nextRetryDelayMs(candidates: List<RecordingEntity>, nowMs: Long): Long? =
+    fun nextRetryDelayMs(candidates: List<QueueRow>, nowMs: Long): Long? =
         candidates.filter { isRunnable(it) && it.state == RecordingState.RETRYING }
             .minOfOrNull { if (isDue(it, nowMs)) 0L else dueAtMs(it) - nowMs }
 
@@ -71,10 +72,11 @@ object TranscribeQueue {
     /**
      * Remote Gemini uploads that no longer belong to a resumable run and must be deleted: anything outside
      * the runnable states (NEEDS_ACTION after exhausted retries / timeouts, finished, skipped…). Runnable rows
-     * are handled by their own processing (stale cleanup before re-upload, or delete after resume).
+     * are handled by their own processing (stale cleanup before re-upload, or delete after resume), except deleted
+     * ones that have nothing to resume: nothing processes them while they are in the trash.
      */
-    fun orphanedRemoteFiles(rows: List<RecordingEntity>): List<RecordingEntity> =
-        rows.filter { it.remoteFileName != null && !isRunnable(it) }
+    fun <T : QueueRow> orphanedRemoteFiles(rows: List<T>): List<T> =
+        rows.filter { it.remoteFileName != null && (!isRunnable(it) || it.deletedAtMs != null && it.interactionId == null) }
 
     /**
      * "Wi‑Fi에서만" refused a request of the running transcription ([SendGate]; nothing was sent): back to waiting.
@@ -125,7 +127,7 @@ object TranscribeQueue {
         return rec.copy(durationMs = save(ms)?.durationMs ?: ms)
     }
 
-    fun submissionUnknown(r: RecordingEntity) =
+    fun submissionUnknown(r: QueueRow) =
         r.state == RecordingState.TRANSCRIBING && r.interactionId == null
 
     /** Only a confirmed deletion or a file this key cannot reach (404, 403) permits forgetting the name. */

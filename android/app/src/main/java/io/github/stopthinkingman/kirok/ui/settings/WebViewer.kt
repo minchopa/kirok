@@ -21,9 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.stopthinkingman.kirok.KirokApp
-import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.library.LibraryRunner
-import io.github.stopthinkingman.kirok.data.library.WebTrash
 import io.github.stopthinkingman.kirok.data.prefs.AppSettings
 import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.network.bridge.LibraryClient
@@ -112,43 +110,5 @@ internal fun WebViewerGroup(settings: AppSettings, messages: SnackbarHostState) 
                 else -> "마지막 동기화 " + DateUtils.getRelativeTimeSpanString(settings.webLibraryLastSyncMs, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
             })
         }
-    }
-}
-
-/** Recordings deleted on the web, for as long as they can come back. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun WebDeletedRow() {
-    val g = LocalContext.current.graph
-    val app = LocalContext.current.applicationContext as KirokApp
-    var rows by remember { mutableStateOf<List<Pair<RecordingEntity, Int>>>(emptyList()) }
-    var open by rememberSaveable { mutableStateOf(false) }
-    var picked by remember { mutableStateOf<RecordingEntity?>(null) }
-    var wipe by remember { mutableStateOf<RecordingEntity?>(null) }
-    val count by g.recordings.observeTombstoneCount().collectAsState(initial = 0)
-    var turn by remember { mutableStateOf(0) }
-    LaunchedEffect(count, turn) {
-        rows = withContext(Dispatchers.IO) {
-            runCatching {
-                g.readable.trash.marks().entries.sortedByDescending { it.value.sinceMs }.mapNotNull { (id, m) -> g.recordings.get(id)?.let { it to WebTrash.daysLeft(m, System.currentTimeMillis()) } }
-            }.getOrDefault(emptyList())
-        }
-    }
-    if (rows.isEmpty()) return
-    SettingsRow("웹에서 지운 녹음", value = "${rows.size}개", chevron = true, onClick = { open = true })
-    if (open) GtBottomSheet({ open = false }, "웹에서 지운 녹음") {
-        rows.forEach { (r, days) -> GtListRow(r.title ?: r.displayName, subtitle = "웹에서 지움 · ${days}일 뒤 완전히 삭제", chevron = true, onClick = { picked = r }) }
-    }
-    picked?.let { r ->
-        GtBottomSheet({ picked = null }, r.title ?: r.displayName) {
-            GtListRow("되돌리기", onClick = { picked = null; app.appScope.launch { g.deletes.restore(listOf(r.id)); turn++ } })
-            GtListRow("바로 지우기", titleColor = Gt.colors.error, onClick = { picked = null; wipe = r })
-        }
-    }
-    wipe?.let { r ->
-        GtConfirmDialog("완전히 지울까요?", "전사문과 요약, 메모를 되돌릴 수 없습니다. 음성 파일은 그대로입니다.", "지우기", {
-            wipe = null
-            app.appScope.launch { g.deletes.purgeNow(listOf(r.id)); turn++ }
-        }, { wipe = null }, destructive = true)
     }
 }

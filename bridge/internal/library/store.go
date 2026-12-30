@@ -67,9 +67,10 @@ type Edit struct {
 	Action    string            `json:"action"`
 }
 
-// Conflict keeps the text the phone did not take.
+// Conflict keeps what the phone did not take: text, or an action it refused.
 type Conflict struct {
 	Set    Set    `json:"set"`
+	Action string `json:"action,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -99,6 +100,13 @@ type docEntry struct {
 	at      time.Time
 	trashed bool
 	item    rawDoc
+	// todos are the checks the list counts: those of the main summary.
+	todos []todo
+}
+
+type todo struct {
+	ID   string
+	Done bool
 }
 
 type stateEntry struct {
@@ -211,7 +219,11 @@ func list(root *os.Root, rel string) (map[string]fs.FileInfo, error) {
 }
 
 func newDocEntry(p *parsed, st stamp, h header) *docEntry {
-	return &docEntry{stamp: st, hash: h.SHA256, rev: h.Rev, at: p.at, trashed: p.trashed, item: p.item()}
+	var todos []todo
+	for _, t := range p.main().Todos {
+		todos = append(todos, todo{t.ID, t.Done})
+	}
+	return &docEntry{stamp: st, hash: h.SHA256, rev: h.Rev, at: p.at, trashed: p.trashed, item: p.item(), todos: todos}
 }
 
 // refresh reads the files that changed since the last call.
@@ -418,7 +430,7 @@ func (st *state) rebased(p *parsed) bool {
 	changed := false
 	for f, b := range st.Edit.Base {
 		e.Base[f] = b
-		now := p.base[f]
+		now := p.markOf(f)
 		if now == "" || now == b || !e.Set.has(f) {
 			continue
 		}
@@ -548,6 +560,20 @@ func (s *Store) Finish(dev, id string, r Result) error {
 					st.Conflict = st.Conflict.without(f)
 				}
 			}
+			// An action has no text to keep, but the page has to say that it
+			// did not happen.
+			if a := e.Edit.Action; a != "" {
+				if r.Outcome != "applied" {
+					n := Conflict{}
+					if st.Conflict != nil {
+						n = *st.Conflict
+					}
+					n.Action, n.Reason = a, snippet(r.Reason)
+					st.Conflict = &n
+				} else {
+					st.Conflict = st.Conflict.withoutAction()
+				}
+			}
 			return s.saveState(root, dev, uid, d, st)
 		}
 		return nil
@@ -573,10 +599,23 @@ func (c *Conflict) without(f string) *Conflict {
 	}
 	n := *c
 	n.Set.clear(f)
-	if len(n.Set.names()) == 0 {
+	return n.orNil()
+}
+
+func (c *Conflict) withoutAction() *Conflict {
+	if c == nil {
 		return nil
 	}
-	return &n
+	n := *c
+	n.Action = ""
+	return n.orNil()
+}
+
+func (c *Conflict) orNil() *Conflict {
+	if len(c.Set.names()) == 0 && c.Action == "" {
+		return nil
+	}
+	return c
 }
 
 // DeviceInfo is one phone in the device list.
@@ -673,7 +712,16 @@ func (s *Store) Items(ctx context.Context, dev, q string) ([]map[string]json.Raw
 			}
 			pending := []string{}
 			if st.Edit != nil {
-				pending = st.Edit.Set.names()
+				pending = st.Edit.Set.pending()
+				if len(st.Edit.Set.Todos) > 0 {
+					done := 0
+					for _, t := range e.todos {
+						if checked, has := st.Edit.Set.Todos[t.ID]; (has && checked) || (!has && t.Done) {
+							done++
+						}
+					}
+					it["todo_done"] = mustJSON(done)
+				}
 				if st.Edit.Set.Title != nil {
 					it["title"] = mustJSON(st.Edit.Set.Title)
 					it["title_auto"] = json.RawMessage("false")
@@ -846,7 +894,7 @@ func (s *Store) Patch(dev, uid string, rev int64, set *Set) (*View, error) {
 		e := s.next(st, uid)
 		changed := false
 		for _, f := range set.names() {
-			if p.base[f] == "" {
+			if p.markOf(f) == "" {
 				return st, false, ErrNotEditable
 			}
 			// Typing it again answers the conflict.
@@ -860,7 +908,7 @@ func (s *Store) Patch(dev, uid string, rev int64, set *Set) (*View, error) {
 				continue
 			}
 			if !pending {
-				e.Base[f] = p.base[f]
+				e.Base[f] = p.markOf(f)
 			}
 			e.Set.copyField(set, f)
 			changed = true
@@ -905,6 +953,8 @@ func (s *Store) Act(dev, uid string, rev int64, action string) (*View, error) {
 		default:
 			return st, false, badInput("unknown action")
 		}
+		// Asking again answers what was refused before.
+		st.Conflict = st.Conflict.withoutAction()
 		e := s.next(st, uid)
 		e.Action = action
 		st.Edit = e

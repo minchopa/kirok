@@ -37,7 +37,6 @@ object EditsOnScreen {
  */
 class WebEdits(
     private val sql: BackupSql,
-    private val trash: WebTrash,
     /** Wipes hidden recordings the way the app does. */
     private val purge: suspend (Long) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -61,7 +60,6 @@ class WebEdits(
             if (row != null && e.action == WebEdit.PURGE) return EditAnswer(EditAnswer.APPLIED, rev = e.rev)
             return EditAnswer(EditAnswer.REJECTED, reason = GONE, rev = e.rev)
         }
-        if (row["deletedAtMs"] != null && id !in trash.ids()) return null // just deleted on the phone, may be undone
         if (EditsOnScreen.any(id, e.values.fields)) return null
         val removing = e.action == WebEdit.TRASH || e.action == WebEdit.PURGE
         if (removing && busy(id, row)) return null
@@ -71,8 +69,6 @@ class WebEdits(
             return tx(e, id) { EditAnswer(EditAnswer.REJECTED, reason = BACK, rev = e.rev) }
         }
         val hideAt = clock().takeIf { removing && !hidden }
-        // First the mark: without it the row would look deleted on the phone and be wiped.
-        hideAt?.let { trash.add(id, it) }
         // Not known what the web saw: into the trash only, nothing is lost.
         val wipe = e.action == WebEdit.PURGE && (hidden || sentTrashed == false)
         if (wipe) {
@@ -96,7 +92,8 @@ class WebEdits(
                 e.action.isNotEmpty() || fields.values.all { it == EditAnswer.APPLIED } -> EditAnswer.APPLIED
                 else -> fields.values.first { it != EditAnswer.APPLIED }
             }
-            EditAnswer(outcome, fields, rev = e.rev)
+            val gone = fields.any { (f, o) -> f.startsWith(WebEdit.TODO) && o == EditAnswer.REJECTED }
+            EditAnswer(outcome, fields, reason = if (gone) REDONE else "", rev = e.rev)
         }
     }
 
@@ -140,10 +137,21 @@ class WebEdits(
                 now = DocMarks.tags(Tags.parse(r["tags"] as? String)); new = DocMarks.tags(Tags.parse(t))
                 write = { update(id, "tags = ?", t) }
             }
-            else -> {
+            WebEdit.SUMMARY -> {
                 val (s, result) = LibraryDocs.summaries(sql, id).firstOrNull { it.isPrimary }?.let { s -> LibraryDocs.result(s)?.let { s to it } } ?: return EditAnswer.CONFLICT
                 now = DocMarks.summary(s.templateKey, result.summary); new = DocMarks.summary(s.templateKey, v.summary!!)
                 write = { summary(id, s.id, result.copy(summary = v.summary)) }
+            }
+            else -> {
+                val todo = field.removePrefix(WebEdit.TODO)
+                // No summary has it any more: it was made again since the web showed it.
+                val (s, key) = LibraryDocs.summaries(sql, id).firstNotNullOfOrNull { s -> LibraryDocs.todoKeys(s)[todo]?.let { s to it } } ?: return EditAnswer.REJECTED
+                val checks = LibraryDocs.checks(s)
+                val done = v.todos!!.getValue(todo)
+                now = DocMarks.done(key in checks); new = DocMarks.done(done)
+                write = {
+                    sql.exec("UPDATE summaries SET todoStateJson = ? WHERE id = ?", listOf(LibraryDocs.checksJson(if (done) checks + key else checks - key), s.id))
+                }
             }
         }
         if (now != new) {
@@ -184,6 +192,7 @@ class WebEdits(
         // Shown on the web.
         const val GONE = "폰에 없는 녹음입니다"
         const val BACK = "폰에서 되돌린 녹음입니다"
+        const val REDONE = "다시 요약되어 할 일 목록이 바뀌었습니다"
     }
 }
 
@@ -191,7 +200,6 @@ class WebEdits(
 class LibrarySync(
     private val sql: BackupSql,
     private val remote: LibraryRemote,
-    private val trash: WebTrash,
     private val edits: WebEdits,
     /** Asked again after the edits. */
     private val scan: () -> LibraryScan,

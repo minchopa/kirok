@@ -450,7 +450,7 @@ fun DetailScreen(
             onEdit = { editingMoment = it; close() },
             onDismiss = ::close,
         )
-        "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "전사문, 요약, 메모, 대화와 공유로 가져온 사본이 삭제됩니다. 원본 파일은 남고, 자동으로 다시 나타나지 않습니다.", "삭제", { vm.delete(); close() }, ::close)
+        "delete" -> GtConfirmDialog("‘$title’을 목록에서 삭제할까요?", "휴지통으로 옮깁니다. 30일 동안 복원할 수 있고, 그 뒤에는 전사문, 요약, 메모, 대화와 공유로 가져온 사본이 완전히 삭제됩니다. 원본 파일은 남고, 자동으로 다시 나타나지 않습니다.", "삭제", { vm.delete(); close() }, ::close)
     }
 
     photoView?.let { rel -> PhotoViewer(vm.photoFile(rel)) { photoView = null } }

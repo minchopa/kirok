@@ -91,9 +91,10 @@ class OrganizeStore(private val db: AppDatabase, private val clock: () -> Long =
     /** Applies a tag rewrite to every live recording in one transaction; returns the number of recordings changed. */
     suspend fun rewriteTags(f: (String?) -> String?): Int = db.withTransaction {
         var n = 0
-        for (r in db.recordings().withTags()) {
-            val next = f(r.tags)
-            if (next != r.tags) {
+        for (head in db.recordings().withTags()) {
+            val next = f(head.tags)
+            if (next != head.tags) {
+                val r = db.recordings().get(head.id) ?: continue
                 db.recordings().update(r.copy(tags = next, updatedAtMs = clock()))
                 index.refresh(r.id)
                 n++

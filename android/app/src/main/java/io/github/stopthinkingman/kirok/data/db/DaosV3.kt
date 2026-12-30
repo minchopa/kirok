@@ -289,5 +289,5 @@ object Phase2Sql {
     const val QUESTION_BEFORE =
         "SELECT id FROM ask_thread_messages WHERE threadId = :threadId AND id < :answerId AND role = 'user' ORDER BY id DESC LIMIT 1"
     const val DELETE_EMPTY_THREADS = "DELETE FROM ask_threads WHERE id NOT IN (SELECT DISTINCT threadId FROM ask_thread_messages)"
-    const val ASKABLE = "SELECT * FROM recordings WHERE deletedAtMs IS NULL AND askExcluded = 0 AND transcriptText IS NOT NULL ORDER BY dateAddedSec DESC"
+    const val ASKABLE = "SELECT id FROM recordings WHERE deletedAtMs IS NULL AND askExcluded = 0 AND transcriptText IS NOT NULL ORDER BY dateAddedSec DESC"
 }

@@ -59,7 +59,8 @@ data class DocSummary(
 )
 
 @Serializable data class DocSection(val heading: String, val items: List<String>)
-@Serializable data class DocTodo(val text: String, val owner: String = "", val due: String = "", val done: Boolean = false)
+/** [id]: what the web names a check by ([LibraryDocs.todoId]). */
+@Serializable data class DocTodo(val text: String, val owner: String = "", val due: String = "", val done: Boolean = false, val id: String = "")
 @Serializable data class DocNode(val label: String, val children: List<DocNode> = emptyList())
 @Serializable data class DocSpeaker(val name: String, val ms: Long, val chars: Int)
 @Serializable data class DocLine(val t: Long, val speaker: String, val text: String)

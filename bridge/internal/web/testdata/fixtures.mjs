@@ -9,6 +9,9 @@ export function day(days) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 const base = (n) => ({ title: `t${n}`, note: `n${n}`, tags: `g${n}`, summary: `builtin:meeting:${n}` });
+/** 할 일 이름: 앱은 요약 틀과 할 일 글로 만든다. */
+export const todoId = (text) => createHash("sha256").update("todo " + text).digest("hex");
+const todo = (text, owner, due, done) => ({ id: todoId(text), text, owner, due, done });
 const summary = (o) => ({ key: "builtin:meeting", name: "회의", primary: true, summary: "", one_liner: "", sections: [], todos: [], events: [], mindmap: { label: "", children: [] }, ...o });
 const doc = (n, o) => ({
   v: 1, uid: uid(n), title: "", title_auto: false, recorded_at: `${day(n)}T14:30:00+09:00`, duration_ms: 1476000, type: "meeting", type_label: "회의", folder: "", counterpart: "", starred: false,
@@ -27,7 +30,7 @@ export function normalDocs() {
           one_liner: "새 서비스는 다음 주 수요일에 공개하고, 소개 페이지 초안은 금요일까지 만든다.",
           summary: "새 서비스의 공개 일정을 정했습니다. **소개 페이지 초안**은 금요일까지 만들고, 시험해 볼 사람 다섯 명을 먼저 모읍니다.\n\n가격 표는 이번 공개에서 빼고 자주 묻는 질문을 먼저 넣습니다.",
           sections: [{ heading: "결정 사항", items: ["다음 주 수요일에 공개", "가격 표는 이번에 넣지 않음", "자주 묻는 질문을 먼저 넣음"] }, { heading: "논의한 내용", items: ["시험 참여자를 모으는 방법", "소개 페이지의 첫 문장"] }],
-          todos: [{ text: "공개 일정 확정", owner: "가람", due: "", done: true }, { text: "소개 페이지 초안 쓰기", owner: "나래", due: "금요일", done: false }, { text: "시험 참여자 다섯 명 모으기", owner: "다온", due: "다음 주 월요일", done: false }],
+          todos: [todo("공개 일정 확정", "가람", "", true), todo("소개 페이지 초안 쓰기", "나래", "금요일", false), todo("시험 참여자 다섯 명 모으기", "다온", "다음 주 월요일", false)],
           events: [{ title: "새 서비스 공개", date: day(-5), end_date: "", time: "10:00", end_time: "11:00", place: "온라인", said: "다음 주 수요일 오전" }, { title: "초안 함께 보기", date: day(-1), end_date: "", time: "15:00", end_time: "", place: "3층 회의실", said: "" }, { title: "시험 기간", date: day(-2), end_date: day(-4), time: "", end_time: "", place: "", said: "" }, { title: "회식", date: "", end_date: "", time: "", end_time: "", place: "", said: "다음 달 언젠가" }],
           mindmap: { label: "새 서비스", children: [{ label: "공개 일정", children: [{ label: "금요일 초안", children: [] }, { label: "수요일 공개", children: [] }] }, { label: "소개 페이지", children: [{ label: "첫 문장", children: [] }, { label: "자주 묻는 질문", children: [{ label: "가격", children: [] }] }] }, { label: "시험 참여자", children: [] }] },
         }),

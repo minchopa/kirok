@@ -153,7 +153,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
      * [BackupException.KeyLost] before a single byte is written (never a silent plaintext fallback).
      */
     suspend fun writeArchive(
-        out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean, includeVoice: Boolean = true,
+        out: OutputStream, encrypt: Boolean, key: BackupCrypto.Keyed?, includeAudio: Boolean, includeVoice: Boolean = false,
     ): ArchiveResult = withContext(Dispatchers.IO) {
         val target = BackupEncryption.sink(out, encrypt, key)
         LOCK.withLock {
@@ -198,7 +198,7 @@ class BackupRunner(private val context: Context, private val graph: AppGraph) {
         val doc = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", "$name.part")
             ?: throw BackupException.FolderLost()
         val n = try {
-            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key != null, key, includeAudio).recordings }
+            resolver.openOutputStream(doc, "w")!!.use { writeArchive(it, key != null, key, includeAudio, BackupSettingsPolicy.voiceInFile(null, key != null)).recordings }
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, doc) }; throw e
         }

@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
+import io.github.stopthinkingman.kirok.graph
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
 import io.github.stopthinkingman.kirok.data.db.ScanLedgerEntity
@@ -154,8 +155,14 @@ class RecordingDetector(
 
     private suspend fun reviveIfDeleted(e: RecordingEntity): Long {
         if (e.deletedAtMs == null) return e.id
-        // Still inside the undo window: simply bring it back as it was.
-        if (!RecordingDeleter.isPurged(e)) { repo.deleter.undo(listOf(e.id)); return e.id }
+        // Still in the trash: back as it was. One that was never transcribed is now, as asked.
+        if (!RecordingDeleter.isPurged(e)) {
+            context.graph.deletes.restore(listOf(e.id))
+            val back = repo.get(e.id)?.takeIf { it.transcriptText == null && it.state in setOf(RecordingState.DETECTED, RecordingState.SKIPPED) } ?: return e.id
+            repo.transition(back.id, RecordingState.QUEUED, "다시 가져온 녹음") { it.copy(autoEligible = false) }
+                ?.let { WorkScheduler.enqueueTranscribe(context) }
+            return e.id
+        }
         val revived = repo.deleter.revive(listOf(e.id)).firstOrNull() ?: return e.id
         repo.transition(revived.id, RecordingState.QUEUED, "다시 가져온 녹음") { it.copy(autoEligible = false) }
             ?.let { WorkScheduler.enqueueTranscribe(context) }

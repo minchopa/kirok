@@ -32,7 +32,7 @@ const text = (p, s) => p.locator(s).innerText();
 const toast = (p, t) => p.locator(".toast", { hasText: t }).waitFor();
 async function clean(p, where) {
   await p.waitForTimeout(120);
-  const r = await p.evaluate(() => ({ pwned: window.pwned, img: document.querySelectorAll("img,iframe,object,embed,form[action]").length, scripts: document.scripts.length, on: [...document.querySelectorAll("*")].filter((e) => [...e.attributes].some((a) => /^on|^style$/i.test(a.name) && !/^(sw|fill)$/.test(e.getAttribute("class") || "") && a.name !== "style")).length, js: [...document.querySelectorAll("[href]")].map((a) => a.getAttribute("href")).filter((h) => !/^(#\/|\.\/|viewer\.css$|data:image)/.test(h)), bidi: /[\u202a-\u202e\u2066-\u2069]/.test(document.body.innerText) }));
+  const r = await p.evaluate(() => ({ pwned: window.pwned, img: document.querySelectorAll("img,iframe,object,embed,form[action]").length, scripts: document.scripts.length, on: [...document.querySelectorAll("*")].filter((e) => [...e.attributes].some((a) => /^on|^style$/i.test(a.name) && !/^(sw|fill)$/.test(e.getAttribute("class") || "") && a.name !== "style")).length, js: [...document.querySelectorAll("[href]")].map((a) => a.getAttribute("href")).filter((h) => !/^(#\/|\.\/|viewer\.css$|data:image|api\/d\/[\w%-]+\/items\/[0-9a-f]{32}\/events\.ics(\?key=[\w%.!~*'()-]*)?$)/.test(h)), bidi: /[\u202a-\u202e\u2066-\u2069]/.test(document.body.innerText) }));
   assert.deepEqual({ ...r, scripts: 0 }, { img: 0, scripts: 0, on: 0, js: [], bidi: false, ...(r.pwned === undefined ? { pwned: undefined } : {}) }, where);
 }
 
@@ -66,6 +66,110 @@ test("XSS: 파일", { skip }, async () => {
   await p.click('[aria-label="목록으로"]'); await p.waitForSelector(".item"); assert.deepEqual(p.bad, []);
   writeFileSync(join(dir, "broken.html"), inlined({ mode: "??" })); await p.goto(at("broken.html")); assert.match(await text(p, "#app"), /읽지 못했어요/);
   await p.context().close();
+});
+
+test("캘린더 파일: 웹에서는 받고, 내보낸 파일에는 없다", { skip }, async () => {
+  const doc = fx.normalDocs()[0];
+  const { p, st, done } = await web([doc]);
+  await p.click(".item .t"); await p.waitForSelector(".card.events a");
+  const [file] = await Promise.all([p.waitForEvent("download"), p.click(".card.events a")]);
+  assert.equal(file.suggestedFilename(), "kirok-events.ics");
+  assert.deepEqual(st.log.at(-1), ["GET", `/web/api/d/phone-1/items/${doc.uid}/events.ics?key=${encodeURIComponent(doc.summaries[0].key)}`]);
+  await done();
+  writeFileSync(join(dir, "events.html"), inlined({ mode: "doc", doc }));
+  const f = await tab();
+  await f.goto(pathToFileURL(join(dir, "events.html")).href); await f.waitForSelector(".card.events");
+  assert.equal(await f.locator(".card.events a").count(), 0);
+  await f.context().close();
+});
+
+test("폰이 거절한 삭제는 안내가 남고, 확인하면 사라진다", { skip }, async () => {
+  const doc = fx.normalDocs()[0];
+  const { p, st, done } = await web([doc]);
+  await p.click(".item .t"); await p.waitForSelector("h1.iso");
+  await p.click('.dhead [aria-label="삭제"]'); await p.click(".btn.bad"); await toast(p, "휴지통으로 옮겼어요");
+  st.phone.refuse(doc.uid);
+  await p.evaluate((h) => { location.hash = h; }, `#/d/phone-1/${doc.uid}`); await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await p.waitForSelector(".note-card");
+  const card = await text(p, ".note-card");
+  assert.match(card, /폰에서 삭제하지 못했어요/); assert.match(card, /폰에 없는 녹음입니다/); assert.doesNotMatch(card, /다시 적용/);
+  await p.click(".note-card .btn"); await p.waitForSelector(".note-card", { state: "detached" });
+  await done();
+});
+
+const boxes = (p) => p.locator(".todos [role=checkbox]").evaluateAll((l) => l.map((e) => e.getAttribute("aria-checked")));
+const patched = (st) => st.log.filter((l) => l[0] === "PATCH").map((l) => l[2].set.todos);
+
+test("할 일 체크: 바로 보이고 폰에 보낸다", { skip }, async () => {
+  const doc = fx.normalDocs()[0], [a, b, c] = doc.summaries[0].todos;
+  const { p, st, done } = await web([doc]), r = st.devices[0].docs.get(doc.uid);
+  await p.click(".item .t"); await p.waitForSelector(".todos .tick");
+  assert.deepEqual(await boxes(p), ["true", "false", "false"]);
+  // 답이 늦어도 화면은 바로 바뀌고, 그동안 더 누른 것은 다음에 함께 보낸다.
+  let release; const held = new Promise((ok) => { release = ok; });
+  await p.route("**/api/d/*/items/*", async (route) => { if (route.request().method() === "PATCH") await held; await route.continue(); });
+  await p.click(`[data-todo="${b.id}"]`); assert.deepEqual(await boxes(p), ["true", "true", "false"]);
+  assert.equal(await text(p, ".todos .num"), "2 / 3");
+  await p.click(`[data-todo="${c.id}"]`); await p.click(`[data-todo="${a.id}"]`); assert.deepEqual(await boxes(p), ["false", "true", "true"]);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.todo), a.id); // 다시 그려도 초점이 남는다
+  await p.keyboard.press("Space"); assert.deepEqual(await boxes(p), ["true", "true", "true"]);
+  release(); await p.waitForSelector("text=폰에 반영 대기: 할 일 체크");
+  assert.deepEqual(r.edit.set.todos, { [b.id]: true, [c.id]: true, [a.id]: true });
+  assert.equal(patched(st)[0][b.id], true); assert.equal(Object.keys(patched(st)[0]).length, 1);
+  assert.equal(patched(st).length, 2);
+  await p.waitForSelector(".item >> text=할 일 3/3");
+  assert.deepEqual(await boxes(p), ["true", "true", "true"]);
+  await done();
+});
+
+test("할 일 체크: 폰이 거절하면 되돌리고 알린다", { skip }, async () => {
+  const doc = fx.normalDocs()[0], b = doc.summaries[0].todos[1];
+  const { p, st, done } = await web([doc]);
+  await p.click(".item .t"); await p.click(`[data-todo="${b.id}"]`); await p.waitForSelector("text=폰에 반영 대기: 할 일 체크");
+  st.phone.reject(doc.uid, "다시 요약되어 할 일 목록이 바뀌었습니다"); await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await p.waitForSelector(".note-card");
+  const card = await text(p, ".note-card");
+  assert.match(card, /할 일 체크를 폰에 반영하지 못했어요/); assert.match(card, /다시 요약되어/); assert.doesNotMatch(card, /다시 적용/);
+  assert.deepEqual(await boxes(p), ["true", "false", "false"]);
+  await p.click(".note-card .btn"); await p.waitForSelector(".note-card", { state: "detached" });
+  await done();
+});
+
+test("할 일 체크: 저장하지 못하면 되돌리고, 그사이 바뀐 녹음에는 다시 보낸다", { skip }, async () => {
+  const doc = fx.normalDocs()[0], [, b, c] = doc.summaries[0].todos;
+  const { p, st, done } = await web([doc]), r = st.devices[0].docs.get(doc.uid);
+  await p.click(".item .t"); await p.waitForSelector(".todos .tick");
+  st.fail = 1; await p.click(`[data-todo="${b.id}"]`); await toast(p, "체크를 되돌렸어요");
+  await p.waitForFunction((id) => document.querySelector(`[data-todo="${id}"]`).getAttribute("aria-checked") === "false", b.id);
+  st.fail = 0;
+  // 알림 없이 바뀐 녹음: 409 뒤에 새 번호로 다시 보낸다.
+  r.doc.note = "폰에서 고친 메모"; r.rev++;
+  await p.click(`[data-todo="${b.id}"]`); await p.waitForSelector("text=폰에 반영 대기: 할 일 체크");
+  assert.deepEqual(r.edit.set.todos, { [b.id]: true }); await p.waitForSelector("text=폰에서 고친 메모");
+  // 다시 요약되어 그 할 일이 없어졌으면 보내지 않고 알린다.
+  const before = patched(st).length;
+  r.doc.summaries[0].todos = r.doc.summaries[0].todos.filter((t) => t.id !== c.id); r.edit = null; r.rev++;
+  await p.click(`[data-todo="${c.id}"]`); await toast(p, "할 일 목록이 바뀌어");
+  await p.waitForSelector(`[data-todo="${c.id}"]`, { state: "detached" });
+  assert.equal(r.edit, null); assert.equal(patched(st).length, before + 1);
+  await done();
+});
+
+test("할 일 체크: 휴지통, 파일, 이름 없는 할 일은 보기만 한다", { skip }, async () => {
+  const [doc, old] = fx.normalDocs(), bin = { ...fx.normalDocs()[0], uid: fx.uid(30), title: "버린 회의", trashed: true };
+  delete old.summaries[0].todos[0].id;
+  const { p, done } = await web([doc, old, bin]);
+  await p.evaluate((h) => { location.hash = h; }, `#/d/phone-1/${old.uid}`); await p.waitForSelector(".todos .todo");
+  assert.equal(await p.locator(".todos button").count(), 0);
+  await p.evaluate((h) => { location.hash = h; }, `#/d/phone-1/trash/${bin.uid}`); await p.waitForSelector("text=버린 회의 >> nth=1"); await p.waitForSelector(".todos .todo");
+  assert.equal(await p.locator(".todos button").count(), 0);
+  await done();
+  writeFileSync(join(dir, "todos.html"), inlined({ mode: "doc", doc }));
+  const f = await tab();
+  await f.goto(pathToFileURL(join(dir, "todos.html")).href); await f.waitForSelector(".todos .todo");
+  assert.equal(await f.locator(".todos button").count(), 0);
+  assert.match(await text(f, ".todos"), /공개 일정 확정/);
+  await f.context().close();
 });
 
 test("많은 자료: 녹음 2,000개, 전사문 5,000줄", { skip }, async (t) => {

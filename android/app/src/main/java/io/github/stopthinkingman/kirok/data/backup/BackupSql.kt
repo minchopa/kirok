@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SimpleSQLiteQuery
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
+import io.github.stopthinkingman.kirok.data.db.LargeText
 
 /** One row as column → SQLite value (Long, Double, String, ByteArray or null). */
 typealias SqlRow = Map<String, Any?>
@@ -27,6 +28,11 @@ fun BackupSql.long(sql: String, args: List<Any?> = emptyList()): Long? =
 
 fun BackupSql.string(sql: String, args: List<Any?> = emptyList()): String? =
     query(sql, args).firstOrNull()?.values?.firstOrNull()?.toString()
+
+/** A large text column of one recording, in parts: the whole value may not fit one CursorWindow. Null: null or no row. */
+fun BackupSql.largeText(recordingId: Long, column: String): String? = LargeText.join { from, length ->
+    query("SELECT substr(`$column`, ?, ?) AS p FROM recordings WHERE id = ?", listOf(from, length, recordingId)).firstOrNull()?.get("p") as? String
+}
 
 /** Room's own connection, so Room's invalidation tracker sees restore writes after the transaction ends. */
 class RoomBackupSql(private val db: AppDatabase) : BackupSql {

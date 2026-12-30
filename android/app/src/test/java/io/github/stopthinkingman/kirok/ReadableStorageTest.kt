@@ -47,8 +47,8 @@ class ReadableStorageTest {
     private fun sha(id: Long) = Hashing.sha256Hex("$id")
     private fun rec(id: Long, note: String? = null) = BackupSamples.recording(db, id, sha = sha(id), note = note)
 
-    private suspend fun plan(excluded: Set<Long> = none, trashed: Set<Long> = none, v: ViewerFiles = viewer, goesOn: suspend () -> Boolean = { true }) =
-        ReadableSet(LibraryScan(db, DocSamples.DEVICE, excluded, trashed), v, File(tmp.root, "lib/readable.json")) { now }.plan(goesOn)
+    private suspend fun plan(excluded: Set<Long> = none, v: ViewerFiles = viewer, goesOn: suspend () -> Boolean = { true }) =
+        ReadableSet(LibraryScan(db, DocSamples.DEVICE, excluded), v, File(tmp.root, "lib/readable.json")) { now }.plan(goesOn)
 
     private class Mem : ReadableStore {
         val files = linkedMapOf<String, ByteArray>()
@@ -94,12 +94,12 @@ class ReadableStorageTest {
         val s = Mem()
         ReadableSync.run(plan()!!, s)
         db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id IN (2, 3)")
-        // 2: deleted on the web. 3: just now on the phone, may still be undone.
-        ReadableSync.run(plan(excluded = setOf(1), trashed = setOf(2))!!, s)
-        assertEquals(listOf(false, false, true, true), (1..4).map { "비밀$it" in s.text() })
+        // 2 and 3 are in the trash.
+        ReadableSync.run(plan(excluded = setOf(1))!!, s)
+        assertEquals(listOf(false, false, false, true), (1..4).map { "비밀$it" in s.text() })
         assertFalse("제목 1" in s.files.getValue(ReadableNames.INDEX).decodeToString())
         db.exec("UPDATE recordings SET state = 'SKIPPED', stateReason = '삭제됨', title = NULL, transcriptText = NULL, transcriptJson = NULL WHERE id = 3")
-        ReadableSync.run(plan(excluded = setOf(1, 4), trashed = setOf(2))!!, s)
+        ReadableSync.run(plan(excluded = setOf(1, 4))!!, s)
         assertEquals("nothing left, not even the list", emptySet<String>(), s.files.keys)
     }
 

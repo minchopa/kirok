@@ -19,7 +19,7 @@ class SourceMigrator(private val db: AppDatabase, private val settings: Settings
             SourceMigration.plan(s, nowMs).forEach { dao.insert(it) }
             val sources = dao.all()
             val rec = db.recordings()
-            rec.allRows().forEach { row -> SourceMigration.backfill(row, sources)?.let { rec.update(it) } }
+            rec.allRows().forEach { head -> rec.get(head.id)?.let { SourceMigration.backfill(it, sources) }?.let { rec.update(it) } }
         }
         settings.setSourcesMigrated(true)
         return true

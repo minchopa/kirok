@@ -89,12 +89,11 @@ class LibraryRunner(private val context: Context, private val graph: AppGraph, p
         if (!graph.bridgeSendAllowed()) return Outcome.HELD
         _status.value = Status(running = true)
         var error: String? = null
-        val trash = graph.readable.trash
-        val edits = WebEdits(sql, trash, purge = { graph.deletes.purgeNow(listOf(it)) })
+        val edits = WebEdits(sql, purge = { graph.deletes.purgeNow(listOf(it)) })
         try {
             val device = graph.readable.deviceId()
             val client = client()
-            val r = LibrarySync(sql, client, trash, edits, { graph.readable.scan(settings(), device) }, cache, ::allowed)
+            val r = LibrarySync(sql, client, edits, { graph.readable.scan(settings(), device) }, cache, ::allowed)
                 .round { System.currentTimeMillis() < deadlineMs && graph.settings.current().let { it.webLibraryActive && !it.restoreInProgress } }
             if (r.held) return Outcome.HELD
             if (r.left) return Outcome.LEFT

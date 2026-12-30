@@ -3,6 +3,7 @@ package io.github.stopthinkingman.kirok.data.diarize
 import io.github.stopthinkingman.kirok.voice.VoiceLearnRules
 import io.github.stopthinkingman.kirok.voice.VoiceStore
 import io.github.stopthinkingman.kirok.data.backup.BackupSql
+import io.github.stopthinkingman.kirok.data.backup.largeText
 import io.github.stopthinkingman.kirok.data.backup.string
 import io.github.stopthinkingman.kirok.data.guess.GuessStore
 import io.github.stopthinkingman.kirok.data.model.Transcript
@@ -39,9 +40,10 @@ class DiarizeApply(
     fun apply(run: DiarizeJobs.Run, found: List<String?>): Result = sql.tx {
         val id = run.recordingId
         val job = jobs.current(run) ?: return@tx Result.Stale
-        val rec = sql.query("SELECT transcriptJson, transcriptRev, summaryJson, deletedAtMs FROM recordings WHERE id = ?", listOf(id)).firstOrNull()
+        val rec = sql.query("SELECT transcriptRev, deletedAtMs FROM recordings WHERE id = ?", listOf(id)).firstOrNull()
         if (rec == null || rec["deletedAtMs"] != null) return@tx Result.Stale
-        val old = (rec["transcriptJson"] as? String)?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
+        val summaryJson = sql.largeText(id, "summaryJson")
+        val old = sql.largeText(id, "transcriptJson")?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
         val again = run.people > 0
         if (old == null || !(if (again) PostDiarizer.again(old) else !old.diarized) || found.size != old.words.size || TranscriptKey.of(old) != job.transcriptKey) {
             return@tx drop(run, DiarizeReason.TRANSCRIPT_CHANGED)
@@ -59,7 +61,7 @@ class DiarizeApply(
             "UPDATE recordings SET transcriptJson = ?, diarized = 1, transcriptRev = ?, summaryJson = ?, updatedAtMs = ? WHERE id = ?",
             listOf(
                 json.encodeToString(Transcript.serializer(), new), rev,
-                shift?.let { EvidenceShift.apply(rec["summaryJson"] as? String, it) } ?: rec["summaryJson"], now, id,
+                shift?.let { EvidenceShift.apply(summaryJson, it) } ?: summaryJson, now, id,
             ),
         )
         if (shift != null) for (r in sql.query("SELECT id, resultJson FROM summaries WHERE recordingId = ? AND resultJson IS NOT NULL", listOf(id))) {

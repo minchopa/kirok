@@ -5,11 +5,13 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Upsert
 import io.github.stopthinkingman.kirok.data.model.RecordingState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 @Dao
 interface RecordingDao {
@@ -19,27 +21,69 @@ interface RecordingDao {
     @Update
     suspend fun update(entity: RecordingEntity)
 
-    /** Unfiltered (includes tombstones): used by update/transition/delete bookkeeping. */
-    @Query("SELECT * FROM recordings WHERE id = :id")
-    suspend fun get(id: Long): RecordingEntity?
+    /** Unfiltered (includes tombstones): used by update/transition/delete bookkeeping. A row of any size. */
+    suspend fun get(id: Long): RecordingEntity? = wholeOrInParts({ wholeRow(id) }, { rowInParts(id) })
 
-    @Query("SELECT * FROM recordings WHERE id = :id AND deletedAtMs IS NULL")
-    fun observe(id: Long): Flow<RecordingEntity?>
+    /** Emits again whenever the table changes; the row itself is read by [get]. */
+    fun observe(id: Long): Flow<RecordingEntity?> = observeStamp(id).map { stamp -> stamp?.let { get(id)?.takeIf { it.deletedAtMs == null } } }
+
+    @Query("SELECT updatedAtMs FROM recordings WHERE id = :id AND deletedAtMs IS NULL")
+    fun observeStamp(id: Long): Flow<Long?>
+
+    @Query(RecordingSql.WHOLE)
+    suspend fun wholeRow(id: Long): RecordingEntity?
+
+    @Query(RecordingSql.WITHOUT_LARGE)
+    suspend fun rowWithoutLarge(id: Long): RecordingEntity?
+
+    /** One transaction, so all parts are of the same version of the row. */
+    @Transaction
+    suspend fun rowInParts(id: Long): RecordingEntity? = rowWithoutLarge(id)?.copy(
+        transcriptJson = LargeText.join { from, n -> transcriptJsonPart(id, from, n) },
+        transcriptText = LargeText.join { from, n -> transcriptTextPart(id, from, n) },
+        summaryJson = LargeText.join { from, n -> summaryJsonPart(id, from, n) },
+        summaryText = LargeText.join { from, n -> summaryTextPart(id, from, n) },
+        searchExtra = LargeText.join { from, n -> searchExtraPart(id, from, n) },
+        userNote = LargeText.join { from, n -> userNotePart(id, from, n) },
+    )
+
+    @Query("SELECT substr(transcriptJson, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun transcriptJsonPart(id: Long, from: Long, length: Int): String?
+
+    @Query("SELECT substr(transcriptText, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun transcriptTextPart(id: Long, from: Long, length: Int): String?
+
+    @Query("SELECT substr(summaryJson, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun summaryJsonPart(id: Long, from: Long, length: Int): String?
+
+    @Query("SELECT substr(summaryText, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun summaryTextPart(id: Long, from: Long, length: Int): String?
+
+    @Query("SELECT substr(searchExtra, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun searchExtraPart(id: Long, from: Long, length: Int): String?
+
+    @Query("SELECT substr(userNote, :from, :length) FROM recordings WHERE id = :id")
+    suspend fun userNotePart(id: Long, from: Long, length: Int): String?
 
     /** Includes tombstones on purpose: a deleted recording must never be detected (and billed) again. */
-    @Query("SELECT * FROM recordings WHERE mediaUri = :uri LIMIT 1")
-    suspend fun findByUri(uri: String): RecordingEntity?
+    suspend fun findByUri(uri: String): RecordingEntity? = idByUri(uri)?.let { get(it) }
+
+    @Query("SELECT id FROM recordings WHERE mediaUri = :uri LIMIT 1")
+    suspend fun idByUri(uri: String): Long?
 
     @Query("SELECT EXISTS(SELECT 1 FROM recordings WHERE mediaUri = :uri AND deletedAtMs IS NULL)")
     suspend fun hasActiveUri(uri: String): Boolean
 
     /** Includes tombstones (copy/rename of a deleted recording stays deleted). */
     /** Pre-hash location match (§3.3): the same file seen through MediaStore and SAF. v2 rows have no volume (= primary). */
+    suspend fun findByLocation(volume: String, relativePath: String, displayName: String, sizeBytes: Long): RecordingEntity? =
+        idByLocation(volume, relativePath, displayName, sizeBytes)?.let { get(it) }
+
     @Query(
-        "SELECT * FROM recordings WHERE relativePath = :relativePath AND displayName = :displayName AND sizeBytes = :sizeBytes " +
+        "SELECT id FROM recordings WHERE relativePath = :relativePath AND displayName = :displayName AND sizeBytes = :sizeBytes " +
             "AND (volume = :volume OR (volume IS NULL AND :volume = 'external_primary')) LIMIT 1",
     )
-    suspend fun findByLocation(volume: String, relativePath: String, displayName: String, sizeBytes: Long): RecordingEntity?
+    suspend fun idByLocation(volume: String, relativePath: String, displayName: String, sizeBytes: Long): Long?
 
     @Query("SELECT COUNT(*) FROM recordings WHERE deletedAtMs IS NULL AND (sourceId = :sourceId OR (:treePattern IS NOT NULL AND mediaUri LIKE :treePattern))")
     suspend fun countLiveForSource(sourceId: Long, treePattern: String?): Int
@@ -52,15 +96,17 @@ interface RecordingDao {
     suspend fun arrivals(sinceMs: Long): List<io.github.stopthinkingman.kirok.worker.Arrival>
 
     /** Rows held by the I5 bulk cap (home banner). */
-    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NULL AND state = 'DETECTED' AND stateReason = :reason ORDER BY id")
-    fun observeWithReason(reason: String): kotlinx.coroutines.flow.Flow<List<RecordingEntity>>
+    @Query(RecordingSql.WITH_REASON)
+    fun observeWithReason(reason: String): Flow<List<RecordingHead>>
 
     /** Every row including tombstones (source migration back-fill). */
-    @Query("SELECT * FROM recordings ORDER BY id")
-    suspend fun allRows(): List<RecordingEntity>
+    @Query(RecordingSql.ALL_ROWS)
+    suspend fun allRows(): List<RecordingHead>
 
-    @Query("SELECT * FROM recordings WHERE audioSha256 = :sha LIMIT 1")
-    suspend fun findBySha(sha: String): RecordingEntity?
+    suspend fun findBySha(sha: String): RecordingEntity? = idBySha(sha)?.let { get(it) }
+
+    @Query("SELECT id FROM recordings WHERE audioSha256 = :sha LIMIT 1")
+    suspend fun idBySha(sha: String): Long?
 
     /** Home list without the transcript/summary bodies. */
     @Query(ListSql.ALL)
@@ -70,42 +116,39 @@ interface RecordingDao {
     fun observeWifiWaitCount(): Flow<Int>
 
     /** Recent diarized transcripts (voice registration: unregistered speakers). */
+    suspend fun recentDiarized(limit: Int): List<RecordingEntity> = recentDiarizedIds(limit).mapNotNull { get(it) }
+
     @Query(
-        "SELECT * FROM recordings WHERE deletedAtMs IS NULL AND diarized = 1 AND transcriptJson IS NOT NULL " +
+        "SELECT id FROM recordings WHERE deletedAtMs IS NULL AND diarized = 1 AND transcriptJson IS NOT NULL " +
             "ORDER BY COALESCE(recordedAtMs, dateAddedSec * 1000) DESC, id DESC LIMIT :limit",
     )
-    suspend fun recentDiarized(limit: Int): List<RecordingEntity>
+    suspend fun recentDiarizedIds(limit: Int): List<Long>
 
-    @Query(
-        "SELECT recordings.* FROM recordings JOIN recordings_fts ON recordings.id = recordings_fts.rowid " +
-            "WHERE recordings_fts MATCH :query AND recordings.deletedAtMs IS NULL ORDER BY recordings.dateAddedSec DESC",
-    )
-    fun search(query: String): Flow<List<RecordingEntity>>
-
-    @Query("SELECT * FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL ORDER BY id")
-    suspend fun inStates(states: List<RecordingState>): List<RecordingEntity>
+    @Query(RecordingSql.IN_STATES)
+    suspend fun inStates(states: List<RecordingState>): List<RecordingHead>
 
     /** On-device jobs still attached to a row in any state, undoable deletions included (their checkpoints are kept). */
     @Query("SELECT interactionId FROM recordings WHERE interactionId LIKE 'dev:%'")
     suspend fun onDeviceJobRefs(): List<String>
 
     // Include undoable deletions so restoring one cannot authorize a different destination.
-    @Query("SELECT * FROM recordings WHERE state IN ('QUEUED','RETRYING','UPLOADING') AND interactionId IS NULL AND transcriptText IS NULL")
-    suspend fun pendingTranscriptions(): List<RecordingEntity>
+    @Query(RecordingSql.PENDING_TRANSCRIPTIONS)
+    suspend fun pendingTranscriptions(): List<RecordingHead>
 
     /** Includes tombstones: their Gemini uploads must still be cleaned up by the orphan sweep. */
-    @Query("SELECT * FROM recordings WHERE remoteFileName IS NOT NULL ORDER BY id")
-    suspend fun withRemoteFile(): List<RecordingEntity>
+    @Query(RecordingSql.WITH_REMOTE_FILE)
+    suspend fun withRemoteFile(): List<RecordingHead>
 
     @Query("SELECT COUNT(*) FROM recordings WHERE state IN (:states) AND deletedAtMs IS NULL")
     fun observeCount(states: List<RecordingState>): Flow<Int>
 
-    /** Hidden (soft-deleted, not yet purged) or purged tombstones. */
-    @Query("SELECT * FROM recordings WHERE deletedAtMs IS NOT NULL ORDER BY id")
-    suspend fun tombstones(): List<RecordingEntity>
+    /** Hidden (in the trash) or purged tombstones. */
+    @Query(RecordingSql.TOMBSTONES)
+    suspend fun tombstones(): List<RecordingHead>
 
-    @Query("SELECT COUNT(*) FROM recordings WHERE deletedAtMs IS NOT NULL")
-    fun observeTombstoneCount(): Flow<Int>
+    @Query(RecordingSql.TOMBSTONES)
+    fun observeTombstones(): Flow<List<RecordingHead>>
+
 
     /** §6.7 candidates: FTS OR-prefix hits that are alive and not excluded (re-checked by the pure retriever). */
     @Query(
@@ -115,14 +158,16 @@ interface RecordingDao {
     suspend fun searchIds(query: String): List<Long>
 
     /** Everything a multi-recording question may draw from (§6.7 step 1). */
+    suspend fun askable(): List<RecordingEntity> = askableIds().mapNotNull { get(it) }
+
     @Query(Phase2Sql.ASKABLE)
-    suspend fun askable(): List<RecordingEntity>
+    suspend fun askableIds(): List<Long>
 
     @Query("UPDATE recordings SET askExcluded = :excluded, updatedAtMs = :now WHERE id = :id AND deletedAtMs IS NULL")
     suspend fun setAskExcluded(id: Long, excluded: Boolean, now: Long)
 
-    @Query("SELECT * FROM recordings WHERE tags IS NOT NULL AND deletedAtMs IS NULL")
-    suspend fun withTags(): List<RecordingEntity>
+    @Query(RecordingSql.WITH_TAGS)
+    suspend fun withTags(): List<RecordingHead>
 
     @Query("SELECT tags FROM recordings WHERE tags IS NOT NULL AND deletedAtMs IS NULL")
     fun observeAllTags(): Flow<List<String>>

@@ -314,7 +314,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** I5: rows held because too many files arrived at once (home banner). */
-    val bulkHeld: StateFlow<List<RecordingEntity>> = g.db.recordings().observeWithReason(ArrivalCap.REASON)
+    val bulkHeld: StateFlow<List<io.github.stopthinkingman.kirok.data.db.RecordingHead>> = g.db.recordings().observeWithReason(ArrivalCap.REASON)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** The user saw count/duration/cost in the banner sheet and approved: queue them (explicit, autoEligible=false). */

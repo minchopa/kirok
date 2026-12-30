@@ -107,7 +107,8 @@ object SettingsIndex {
         this += of(SettingsSection.BACKUP, BackupGroups.CONTENT, "첨부 사진도 백업" to "PC 백업과 파일·폴더 백업에 모두 적용됩니다")
         this += of(SettingsSection.BACKUP, BackupGroups.RESTORE, "PC에서 복원" to "기기·시점 선택", "파일에서 복원" to "백업 파일을 골라 복원")
         this += of(SettingsSection.DATA, null,
-            "감지 폴더" to "새 녹음을 감지할 폴더를 관리합니다", "용어집" to "이름·전문 용어·잘못 들리는 표기", "태그 관리" to "이름 바꾸기, 합치기, 삭제")
+            "감지 폴더" to "새 녹음을 감지할 폴더를 관리합니다", "용어집" to "이름·전문 용어·잘못 들리는 표기", "태그 관리" to "이름 바꾸기, 합치기, 삭제",
+            "휴지통" to "지운 녹음을 30일 안에 복원하거나 영구 삭제")
         this += of(SettingsSection.DISPLAY, null, "화면 모드" to "시스템 설정, 라이트, 다크 테마")
         this += of(SettingsSection.NETWORK, null,
             "Wi‑Fi에서만 전사·요약" to "모바일 데이터와 테더링에서는 보내지 않습니다", "셀룰러 한도 (MB)" to "모바일 데이터로 보낼 최대 크기")
@@ -116,7 +117,7 @@ object SettingsIndex {
         this += of(SettingsSection.HELP, "API 키 발급 안내", "API 키 발급 안내" to "Google Gemini, OpenRouter, Microsoft Azure 발급 방법")
         this += of(SettingsSection.HELP, "무료 PC 로컬 전사 안내", "무료 PC 로컬 전사 안내" to "Cohere Transcribe 2.0 Nano")
         this += of(SettingsSection.PRIVACY, null,
-            "개인정보처리방침" to "브라우저에서 엽니다", "삭제한 녹음 다시 표시" to "미처리 목록에 추가합니다", "웹에서 지운 녹음" to "30일 안에 되돌리기. 있으면 보입니다", "데이터 전송 동의 철회" to "자동 감지와 전송을 중단합니다")
+            "개인정보처리방침" to "브라우저에서 엽니다", "영구 삭제한 녹음 다시 표시" to "미처리 목록에 추가합니다", "데이터 전송 동의 철회" to "자동 감지와 전송을 중단합니다")
         for ((row, about) in listOf(
             ReportConsentText.ROW to "오류 종류와 코드 위치 같은 기술 정보를 개발자에게 보냅니다. 켜기 전에 동의를 받습니다",
             ReportConsentText.ROW_WAITING to "오류 자동 보고를 켜면 보입니다",

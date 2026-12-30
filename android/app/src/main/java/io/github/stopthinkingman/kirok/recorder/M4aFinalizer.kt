@@ -19,12 +19,16 @@ import io.github.stopthinkingman.kirok.worker.SilenceCheck
 import io.github.stopthinkingman.kirok.worker.WorkScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * §5.3/§5.4 — ADTS `.part` → M4A (no re-encode) → `Recordings/Kirok/` via MediaStore, in the order
@@ -187,21 +191,57 @@ class M4aFinalizer(private val context: Context) {
 
 /** §5.3 recovery: sessions left RECORDING/PAUSED/FINALIZING by a dead process are finalized on app start. */
 object RecorderRecovery {
+    /** One finalize at a time: the service's own and a recovery pass work on the same files. */
+    val lock = Mutex()
+    private const val RETRY_DELAY_MS = 5_000L
+    private const val STUCK_WAIT_MS = 60_000L
+    /** Recorder threads that did not stop in time, by session: they may still be writing their `.part`. */
+    private val stuck = ConcurrentHashMap<Long, Thread>()
+
+    fun stillWriting(sessionId: Long, thread: Thread) {
+        stuck[sessionId] = thread
+    }
+
+    /** At the start of the process and whenever the app is opened again: it may live on for days after a failed save. */
     suspend fun run(context: Context) {
         if (RecorderService.running) return
         val dao = context.graph.db.recorderSessions()
-        dao.unfinished().forEach { s ->
-            if (RecorderService.running || RecorderService.currentSessionId == s.id) return
-            runCatching { M4aFinalizer(context).finalize(s, recovered = true) }
-        }
+        pass(lock, { dao.unfinished() }, { busy(it.id) }) { M4aFinalizer(context).finalize(it, recovered = true) }
     }
+
+    /** Once, a little after a stop that could not save: the same recording again, not as a recovered one. */
+    suspend fun retry(context: Context, sessionId: Long) {
+        delay(RETRY_DELAY_MS)
+        stuck[sessionId]?.let { t -> withContext(Dispatchers.IO) { t.join(STUCK_WAIT_MS) } }
+        val dao = context.graph.db.recorderSessions()
+        pass(lock, { dao.unfinished().filter { it.id == sessionId } }, { busy(it.id) }) { M4aFinalizer(context).finalize(it, recovered = false) }
+    }
+
+    private fun busy(sessionId: Long) =
+        RecorderService.running || RecorderService.currentSessionId == sessionId || stuck[sessionId]?.isAlive == true
+
+    /** [unfinished] is read under [lock], so a pass that waited does not repeat what the one before has finished. */
+    internal suspend fun <S> pass(lock: Mutex, unfinished: suspend () -> List<S>, busy: (S) -> Boolean, finalize: suspend (S) -> Unit) =
+        lock.withLock {
+            for (s in unfinished()) {
+                if (busy(s)) continue
+                try {
+                    finalize(s)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Kept by the finalize flow for the next pass.
+                } catch (_: OutOfMemoryError) {
+                }
+            }
+        }
 }
 
 /**
  * The finalize order (§5.3/§5.4) without Android types, so the "never lose the original" rule is unit-tested
  * (review P1): the `.part` file and the recovery session are released ([Steps.finish]) only after the muxer
  * stopped cleanly AND exactly one MediaStore row was published (IS_PENDING=0). Any failure → [Steps.keep] and
- * [Incomplete] is thrown; recovery repeats the idempotent steps on the next app start.
+ * [Incomplete] is thrown; recovery repeats the idempotent steps ([RecorderRecovery]).
  */
 object FinalizeFlow {
     data class Existing(val id: Long, val durationMs: Long, val detected: Boolean)

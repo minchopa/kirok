@@ -8,6 +8,7 @@ import android.provider.DocumentsContract
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,6 +43,7 @@ import io.github.stopthinkingman.kirok.data.backup.BackupCrypto
 import io.github.stopthinkingman.kirok.data.backup.BackupEncryption
 import io.github.stopthinkingman.kirok.data.backup.BackupException
 import io.github.stopthinkingman.kirok.data.backup.BackupRunner
+import io.github.stopthinkingman.kirok.data.backup.BackupSettingsPolicy
 import io.github.stopthinkingman.kirok.data.backup.DriveBackup
 import io.github.stopthinkingman.kirok.data.gdrive.TokenResult
 import io.github.stopthinkingman.kirok.data.gdrive.consentFailureReason
@@ -433,7 +435,9 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
     var pendingKey by remember { mutableStateOf<BackupCrypto.Keyed?>(null) }
     var pendingEncrypt by rememberSaveable { mutableStateOf(false) }
     var includeAudio by rememberSaveable { mutableStateOf(false) }
-    var includeVoice by rememberSaveable { mutableStateOf(true) }
+    // Null: not touched, so it follows the password ([BackupSettingsPolicy.voiceInFile]).
+    var voiceChoice by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var pendingVoice by rememberSaveable { mutableStateOf(false) }
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val key = pendingKey
         val encrypt = pendingEncrypt
@@ -450,7 +454,7 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
         busy = true
         scope.launch {
             try {
-                val n = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { g.backup.writeArchive(it, encrypt, key, includeAudio, includeVoice).recordings } }
+                val n = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { g.backup.writeArchive(it, encrypt, key, includeAudio, pendingVoice).recordings } }
                 say("백업 파일을 만들었습니다 · 녹음 ${n}개")
             } catch (e: Exception) {
                 runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
@@ -463,10 +467,12 @@ fun BackupScreen(settings: AppSettings, onBack: (() -> Unit)?) {
         note = "클라우드에 올릴 파일이라면 암호를 권장합니다. 암호를 잊으면 복원할 방법이 없습니다.",
         audioToggle = true, includeAudio = includeAudio, onAudio = { includeAudio = it },
         audioBytes = audioEstimate ?: 0L,
-        voiceToggle = true, includeVoice = includeVoice, onVoice = { includeVoice = it },
-        onDismiss = { fileSheet = false },
+        voiceToggle = true, voiceChoice = voiceChoice, onVoice = { voiceChoice = it },
+        onDismiss = { fileSheet = false; voiceChoice = null },
     ) { password ->
         fileSheet = false
+        pendingVoice = BackupSettingsPolicy.voiceInFile(voiceChoice, password != null)
+        voiceChoice = null
         pendingEncrypt = password != null
         scope.launch {
             pendingKey = password?.let { withContext(Dispatchers.Default) { BackupCrypto.newKey(it) } }
@@ -724,7 +730,7 @@ private fun PasswordSheet(
     onAudio: (Boolean) -> Unit = {},
     audioBytes: Long = 0,
     voiceToggle: Boolean = false,
-    includeVoice: Boolean = true,
+    voiceChoice: Boolean? = null,
     onVoice: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onDone: (CharArray?) -> Unit,
@@ -748,9 +754,16 @@ private fun PasswordSheet(
                 Checkbox(includeAudio, null, Modifier.padding(12.dp))
                 Text("원본 오디오 포함 · 약 ${Formatter.formatShortFileSize(context, audioBytes)}")
             }
-            if (voiceToggle) Row(Modifier.toggleable(includeVoice, role = Role.Checkbox, onValueChange = onVoice), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(includeVoice, null, Modifier.padding(12.dp))
-                Text("음성 지문 포함 (화자 프로필·음성 샘플)")
+            if (voiceToggle) {
+                val includeVoice = BackupSettingsPolicy.voiceInFile(voiceChoice, pw.isNotEmpty())
+                Row(Modifier.toggleable(includeVoice, role = Role.Checkbox, onValueChange = onVoice), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(includeVoice, null, Modifier.padding(12.dp))
+                    Text("음성 지문 포함 (화자 프로필·음성 샘플)")
+                }
+                Text(
+                    "암호 없이 저장하면 음성 지문은 직접 체크한 경우에만 들어갑니다. 암호 없는 파일 속 음성 지문(생체 정보)은 파일을 가진 누구나 읽을 수 있습니다.",
+                    style = Gt.type.caption, color = if (voiceChoice == true && pw.isEmpty()) Gt.colors.error else Color.Unspecified,
+                )
             }
             val valid = pw.length >= BackupCrypto.MIN_PASSWORD && pw == pw2 && understood
             GtButton("암호로 보호", { onDone(pw.toCharArray()); pw = ""; pw2 = "" }, Modifier.fillMaxWidth(), enabled = valid)

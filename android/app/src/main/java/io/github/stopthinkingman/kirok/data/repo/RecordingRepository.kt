@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
-class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit = {}, web: (RecordingEntity) -> RecordingDeleter.Web = { RecordingDeleter.Web.NO }, dropJob: (String) -> Unit = {}) {
+class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit = {}, dropJob: (String) -> Unit = {}) {
     private val dao = db.recordings()
     private val index = SearchIndexer(db)
 
@@ -40,7 +40,6 @@ class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit
     suspend fun inStates(vararg states: RecordingState) = dao.inStates(states.toList())
     suspend fun withRemoteFile() = dao.withRemoteFile()
     suspend fun onDeviceJobRefs(): List<String> = dao.onDeviceJobRefs()
-    fun observeTombstoneCount(): Flow<Int> = dao.observeTombstoneCount()
     fun observeAllTags(): Flow<List<String>> = dao.observeAllTags().map { rows ->
         rows.flatMap { Tags.parse(it) }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
     }
@@ -82,7 +81,8 @@ class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit
 
     suspend fun holdPendingTranscriptions() = db.withTransaction {
         val now = System.currentTimeMillis()
-        for (row in dao.pendingTranscriptions()) {
+        for (head in dao.pendingTranscriptions()) {
+            val row = dao.get(head.id) ?: continue
             dao.update(TranscribeQueue.holdForEngineChange(row, now))
             ledger.release(row.id)
         }
@@ -110,7 +110,7 @@ class RecordingRepository(private val db: AppDatabase, dropFiles: (Long) -> Unit
         }
         override suspend fun releaseBudget(recordingId: Long) = ledger.release(recordingId)
     }
-    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob, dropFiles = dropFiles, web = web)
+    val deleter = RecordingDeleter(recordingStore, dropJob = dropJob, dropFiles = dropFiles)
 
     // ---- Star / note / title / tags
     suspend fun setStarred(ids: Collection<Long>, starred: Boolean, nowMs: Long = System.currentTimeMillis()) = db.withTransaction {

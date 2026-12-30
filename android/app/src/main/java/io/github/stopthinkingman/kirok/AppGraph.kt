@@ -28,7 +28,7 @@ class AppGraph(context: Context) {
         cancelSending = { io.github.stopthinkingman.kirok.report.ReportSending.cancel(appContext) },
     ) }
     val recordings: RecordingRepository by lazy {
-        RecordingRepository(db, dropFiles = { dropSends(it); detectLog.delete(it) }, web = { readable.trash.of(it.id, it.deletedAtMs ?: 0) }) { ref ->
+        RecordingRepository(db, dropFiles = { dropSends(it); detectLog.delete(it) }) { ref ->
             // A deleted recording takes its on-device checkpoint (recognized text) with it.
             if (ref.startsWith("dev:")) {
                 io.github.stopthinkingman.kirok.network.stt.ondevice.SttCheckpointStore(java.io.File(appContext.filesDir, "stt-jobs"))

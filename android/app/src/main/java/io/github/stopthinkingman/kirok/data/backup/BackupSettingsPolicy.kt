@@ -11,6 +11,12 @@ import kotlinx.serialization.json.JsonPrimitive
  * is not a secret.
  */
 object BackupSettingsPolicy {
+    /**
+     * Do voice fingerprints go into a backup file? [choice]: what the user ticked; null: not touched. They are biometric
+     * data, so a file without a password gets them only when ticked.
+     */
+    fun voiceInFile(choice: Boolean?, encrypted: Boolean): Boolean = choice ?: encrypted
+
     /** Restored only on an empty device and only when the user ticks "설정도 가져오기". */
     val RESTORABLE = setOf(
         "auto_voice", "auto_call", "min_sec", "budget_micros", "cell_limit", "providers", "default_template", "theme_mode",

@@ -23,7 +23,7 @@ export function mock(docs, { two = false } = {}) {
   const st = { sessions: new Set(), codes: new Set(["TEST-CODE"]), log: [], fail: 0, devices: [dev("phone-1", "내 폰", docs)] };
   if (two) st.devices.push(dev("tab-2", "거실 태블릿", fx.normalDocs().slice(1, 3)));
   if (two) st.devices[1].synced_at = "2026-01-02T03:04:05Z";
-  const over = (r) => { const d = structuredClone(r.doc), e = r.edit; if (e) { for (const k of ["title", "tags", "note"]) if (k in e.set) d[k] = e.set[k]; if ("summary" in e.set) d.summaries.find((s) => s.primary).summary = e.set.summary; if (e.action === "trash") d.trashed = true; if (e.action === "restore") d.trashed = false; } return d; };
+  const over = (r) => { const d = structuredClone(r.doc), e = r.edit; if (e) { for (const k of ["title", "tags", "note"]) if (k in e.set) d[k] = e.set[k]; if ("summary" in e.set) d.summaries.find((s) => s.primary).summary = e.set.summary; for (const s of d.summaries || []) for (const t of s?.todos || []) if (e.set.todos && t.id in e.set.todos) t.done = e.set.todos[t.id]; if (e.action === "trash") d.trashed = true; if (e.action === "restore") d.trashed = false; } return d; };
   const view = (r) => ({ doc: over(r), rev: r.rev, edit: r.edit, conflict: r.conflict });
   const edit = (r) => (r.edit ||= { id: randomBytes(16).toString("hex"), uid: r.doc.uid, rev: 0, set: {}, base: {}, action: "" });
 
@@ -31,6 +31,9 @@ export function mock(docs, { two = false } = {}) {
   st.phone = {
     change(uid, f) { const r = st.devices[0].docs.get(uid); f(r.doc); r.rev++; st.devices[0].synced_at = new Date(Date.now() + st.log.length).toISOString(); },
     apply(uid) { const r = st.devices[0].docs.get(uid); r.doc = over(r); r.edit = null; r.rev++; st.devices[0].synced_at = new Date(Date.now() + 1).toISOString(); },
+    /** 폰이 할 일 체크를 받지 않았다. */
+    reject(uid, reason) { const r = st.devices[0].docs.get(uid); r.conflict = { set: { todos: r.edit.set.todos }, reason }; r.edit = null; r.rev++; st.devices[0].synced_at = new Date(Date.now() + 2).toISOString(); },
+    refuse(uid) { const r = st.devices[0].docs.get(uid); r.conflict = { set: {}, action: r.edit.action, reason: "폰에 없는 녹음입니다" }; r.edit = null; r.rev++; st.devices[0].synced_at = new Date(Date.now() + 2).toISOString(); },
     conflict(uid) { const r = st.devices[0].docs.get(uid); r.conflict = { set: r.edit.set }; r.edit = null; r.rev++; st.devices[0].synced_at = new Date(Date.now() + 2).toISOString(); },
     remove(uid) { st.devices[0].docs.delete(uid); st.devices[0].synced_at = new Date(Date.now() + 3).toISOString(); },
   };
@@ -63,6 +66,11 @@ export function mock(docs, { two = false } = {}) {
     if (p === "session") return send(200, { ok: true, version: "0.9.0" });
     if (p === "logout") { if (body.all) st.sessions.clear(); else st.sessions.delete(sid); return send(200, { ok: true }); }
     if (p === "devices") return send(200, st.devices.map((d) => ({ id: d.id, name: d.name, synced_at: d.synced_at, count: d.docs.size, pending: [...d.docs.values()].filter((r) => r.edit).length })));
+    // The bridge makes the calendar (server/ics.go); here only that the page asks for it.
+    if (/^d\/[^/]+\/items\/[0-9a-f]{32}\/events\.ics$/.test(p)) {
+      st.log.push([req.method, url.pathname + url.search]);
+      return send(200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "text/calendar", { "Content-Disposition": 'attachment; filename="kirok-events.ics"' });
+    }
     const m = /^d\/([^/]+)\/items(?:\/([0-9a-f]{32})(?:\/(trash|restore|purge|dismiss-conflict))?)?$/.exec(p), d = m && st.devices.find((x) => x.id === decodeURIComponent(m[1]));
     if (!d) return err(404, "not_found", "없는 기기예요");
     if (!m[2]) {
@@ -79,7 +87,7 @@ export function mock(docs, { two = false } = {}) {
     if (!r) return err(404, "not_found", "없는 녹음이에요");
     if (req.method === "GET") return send(200, view(r));
     if (body.rev !== r.rev) return err(409, "rev_mismatch", "it was changed in the meantime", view(r));
-    if (req.method === "PATCH") { const e = edit(r); Object.assign(e.set, body.set); e.rev++; } else if (m[3] === "dismiss-conflict") r.conflict = null;
+    if (req.method === "PATCH") { const e = edit(r), { todos, ...rest } = body.set; Object.assign(e.set, rest); if (todos) e.set.todos = { ...e.set.todos, ...todos }; e.rev++; } else if (m[3] === "dismiss-conflict") r.conflict = null;
     else { const e = edit(r); e.action = m[3]; e.rev++; }
     r.rev++;
     return send(200, view(r));

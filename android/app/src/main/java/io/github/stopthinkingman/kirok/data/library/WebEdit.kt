@@ -14,8 +14,13 @@ data class WebEdit(
     val action: String = "",
 ) {
     @Serializable
-    data class Values(val title: String? = null, val note: String? = null, val tags: List<String>? = null, val summary: String? = null) {
-        val fields: Set<String> get() = setOfNotNull(TITLE.takeIf { title != null }, NOTE.takeIf { note != null }, TAGS.takeIf { tags != null }, SUMMARY.takeIf { summary != null })
+    data class Values(
+        val title: String? = null, val note: String? = null, val tags: List<String>? = null, val summary: String? = null,
+        /** Checks of to-dos by [DocTodo.id]. Each is a field of its own, `todo:<id>`. */
+        val todos: Map<String, Boolean>? = null,
+    ) {
+        val fields: Set<String> get() = setOfNotNull(TITLE.takeIf { title != null }, NOTE.takeIf { note != null }, TAGS.takeIf { tags != null }, SUMMARY.takeIf { summary != null }) +
+            todos.orEmpty().keys.map { TODO + it }
     }
 
     companion object {
@@ -23,6 +28,7 @@ data class WebEdit(
         const val NOTE = "note"
         const val TAGS = "tags"
         const val SUMMARY = "summary"
+        const val TODO = "todo:"
         const val TRASH = "trash"
         const val RESTORE = "restore"
         const val PURGE = "purge"

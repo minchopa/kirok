@@ -26,6 +26,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import io.github.stopthinkingman.kirok.KirokApp
 import io.github.stopthinkingman.kirok.MainActivity
 import io.github.stopthinkingman.kirok.R
 import io.github.stopthinkingman.kirok.data.db.MomentEntity
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -70,7 +72,7 @@ class RecorderService : Service() {
     private var callbacksRegistered = false
     @Volatile private var stopRequested = false
     @Volatile private var audioSessionId = 0
-    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var wake: WakeKeeper? = null
     private val main = Handler(Looper.getMainLooper())
     private lateinit var audio: AudioManager
     private var session: RecorderSessionEntity? = null
@@ -130,6 +132,7 @@ class RecorderService : Service() {
         running = true
         stopRequested = false
         recordError = null
+        feeder = PcmFeeder(SystemClock::elapsedRealtime)
         _state.value = Ui(Status.STARTING)
         startJob = scope.launch {
             val s = try {
@@ -151,9 +154,10 @@ class RecorderService : Service() {
                 audio.addOnModeChangedListener(mainExecutor, modeListener)
                 audio.registerAudioRecordingCallback(recordingCallback, main)
                 callbacksRegistered = true
-                wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kirok:recorder").apply {
-                    setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)
-                }
+                val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kirok:recorder")
+                    .apply { setReferenceCounted(false) }
+                wake = WakeKeeper({ lock.acquire(it) }, { if (lock.isHeld) runCatching { lock.release() } }, SystemClock::elapsedRealtime)
+                    .also { it.start() }
                 val paused = synchronized(policy) { policy.paused }
                 _state.value = Ui(if (paused) Status.PAUSED else Status.RECORDING, sessionId = s.id)
                 updateNotification()
@@ -192,22 +196,32 @@ class RecorderService : Service() {
                 hasSession = { session != null },
                 finalize = finalize@{
                     val s = session ?: return@finalize RecorderStopFlow.Finalize.Failed
-                    val latest = try {
-                        graph.db.recorderSessions().get(s.id) ?: s
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        s
-                    }
-                    try {
-                        RecorderStopFlow.Finalize.Saved(M4aFinalizer(this@RecorderService).finalize(latest, recovered = false).recordingId)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        RecorderStopFlow.Finalize.Failed
+                    noteGaps(s.id)
+                    RecorderRecovery.lock.withLock {
+                        val latest = try {
+                            graph.db.recorderSessions().get(s.id) ?: s
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            s
+                        }
+                        try {
+                            RecorderStopFlow.Finalize.Saved(M4aFinalizer(this@RecorderService).finalize(latest, recovered = false).recordingId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            RecorderStopFlow.Finalize.Failed
+                        }
                     }
                 },
             )
+            session?.id?.let { id ->
+                if (!RecorderStopFlow.unsaved(outcome)) return@let
+                if (outcome.message == RecorderStopFlow.STOP_TIMED_OUT) thread?.let { RecorderRecovery.stillWriting(id, it) }
+                // In the app's scope: this service ends right away.
+                val app = applicationContext
+                (application as KirokApp).appScope.launch { runCatching { RecorderRecovery.retry(app, id) } }
+            }
             withContext(Dispatchers.Main.immediate) {
                 _state.value = Ui(lastRecordingId = outcome.recordingId, message = outcome.message ?: recordError)
                 shutdown()
@@ -221,8 +235,8 @@ class RecorderService : Service() {
             runCatching { audio.unregisterAudioRecordingCallback(recordingCallback) }
             callbacksRegistered = false
         }
-        wakeLock?.let { lock -> if (lock.isHeld) runCatching { lock.release() } }
-        wakeLock = null
+        wake?.stop()
+        wake = null
         audioSessionId = 0
     }
 
@@ -268,6 +282,15 @@ class RecorderService : Service() {
         scope.launch { runCatching { graph.moments.mark(null, id, t, text, origin) } }
     }
 
+    /** Sound the encoder could not take is missing from the file: said in a mark where the first gap is. */
+    private suspend fun noteGaps(sessionId: Long) {
+        val dropped = feeder.droppedSamples
+        if (dropped == 0L) return
+        android.util.Log.w("KirokRecorder", "session $sessionId: dropped $dropped samples")
+        val seconds = String.format(java.util.Locale.KOREA, "%.1f", dropped.toDouble() / Adts.SAMPLE_RATE)
+        runCatching { graph.moments.mark(null, sessionId, RecorderClock.ms(feeder.firstGapAt), "녹음이 밀려 소리 약 ${seconds}초가 빠졌어요", MomentEntity.ORIGIN_AUTO) }
+    }
+
     // ---- interruption policy (§5.6)
 
     private fun onPolicy(block: () -> InterruptionPolicy.Action?) {
@@ -301,7 +324,7 @@ class RecorderService : Service() {
 
     private fun persistState(state: String) {
         val id = session?.id ?: return
-        val samples = encodedSamples
+        val samples = feeder.encodedSamples
         scope.launch {
             val dao = graph.db.recorderSessions()
             dao.get(id)?.let { dao.update(it.copy(state = state, sampleCount = samples, updatedAtMs = System.currentTimeMillis())) }
@@ -310,7 +333,7 @@ class RecorderService : Service() {
 
     // ---- audio loop (dedicated thread)
 
-    @Volatile private var encodedSamples = 0L
+    @Volatile private var feeder = PcmFeeder(SystemClock::elapsedRealtime)
 
     /** Why the audio loop ended early; shown after the part recorded so far is saved. Main thread only. */
     private var recordError: String? = null
@@ -325,7 +348,7 @@ class RecorderService : Service() {
         try {
             val output = FileOutputStream(part, true)
             out = output
-            rec = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 16384))
+            rec = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, PcmFeeder.MIC_BUFFER_BYTES))
             audioSessionId = rec.audioSessionId
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, Adts.CHANNELS).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -336,6 +359,7 @@ class RecorderService : Service() {
             rec.startRecording()
             val pcm = ByteArray(4096)
             val info = MediaCodec.BufferInfo()
+            val encoder = input(codec, info, output)
             var lastFlush = SystemClock.elapsedRealtime()
             var lastStorage = lastFlush
             var lastUi = 0L
@@ -345,16 +369,17 @@ class RecorderService : Service() {
                 if (readErrors.failed(n)) error("AudioRecord.read=$n")
                 if (n <= 0) { if (n < 0) SystemClock.sleep(20); continue }
                 val paused = synchronized(policy) { policy.paused }
-                if (!paused) feed(codec, pcm, n, false)
+                if (!paused) feeder.feed(encoder, pcm, n)
                 drain(codec, info, output, false)
                 val t = SystemClock.elapsedRealtime()
                 if (t - lastUi >= 100) {
                     lastUi = t
-                    _state.update { it.copy(positionMs = RecorderClock.ms(encodedSamples), level = if (paused) 0f else peak(pcm, n)) }
+                    _state.update { it.copy(positionMs = RecorderClock.ms(feeder.encodedSamples), level = if (paused) 0f else peak(pcm, n)) }
                 }
                 synchronized(policy) { policy.tick(now()) }?.let { a -> main.post { handle(a) } }
                 if (t - lastFlush >= 2_000) {
                     lastFlush = t
+                    wake?.keep()
                     output.flush(); runCatching { output.fd.sync() }
                     persistState(if (paused) RecorderSessionEntity.STATE_PAUSED else RecorderSessionEntity.STATE_RECORDING)
                 }
@@ -365,7 +390,7 @@ class RecorderService : Service() {
                     }
                 }
             }
-            feed(codec, ByteArray(0), 0, true)
+            feeder.end(encoder)
             drain(codec, info, output, true)
         } catch (e: Exception) {
             main.post {
@@ -383,30 +408,25 @@ class RecorderService : Service() {
         }
     }
 
-    private fun feed(codec: MediaCodec, pcm: ByteArray, n: Int, eos: Boolean) {
-        if (eos) {
-            repeat(300) {
-                val idx = codec.dequeueInputBuffer(10_000)
-                if (idx >= 0) {
-                    codec.queueInputBuffer(idx, 0, 0, encodedSamples * 1_000_000L / Adts.SAMPLE_RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                    return
-                }
-            }
-            return
-        }
-        var off = 0
-        do {
+    private fun input(codec: MediaCodec, info: MediaCodec.BufferInfo, out: FileOutputStream) = object : PcmFeeder.Encoder {
+        override fun offer(pcm: ByteArray, off: Int, len: Int, ptsUs: Long): Int {
             val idx = codec.dequeueInputBuffer(10_000)
-            if (idx < 0) return
+            if (idx < 0) return 0
             val buf = codec.getInputBuffer(idx)!!
             buf.clear()
-            val len = minOf(n - off, buf.capacity())
-            buf.put(pcm, off, len)
-            val pts = encodedSamples * 1_000_000L / Adts.SAMPLE_RATE
-            codec.queueInputBuffer(idx, 0, len, pts, 0)
-            encodedSamples += len / 2
-            off += len
-        } while (off < n)
+            val taken = minOf(len, buf.capacity())
+            buf.put(pcm, off, taken)
+            codec.queueInputBuffer(idx, 0, taken, ptsUs, 0)
+            return taken
+        }
+
+        override fun offerEnd(ptsUs: Long): Boolean {
+            val idx = codec.dequeueInputBuffer(10_000)
+            if (idx >= 0) codec.queueInputBuffer(idx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            return idx >= 0
+        }
+
+        override fun drain() = drain(codec, info, out, false)
     }
 
     private fun drain(codec: MediaCodec, info: MediaCodec.BufferInfo, out: FileOutputStream, eos: Boolean) {
@@ -534,6 +554,8 @@ internal object RecorderStopFlow {
     const val SAVE_FAILED = "녹음을 저장하지 못했어요. 다음에 앱을 열 때 복구를 시도합니다"
     const val STOP_TIMED_OUT = "녹음 파일을 마무리하지 못했어요. 다음에 앱을 열 때 복구를 시도합니다"
     const val NOTHING_RECORDED = "녹음된 내용이 없어 저장하지 않았어요"
+
+    fun unsaved(outcome: Outcome) = outcome.message == SAVE_FAILED || outcome.message == STOP_TIMED_OUT
 
     suspend fun run(
         awaitStart: suspend () -> Unit,

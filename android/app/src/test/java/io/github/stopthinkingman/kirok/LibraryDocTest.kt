@@ -75,7 +75,12 @@ class LibraryDocTest {
         assertEquals(listOf(3000L, 1000L), d.speakers.map { it.ms })
         val s = d.summaries.single()
         assertEquals(listOf("안건", "결정 사항", "미결 사항", "키워드"), s.sections.map { it.heading })
-        assertEquals(listOf(DocTodo("보고서 쓰기", "하늘", "금요일"), DocTodo("자료 모으기", done = true)), s.todos)
+        val report = LibraryDocs.todoId("builtin:meeting", LibraryDocs.todoKey("액션 아이템", "보고서 쓰기 (담당: 하늘, 기한: 금요일)"))
+        val gather = LibraryDocs.todoId("builtin:meeting", done)
+        assertEquals(listOf(DocTodo("보고서 쓰기", "하늘", "금요일", id = report), DocTodo("자료 모으기", done = true, id = gather)), s.todos)
+        // The bridge takes 64 hex digits, and the same text in another summary is another to-do.
+        assertTrue(Regex("[0-9a-f]{64}").matches(report))
+        assertNotEquals(gather, LibraryDocs.todoId("builtin:memo", done))
         assertEquals("3층", s.events.single().place)
         assertEquals("15:00", s.events.single().time)
         assertTrue(d.titleAuto)
@@ -87,7 +92,7 @@ class LibraryDocTest {
     @Test fun todosOfACallKeepWhoseTheyAre() {
         val call = SummaryResult("통화", RecordingType.CALL, "약속", call = CallSection("하늘", "일정", myTodos = listOf("전화"), theirTodos = listOf("답장 (기한: 내일)")))
         val s = DocSamples.doc(r = call).summaries.single()
-        assertEquals(listOf(DocTodo("전화", "나"), DocTodo("답장", "상대", "내일")), s.todos)
+        assertEquals(listOf(DocTodo("전화", "나"), DocTodo("답장", "상대", "내일")), s.todos.map { it.copy(id = "") })
         assertEquals(listOf("상대: 하늘", "용건: 일정"), s.sections.first().items)
     }
 

@@ -4,6 +4,7 @@ import io.github.stopthinkingman.kirok.data.backup.BackupRows.str
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.with
 import io.github.stopthinkingman.kirok.data.backup.BackupRows.without
 import io.github.stopthinkingman.kirok.data.db.RecordingEntity
+import io.github.stopthinkingman.kirok.data.db.RecordingSql
 import io.github.stopthinkingman.kirok.data.db.VoiceSampleEntity
 import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
 import kotlinx.serialization.Serializable
@@ -157,34 +158,18 @@ class BackupExporter(
     private fun readRecording(id: Long): SqlRow? = runCatching { readRow(sql, id) }.getOrElse { failed += id; null }
 
     companion object {
-        private val BIG = listOf("transcriptJson", "transcriptText", "summaryJson")
-        private const val SLICE = 256_000L
-
         /**
-         * `SELECT *` first; a row too large for one cursor window is read again with the big text columns in slices (§2.7).
-         * Null: no such row. Throws when it cannot be read even so.
+         * `SELECT *` first; a row too large for one cursor window is read again with the large text columns in parts
+         * (§2.7). Null: no such row. Throws when it cannot be read even so.
          */
         internal fun readRow(sql: BackupSql, id: Long): SqlRow? {
             val whole = runCatching { sql.query("SELECT * FROM recordings WHERE id = ?", listOf(id)) }
             whole.getOrNull()?.let { return it.firstOrNull() }
-            val small = BackupRows.RECORDING_COLUMNS.filter { it !in BIG }
+            val small = BackupRows.RECORDING_COLUMNS.filter { it !in RecordingSql.LARGE }
             val base = sql.query("SELECT ${small.joinToString(",") { "`$it`" }} FROM recordings WHERE id = ?", listOf(id)).firstOrNull()
                 ?: return null
             val row = LinkedHashMap(base)
-            for (c in BIG) {
-                val sb = StringBuilder()
-                var isNull = false
-                var off = 1L
-                while (true) {
-                    val part = sql.query("SELECT substr(`$c`, ?, ?) AS p, `$c` IS NULL AS n FROM recordings WHERE id = ?", listOf(off, SLICE, id)).first()
-                    if ((part["n"] as Number).toLong() == 1L) { isNull = true; break }
-                    val s = part["p"] as? String ?: ""
-                    sb.append(s)
-                    if (s.length < SLICE) break
-                    off += SLICE
-                }
-                row[c] = if (isNull) null else sb.toString()
-            }
+            for (c in RecordingSql.LARGE) row[c] = sql.largeText(id, c)
             return row
         }
 

@@ -101,6 +101,26 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- The quick settings tile "녹음". Only the system may bind it. -->
+        <service
+            android:name=".recorder.RecordTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_mic"
+            android:label="@string/tile_record"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- What a tap of the tile opens for a moment: the microphone service starts only from the screen. -->
+        <activity
+            android:name=".recorder.RecordTileActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

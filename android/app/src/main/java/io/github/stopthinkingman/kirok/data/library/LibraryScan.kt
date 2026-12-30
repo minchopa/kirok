@@ -11,14 +11,13 @@ class LibraryScan(
     val deviceId: String,
     /** "PC 자동 저장 제외": in none of them. */
     private val excluded: Set<Long>,
-    /** Deleted on the web and still kept ([WebTrash]). */
-    private val trashed: Set<Long>,
     private val secrets: List<String> = emptyList(),
 ) {
     enum class Show {
         YES,
+        /** In the trash, the phone's and the web's alike (WEB_LIBRARY_PLAN §4). */
         TRASHED,
-        /** Not to be judged now (just deleted and still to be undone, or being transcribed again): what is there stays. */
+        /** Not to be judged now (being transcribed again): what is there stays. */
         LEAVE,
         NO,
     }
@@ -38,8 +37,7 @@ class LibraryScan(
             id in excluded -> Show.NO
             r["deletedAtMs"] == null -> if (content) Show.YES else if (state in UNTOUCHED) Show.NO else Show.LEAVE
             state == "SKIPPED" && r["stateReason"] == RecordingDeleter.PURGED_REASON -> Show.NO
-            id in trashed -> if (content) Show.TRASHED else Show.NO
-            else -> Show.LEAVE
+            else -> if (content) Show.TRASHED else Show.NO
         }
         Entry(id, LibraryDocs.uid(r["audioSha256"] as? String, deviceId, id), show,
             Hashing.sha256Hex(listOf(FORMAT, r["seq"], show == Show.TRASHED, r["folder"]).joinToString("\n")).take(32))
@@ -53,7 +51,7 @@ class LibraryScan(
 
     companion object {
         /** Goes up when documents are made differently: all are made again. */
-        private const val FORMAT = 1
+        private const val FORMAT = 2
         private val UNTOUCHED = setOf("DETECTED", "SKIPPED")
 
         /**

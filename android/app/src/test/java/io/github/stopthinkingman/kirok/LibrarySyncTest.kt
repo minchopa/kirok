@@ -4,6 +4,7 @@ import io.github.stopthinkingman.kirok.data.library.DocBase
 import io.github.stopthinkingman.kirok.data.library.EditAnswer
 import io.github.stopthinkingman.kirok.data.library.EditsOnScreen
 import io.github.stopthinkingman.kirok.data.library.LibraryDoc
+import io.github.stopthinkingman.kirok.data.library.LibraryDocs
 import io.github.stopthinkingman.kirok.data.library.LibraryJson
 import io.github.stopthinkingman.kirok.data.library.LibraryRemote
 import io.github.stopthinkingman.kirok.data.library.LibraryScan
@@ -11,9 +12,7 @@ import io.github.stopthinkingman.kirok.data.library.LibrarySync
 import io.github.stopthinkingman.kirok.data.library.ReadableSet
 import io.github.stopthinkingman.kirok.data.library.WebEdit
 import io.github.stopthinkingman.kirok.data.library.WebEdits
-import io.github.stopthinkingman.kirok.data.library.WebTrash
 import io.github.stopthinkingman.kirok.data.model.SummaryResult
-import io.github.stopthinkingman.kirok.data.repo.RecordingDeleter
 import io.github.stopthinkingman.kirok.network.bridge.LibraryClient
 import io.github.stopthinkingman.kirok.util.Hashing
 import kotlinx.coroutines.runBlocking
@@ -33,8 +32,6 @@ class LibrarySyncTest {
     @get:Rule val tmp = TemporaryFolder()
     private val db = BackupTestDb()
     private var now = 1_800_000_000_000L
-    private val trashFile by lazy { File(tmp.root, "library/web-trash.json") }
-    private val trash by lazy { WebTrash(db, trashFile) { now } }
     private var excluded = emptySet<Long>()
     private val bridge = Bridge()
     private var limit = Long.MAX_VALUE
@@ -71,13 +68,13 @@ class LibrarySyncTest {
     }
 
     private fun purge(id: Long) = db.exec("UPDATE recordings SET state = 'SKIPPED', stateReason = '삭제됨', transcriptText = NULL, transcriptJson = NULL, title = NULL WHERE id = ? AND deletedAtMs IS NOT NULL", listOf(id))
-    private val edits get() = WebEdits(db, trash, { purge(it) }) { now }
+    private val edits get() = WebEdits(db, { purge(it) }) { now }
     private suspend fun round(e: WebEdits = edits, goesOn: suspend () -> Boolean = { true }) =
-        LibrarySync(db, bridge, trash, e, { LibraryScan(db, DocSamples.DEVICE, excluded, trash.ids()) }, File(tmp.root, "library/web.json"), { it <= limit }).round(goesOn)
+        LibrarySync(db, bridge, e, { LibraryScan(db, DocSamples.DEVICE, excluded) }, File(tmp.root, "library/web.json"), { it <= limit }).round(goesOn)
 
     private fun base(id: Long): DocBase = bridge.doc(uid(id)).base
-    private fun edit(id: Long, set: WebEdit.Values = WebEdit.Values(), action: String = "", n: Int = 1, rev: Long = 1, base: DocBase = base(id)) =
-        WebEdit("%032x".format(n), uid(id), rev, set, mapOf("title" to base.title, "note" to base.note, "tags" to base.tags, "summary" to base.summary.orEmpty()), action)
+    private fun edit(id: Long, set: WebEdit.Values = WebEdit.Values(), action: String = "", n: Int = 1, rev: Long = 1, base: DocBase = base(id), more: Map<String, String> = emptyMap()) =
+        WebEdit("%032x".format(n), uid(id), rev, set, mapOf("title" to base.title, "note" to base.note, "tags" to base.tags, "summary" to base.summary.orEmpty()) + more, action)
             .also { e -> bridge.edits.removeAll { it.id == e.id }; bridge.edits += e }
     private fun text(sql: String, vararg a: Any?) = db.query(sql, a.toList()).single().values.single()?.toString()
     private fun last() = bridge.answers.last().second
@@ -178,6 +175,98 @@ class LibrarySyncTest {
         assertEquals(first.uid, bridge.edits.single().uid)
     }
 
+    private fun todos(id: Long) = bridge.doc(uid(id)).primary!!.todos
+    private fun checked() = text("SELECT todoStateJson FROM summaries WHERE recordingId = 1 AND isPrimary = 1")
+    /** As the bridge sends a check: the value the web saw is the mark. */
+    private fun tick(todo: String, done: Boolean, saw: Boolean = !done, n: Int = 1, rev: Long = 1) =
+        edit(1, WebEdit.Values(todos = mapOf(todo to done)), n = n, rev = rev, more = mapOf("todo:$todo" to if (saw) "1" else "0"))
+
+    @Test fun checksOfTheWebAreTickedOnThePhoneAndSentBack() = runBlocking {
+        rec(1)
+        round()
+        val (report, gather) = todos(1).map { it.id }
+        db.exec("DELETE FROM backup_dirty")
+        tick(gather, true)
+        assertEquals(1, round().sent)
+        assertEquals(EditAnswer(EditAnswer.APPLIED, mapOf("todo:$gather" to "applied"), rev = 1), last())
+        assertEquals("[\"${LibraryDocs.todoKey("액션 아이템", "자료 모으기")}\"]", checked())
+        assertEquals(listOf(false, true), todos(1).map { it.done })
+        assertEquals("1", text("SELECT COUNT(*) FROM backup_dirty WHERE recordingId = 1"))
+        // Several at once, and off again.
+        edit(1, WebEdit.Values(todos = mapOf(gather to false, report to true)), n = 2, more = mapOf("todo:$gather" to "1", "todo:$report" to "0"))
+        round()
+        assertEquals("applied", last().outcome)
+        assertEquals(listOf(true, false), todos(1).map { it.done })
+    }
+
+    @Test fun aCheckLandsOnItsOwnSummary() = runBlocking {
+        rec(1)
+        db.exec("INSERT INTO summaries (recordingId, templateKey, templateName, templateHash, type, state, attempts, resultJson, plainText, todoCount, inputRev, isPrimary, createdAtMs, updatedAtMs) " +
+            "SELECT recordingId, 'builtin:memo', templateName, '', type, state, 0, resultJson, plainText, todoCount, 0, 0, 2, 2 FROM summaries")
+        round()
+        val other = bridge.doc(uid(1)).summaries.single { !it.primary }.todos.first()
+        tick(other.id, true)
+        round()
+        assertEquals("applied", last().outcome)
+        assertEquals("the same text in the main summary stays", listOf(false, false), todos(1).map { it.done })
+        assertNull(checked())
+        assertTrue(bridge.doc(uid(1)).summaries.single { !it.primary }.todos.first().done)
+    }
+
+    @Test fun aCheckForAToDoThatWasMadeAgainIsRefused() = runBlocking {
+        rec(1)
+        round()
+        val (report, gather) = todos(1).map { it.id }
+        val again = DocSamples.meeting.copy(meeting = DocSamples.meeting.meeting!!.copy(actionItems = listOf("자료 모으기", "회의실 잡기")))
+        db.exec("UPDATE summaries SET resultJson = ?", listOf(Json.encodeToString(SummaryResult.serializer(), again)))
+        edit(1, WebEdit.Values(todos = mapOf(report to true, gather to true)), more = mapOf("todo:$report" to "0", "todo:$gather" to "0"))
+        round()
+        assertEquals(EditAnswer(EditAnswer.REJECTED, mapOf("todo:$report" to "rejected", "todo:$gather" to "applied"), WebEdits.REDONE, rev = 1), last())
+        // The one that is still there is ticked, and nothing else in its place.
+        assertEquals(listOf("자료 모으기" to true, "회의실 잡기" to false), todos(1).map { it.text to it.done })
+    }
+
+    @Test fun aCheckThatThePhoneChangedMeanwhile() = runBlocking {
+        rec(1)
+        round()
+        val gather = todos(1).last().id
+        val key = LibraryDocs.todoKey("액션 아이템", "자료 모으기")
+        // Ticked and unticked on the web (it saw "not done"); the phone ticked it: the phone's stays.
+        tick(gather, false, saw = false)
+        db.exec("UPDATE summaries SET todoStateJson = ?", listOf("[\"$key\"]"))
+        round()
+        assertEquals("conflict" to "", last().outcome to last().reason)
+        assertEquals("[\"$key\"]", checked())
+        // Already as the web wants it: nothing to fight over.
+        tick(gather, true, saw = false, n = 2)
+        round()
+        assertEquals("applied", last().outcome)
+        assertEquals("[\"$key\"]", checked())
+    }
+
+    @Test fun aCheckChangedOnTheWebWhileTheAnswerWasLost() = runBlocking {
+        rec(1)
+        round()
+        val gather = todos(1).last().id
+        tick(gather, true)
+        bridge.cut = true
+        assertTrue(runCatching { round() }.isFailure)
+        // Off again on the phone: the same edit does not tick it a second time.
+        db.exec("UPDATE summaries SET todoStateJson = '[]'")
+        bridge.cut = false
+        round()
+        assertEquals("applied" to "[]", last().outcome to checked())
+        // Changed again on the web from what it saw first: what this edit set itself is no conflict.
+        tick(gather, true, n = 5)
+        bridge.cut = true
+        runCatching { round() }
+        bridge.cut = false
+        tick(gather, false, saw = false, n = 5, rev = 2)
+        round()
+        assertEquals("applied" to "[]", last().outcome to checked())
+        assertEquals(2L, last().rev)
+    }
+
     @Test fun whatIsBeingTypedWaits() = runBlocking {
         rec(1, note = "가")
         round()
@@ -192,7 +281,7 @@ class LibrarySyncTest {
         assertEquals("conflict" to "가나", last().outcome to text("SELECT userNote FROM recordings"))
     }
 
-    @Test fun deletedOnTheWebBroughtBackAndWipedAfterThirtyDays() = runBlocking {
+    @Test fun deletedOnTheWebAndBroughtBack() = runBlocking {
         rec(1, note = "남음")
         db.exec("INSERT INTO cost_ledger (recordingId, monthKey, audioMs, costMicros, createdAtMs) VALUES (1, '2026-12', 1, 1, 1)")
         round()
@@ -201,60 +290,39 @@ class LibrarySyncTest {
         assertEquals("applied", last().outcome)
         assertTrue(bridge.doc(uid(1)).trashed)
         assertEquals("남음" to "0", text("SELECT userNote FROM recordings") to text("SELECT COUNT(*) FROM cost_ledger"))
-        assertEquals(setOf(1L), trash.ids())
-        val at = text("SELECT deletedAtMs FROM recordings")!!.toLong()
-        assertEquals(listOf(RecordingDeleter.Web.KEPT, RecordingDeleter.Web.NO), listOf(trash.of(1, at), trash.of(1, at + 1)))
-        now += WebTrash.KEEP_MS
-        assertEquals(RecordingDeleter.Web.EXPIRED, trash.of(1, at))
-        now -= WebTrash.KEEP_MS
-        val file = trashFile.readText()
-        trashFile.delete()
-        assertEquals("not known: kept", RecordingDeleter.Web.KEPT, trash.of(1, at))
-        trashFile.writeText(file)
+        // The same trash as the phone's: the row, with the day it went in.
+        assertEquals(now.toString(), text("SELECT deletedAtMs FROM recordings"))
         edit(1, WebEdit.Values(note = "휴지통에서"), action = WebEdit.RESTORE, n = 2)
         val e = edits
         round(e)
         assertEquals(setOf(1L), e.restored)
         assertNull(text("SELECT deletedAtMs FROM recordings"))
         assertFalse(bridge.doc(uid(1)).trashed)
-        // Deleted on the phone now: not taken for the web's.
-        now += 1000
-        db.exec("UPDATE recordings SET deletedAtMs = ? WHERE id = 1", listOf(now))
-        assertEquals(emptySet<Long>(), trash.ids())
-        edit(1, action = WebEdit.TRASH, n = 3)
-        val n = bridge.answers.size
-        round()
-        assertEquals("it may still be undone: neither an answer nor a deletion", n to 1, bridge.answers.size to bridge.docs.size)
-        db.exec("UPDATE recordings SET deletedAtMs = NULL WHERE id = 1")
-        now += 1000
-        round()
-        assertEquals(setOf(1L), trash.ids())
-        now += WebTrash.KEEP_MS - 1
-        assertEquals(emptySet<Long>(), trash.expired())
-        now += 1
-        assertEquals(setOf(1L), trash.expired())
-        purge(1)
-        assertEquals(LibrarySync.Result(deleted = 1), round())
-        assertEquals(emptySet<Long>(), trash.ids())
-        edit(1, WebEdit.Values(note = "늦음"), n = 4, base = DocBase("a", "a", "a"))
-        round()
-        assertEquals("rejected" to WebEdits.GONE, last().outcome to last().reason)
+        assertEquals("휴지통에서", text("SELECT userNote FROM recordings"))
     }
 
-    /** Between the two looks of the start of the app the web deletes: whoever sees the hidden row sees the mark. */
-    @Test fun theMarkIsThereBeforeTheRowIsHidden() = runBlocking {
-        rec(1)
+    @Test fun deletedOnThePhoneIsInTheWebTrashAndCanBeRestoredThere() = runBlocking {
+        rec(1, note = "남음")
         round()
-        edit(1, action = WebEdit.TRASH)
-        val seen = mutableListOf<RecordingDeleter.Web>()
-        val watched = object : io.github.stopthinkingman.kirok.data.backup.BackupSql by db {
-            override fun exec(sql: String, args: List<Any?>) {
-                db.exec(sql, args)
-                db.query("SELECT deletedAtMs FROM recordings WHERE deletedAtMs IS NOT NULL").forEach { seen += trash.of(1, (it["deletedAtMs"] as Number).toLong()) }
-            }
-        }
-        round(WebEdits(watched, trash, { purge(it) }) { now })
-        assertTrue(seen.isNotEmpty() && seen.all { it == RecordingDeleter.Web.KEPT })
+        db.exec("UPDATE recordings SET deletedAtMs = ? WHERE id = 1", listOf(now))
+        round()
+        assertTrue(bridge.doc(uid(1)).trashed)
+        edit(1, action = WebEdit.RESTORE)
+        val e = edits
+        round(e)
+        assertEquals("applied" to setOf(1L), last().outcome to e.restored)
+        assertNull(text("SELECT deletedAtMs FROM recordings"))
+        assertFalse(bridge.doc(uid(1)).trashed)
+        // Deleted again and then "for good" on the web.
+        db.exec("UPDATE recordings SET deletedAtMs = ? WHERE id = 1", listOf(now))
+        round()
+        edit(1, action = WebEdit.PURGE, n = 2)
+        assertEquals(1, round().deleted)
+        assertEquals("applied", last().outcome)
+        assertEquals("삭제됨", text("SELECT stateReason FROM recordings"))
+        edit(1, WebEdit.Values(note = "늦음"), n = 3, base = DocBase("a", "a", "a"))
+        round()
+        assertEquals("rejected" to WebEdits.GONE, last().outcome to last().reason)
     }
 
     @Test fun wipedAtOnce() = runBlocking {
@@ -276,7 +344,7 @@ class LibrarySyncTest {
         edit(3, action = WebEdit.PURGE, n = 4)
         File(tmp.root, "library/web.json").delete()
         round()
-        assertEquals("applied" to setOf(3L), last().outcome to trash.ids())
+        assertEquals("applied" to "3", last().outcome to text("SELECT group_concat(id) FROM recordings WHERE deletedAtMs IS NOT NULL AND id = 3"))
         assertNotEquals(null, text("SELECT transcriptText FROM recordings WHERE id = 3"))
         // Wiped, and ended before that was noted.
         db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 4")
@@ -302,21 +370,6 @@ class LibrarySyncTest {
         db.exec("UPDATE recordings SET state = 'TRANSCRIBING', transcriptText = NULL, transcriptJson = NULL WHERE id = 2")
         db.exec("DELETE FROM summaries WHERE recordingId = 2")
         assertEquals(0, round().deleted)
-    }
-
-    @Test fun withoutItsFileTheTrashKeepsEverything() {
-        (1L..2L).forEach { rec(it) }
-        db.exec("UPDATE recordings SET deletedAtMs = 5 WHERE id = 2")
-        assertEquals("never used: a deletion of the phone is finished as ever", emptySet<Long>(), trash.ids())
-        trash.add(1, now)
-        db.exec("UPDATE recordings SET deletedAtMs = ? WHERE id = 1", listOf(now))
-        assertEquals(setOf(1L), trash.ids())
-        now += WebTrash.KEEP_MS
-        for (damage in listOf<(File) -> Unit>({ it.delete() }, { it.writeText("") })) {
-            damage(trashFile)
-            assertEquals(setOf(1L, 2L), trash.ids())
-            assertEquals("thirty days from now", emptySet<Long>(), trash.expired())
-        }
     }
 
     @Test fun aLongFirstRoundGoesOnAndMobileDataHasALimit() = runBlocking {

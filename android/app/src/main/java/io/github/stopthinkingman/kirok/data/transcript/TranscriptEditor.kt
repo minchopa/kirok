@@ -2,6 +2,7 @@ package io.github.stopthinkingman.kirok.data.transcript
 
 import io.github.stopthinkingman.kirok.voice.VoiceMatcher
 import io.github.stopthinkingman.kirok.data.backup.BackupSql
+import io.github.stopthinkingman.kirok.data.backup.largeText
 import io.github.stopthinkingman.kirok.data.backup.RoomBackupSql
 import io.github.stopthinkingman.kirok.data.backup.SqlRow
 import io.github.stopthinkingman.kirok.data.db.AppDatabase
@@ -121,9 +122,7 @@ class TranscriptEditor internal constructor(
     /** Returns true when something was written. */
     private fun mutate(recordingId: Long, cause: TextCause, f: (Transcript, Map<Int, TranscriptEditEntity>) -> Map<Int, TranscriptEditEntity>): Boolean =
         sql.tx {
-            val rec = sql.query("SELECT transcriptJson, transcriptText FROM recordings WHERE id = ?", listOf(recordingId)).firstOrNull()
-                ?: return@tx false
-            val t = (rec["transcriptJson"] as? String)?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
+            val t = sql.largeText(recordingId, "transcriptJson")?.let { runCatching { json.decodeFromString(Transcript.serializer(), it) }.getOrNull() }
                 ?: return@tx false // no original words → editing is hidden in the UI
             val before = edits(sql, recordingId)
             val after = f(t, before)
@@ -144,7 +143,7 @@ class TranscriptEditor internal constructor(
             after.values.filter { before[it.wordStart] != it }.forEach { upsertEdit(it) }
             val effBefore = EffectiveTranscript.build(t, before.values.toList()).associate { it.wordStart to it.text }
             val effAfter = EffectiveTranscript.build(t, after.values.toList())
-            val body = EffectiveTranscript.plainText(effAfter).ifBlank { rec["transcriptText"] as? String }
+            val body = EffectiveTranscript.plainText(effAfter).ifBlank { sql.largeText(recordingId, "transcriptText") }
             sql.exec(
                 "UPDATE recordings SET transcriptText = ?, transcriptRev = transcriptRev + 1, updatedAtMs = ? WHERE id = ?",
                 listOf(body, clock(), recordingId),

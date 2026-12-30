@@ -23,7 +23,8 @@ const (
 	codeTTL      = 5 * time.Minute
 	maxCodes     = 10
 	loginWindow  = time.Minute
-	loginTries   = 10
+	loginTries   = 10  // failures of one address in loginWindow
+	loginTotal   = 100 // and of all addresses together
 	sessionsFile = "sessions.json"
 	// No I, L, O, U, 0, 1: easy to read aloud and to type. 30 letters, 8 of them.
 	codeAlphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
@@ -43,7 +44,7 @@ type webAuth struct {
 
 	mu       sync.Mutex
 	codes    map[string]time.Time // code → expiry
-	failures []time.Time
+	failures []loginFailure       // of the last loginWindow, at most loginTotal
 	sessions map[string]time.Time // keyed hash → expiry; nil = not loaded yet
 }
 
@@ -86,17 +87,34 @@ func (a *webAuth) newCode() (string, time.Time) {
 	return string(code[:4]) + "-" + string(code[4:]), exp
 }
 
-// login trades a code for a session secret. After loginTries failures within
-// a minute nothing is accepted, not even a right code.
-func (a *webAuth) login(code string) (string, error) {
+type loginFailure struct {
+	at   time.Time
+	from string
+}
+
+// limited: after loginTries failures within a minute nothing is accepted from
+// that address, not even a right code, so that one who guesses does not lock
+// the others out. loginTotal bounds those who change their address.
+func (a *webAuth) limited(from string, now time.Time) bool {
+	for len(a.failures) > 0 && now.Sub(a.failures[0].at) >= loginWindow {
+		a.failures = a.failures[1:]
+	}
+	own := 0
+	for _, f := range a.failures {
+		if f.from == from {
+			own++
+		}
+	}
+	return own >= loginTries || len(a.failures) >= loginTotal
+}
+
+// login trades a code for a session secret; from is the address that asks.
+func (a *webAuth) login(code, from string) (string, error) {
 	code = strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	for len(a.failures) > 0 && now.Sub(a.failures[0]) >= loginWindow {
-		a.failures = a.failures[1:]
-	}
-	if len(a.failures) >= loginTries {
+	if a.limited(from, now) {
 		return "", errLoginLimit
 	}
 	found := ""
@@ -106,7 +124,7 @@ func (a *webAuth) login(code string) (string, error) {
 		}
 	}
 	if found == "" {
-		a.failures = append(a.failures, now)
+		a.failures = append(a.failures, loginFailure{now, from})
 		return "", errLoginCode
 	}
 	delete(a.codes, found)

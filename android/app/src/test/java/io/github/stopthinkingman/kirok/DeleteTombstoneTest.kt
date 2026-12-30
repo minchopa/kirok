@@ -83,13 +83,13 @@ class DeleteTombstoneTest {
         }
     }
 
-    @Test fun startupPurgeProtectsActiveGrant() = runBlocking {
+    @Test fun purgeProtectsActiveGrant() = runBlocking {
         val store = FakeStore()
         val delete = RecordingDeleter(store)
         val row = rec(1, RecordingState.DONE).copy(mediaUri = "content://docs/a")
         store.rows[1] = row
         delete.softDelete(listOf(1))
-        val uri = delete.purgePending().single().mediaUri
+        val uri = delete.purge(listOf(1)).single().mediaUri
         store.rows[2] = row.copy(id = 2)
         var releases = 0
         delete.releaseIfUnused(uri) { releases++ }
@@ -183,24 +183,27 @@ class DeleteTombstoneTest {
 
     @Test
     fun purgedTombstoneUploadIsSweptAsOrphan() = runBlocking {
-        val store = FakeStore().apply { rows[1] = rec(1, RecordingState.QUEUED, remote = "files/stale").copy(transcriptText = null) }
+        val store = FakeStore().apply {
+            rows[1] = rec(1, RecordingState.QUEUED, remote = "files/stale").copy(transcriptText = null)
+            rows[2] = rec(2, RecordingState.QUEUED, remote = "files/resume").copy(transcriptText = null, interactionId = "i")
+        }
         val d = RecordingDeleter(store) { now }
-        d.softDelete(listOf(1))
-        // hidden but not purged: still QUEUED (runnable) → not an orphan yet, and lists never show it
-        assertTrue(TranscribeQueue.orphanedRemoteFiles(store.rows.values.toList()).isEmpty())
+        d.softDelete(listOf(1, 2))
+        // In the trash nothing processes it: an upload with nothing to resume goes now, not in thirty days.
+        assertEquals(listOf(1L), TranscribeQueue.orphanedRemoteFiles(store.rows.values.toList()).map { it.id })
         d.purge(listOf(1))
         assertEquals(listOf(1L), TranscribeQueue.orphanedRemoteFiles(store.rows.values.toList()).map { it.id })
     }
 
     @Test
-    fun queuedAndRetryingReleaseTheirReservation() = runBlocking {
+    fun deletionReleasesOpenReservations() = runBlocking {
         val store = FakeStore().apply {
             rows[1] = rec(1, RecordingState.QUEUED); rows[2] = rec(2, RecordingState.RETRYING); rows[3] = rec(3, RecordingState.DONE)
             reservations += listOf(1L, 2L)
         }
         RecordingDeleter(store) { now }.softDelete(listOf(1, 2, 3))
         assertTrue(store.reservations.isEmpty())
-        assertEquals(listOf(1L, 2L), store.released)
+        assertEquals(listOf(1L, 2L, 3L), store.released)
     }
 
     @Test
@@ -232,34 +235,82 @@ class DeleteTombstoneTest {
     }
 
     @Test
-    fun purgePendingFinishesInterruptedDeletes() = runBlocking {
-        val store = FakeStore().apply { rows[1] = rec(1, RecordingState.DONE); rows[2] = rec(2, RecordingState.DONE) }
-        val d = RecordingDeleter(store) { now }
+    fun theTrashKeepsEverythingForThirtyDays() = runBlocking {
+        var clock = now
+        val store = FakeStore().apply { rows[1] = rec(1, RecordingState.DONE); rows[2] = rec(2, RecordingState.DONE); children[1] = 3 }
+        val d = RecordingDeleter(store) { clock }
         d.softDelete(listOf(1))
-        assertEquals(listOf(1L), d.purgePending().map { it.id })
-        assertTrue(d.purgePending().isEmpty()) // idempotent
+        clock = now + RecordingDeleter.KEEP_MS - 1
+        assertTrue(d.purgeExpired().isEmpty())
+        assertEquals("본문", store.rows[1]!!.transcriptText)
+        assertEquals(3, store.children[1])
+        // Restored on the last day, as it was.
+        assertEquals(rec(1, RecordingState.DONE).copy(updatedAtMs = clock), d.undo(listOf(1)).single().copy(createdAtMs = rec(1, RecordingState.DONE).createdAtMs))
+        // Deleted anew: thirty days from now on.
+        d.softDelete(listOf(1))
+        clock += RecordingDeleter.KEEP_MS - 1
+        assertTrue(d.purgeExpired().isEmpty())
+        clock += 1
+        assertEquals(listOf(1L), d.purgeExpired().map { it.id })
+        assertNull(store.rows[1]!!.transcriptText)
+        assertNull(store.children[1])
+        assertTrue("idempotent", d.purgeExpired().isEmpty())
+        assertTrue("gone for good", d.undo(listOf(1)).isEmpty())
         assertNull(store.rows[2]!!.deletedAtMs)
     }
 
-    /** Deleted on the web: its contents stay for 30 days, and it comes back as it was. */
     @Test
-    fun whatTheWebDeletedIsNotWiped() = runBlocking {
-        val web = mutableMapOf(1L to RecordingDeleter.Web.KEPT)
-        val store = FakeStore().apply { (1L..3L).forEach { rows[it] = rec(it, RecordingState.DONE) } }
-        val d = RecordingDeleter(store, web = { web[it.id] ?: RecordingDeleter.Web.NO }) { now }
+    fun aClockSetBackDeletesNothing() = runBlocking {
+        var clock = now
+        val store = FakeStore().apply { rows[1] = rec(1, RecordingState.DONE) }
+        val d = RecordingDeleter(store) { clock }
+        d.softDelete(listOf(1))
+        clock = 0
+        assertTrue(d.purgeExpired().isEmpty())
+        assertEquals("본문", store.rows[1]!!.transcriptText)
+    }
+
+    /** Restored and deleted again between the look at the trash and the wipe: its thirty days start anew. */
+    @Test
+    fun whatIsRestoredWhileTheTrashIsEmptiedStays() = runBlocking {
+        var clock = now
+        val store = FakeStore().apply { rows[1] = rec(1, RecordingState.DONE); rows[2] = rec(2, RecordingState.DONE) }
+        val d = RecordingDeleter(store) { clock }
         d.softDelete(listOf(1, 2))
-        // The web deletes 3 while the start of the app looks for what to wipe.
-        store.onTombstones = { store.onTombstones = {}; web[3] = RecordingDeleter.Web.KEPT; store.rows[3] = store.rows[3]!!.copy(deletedAtMs = now) }
-        assertEquals(listOf(2L), d.purgePending().map { it.id })
-        assertTrue(d.purge(listOf(1, 3)).isEmpty())
-        assertEquals("본문", store.rows[3]!!.transcriptText)
-        assertEquals(setOf(1L, 2L, 3L), d.reviveAll().map { it.id }.toSet())
-        for (id in listOf(1L, 3L)) rec(id, RecordingState.DONE).let { r -> assertEquals(r.copy(updatedAtMs = now), store.rows[id]!!.copy(createdAtMs = r.createdAtMs)) }
-        assertNull(store.rows[2]!!.transcriptText)
-        d.softDelete(listOf(1, 3))
-        web[1] = RecordingDeleter.Web.EXPIRED
-        assertEquals(listOf(1L), d.purgePending().map { it.id })
-        assertEquals("asked for by hand", listOf(3L), d.purge(listOf(3), now = true).map { it.id })
+        clock += RecordingDeleter.KEEP_MS
+        val listed = store.rows.values.filter { it.deletedAtMs != null }.map { it.id }
+        assertEquals(listOf(1L, 2L), listed)
+        val racing = object : TombstoneStore by store {
+            override suspend fun tombstones() = store.tombstones().map { (it as RecordingEntity).copy() }.also {
+                store.rows[1] = store.rows[1]!!.copy(deletedAtMs = null)
+                store.rows[2] = store.rows[2]!!.copy(deletedAtMs = clock)
+            }
+        }
+        assertTrue(RecordingDeleter(racing) { clock }.purgeExpired().isEmpty())
+        assertEquals("본문" to "본문", store.rows[1]!!.transcriptText to store.rows[2]!!.transcriptText)
+    }
+
+    @Test
+    fun daysLeftCountsWholeDays() {
+        val day = 86_400_000L
+        assertEquals(30, RecordingDeleter.daysLeft(now, now))
+        assertEquals(30, RecordingDeleter.daysLeft(now, now + day - 1))
+        assertEquals(29, RecordingDeleter.daysLeft(now, now + day))
+        assertEquals(1, RecordingDeleter.daysLeft(now, now + RecordingDeleter.KEEP_MS - 1))
+        assertEquals(0, RecordingDeleter.daysLeft(now, now + RecordingDeleter.KEEP_MS))
+        assertEquals("a clock set back", 30, RecordingDeleter.daysLeft(now, now - 10 * day))
+    }
+
+    /** "영구 삭제한 녹음 다시 표시" does not empty the trash. */
+    @Test
+    fun showingThePermanentlyDeletedAgainLeavesTheTrash() = runBlocking {
+        val store = FakeStore().apply { (1L..2L).forEach { rows[it] = rec(it, RecordingState.DONE) } }
+        val d = RecordingDeleter(store) { now }
+        d.softDelete(listOf(1, 2))
+        d.purge(listOf(1))
+        assertEquals(listOf(1L), d.reviveAll().map { it.id })
+        assertNotNull(store.rows[2]!!.deletedAtMs)
+        assertEquals("본문", store.rows[2]!!.transcriptText)
     }
 
     @Test
@@ -277,7 +328,7 @@ class DeleteTombstoneTest {
     }
 
     @Test
-    fun purgeAndReviveDropTheJobButUndoKeepsIt() = runBlocking {
+    fun purgeDropsTheJobButRestoringKeepsIt() = runBlocking {
         val store = FakeStore()
         val dropped = mutableListOf<String>()
         val delete = RecordingDeleter(store, dropJob = { ref ->
@@ -294,7 +345,8 @@ class DeleteTombstoneTest {
         delete.purge(listOf(1, 2, 4))
         assertEquals(listOf("dev:job2"), dropped)
         delete.revive(listOf(3))
-        assertEquals(listOf("dev:job2", "dev:job3"), dropped)
+        assertEquals("restored from the trash, not wiped", listOf("dev:job2"), dropped)
+        assertEquals("dev:job3", store.rows[3]!!.interactionId)
     }
 
     /** The wipe is saved first. Killed before the files went, the next start finds them. */
@@ -314,7 +366,7 @@ class DeleteTombstoneTest {
             }
             val killed = RecordingDeleter(store, dropFiles = { throw IllegalStateException("killed here") }) { now }
             killed.softDelete(listOf(1, 2, 3))
-            killed.purge(listOf(1)); killed.revive(listOf(2))
+            killed.purge(listOf(1, 2)); killed.revive(listOf(2))
             assertEquals("all still there", 6, sends.ids().size)
             sweepSends(sends.ids() + pieces.ids(), store::getRaw) { sends.delete(it); pieces.delete(it) }
             assertEquals(setOf(3L, 4L), sends.ids())

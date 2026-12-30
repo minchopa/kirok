@@ -399,6 +399,98 @@ func TestWebOriginAndHost(t *testing.T) {
 	}
 }
 
+func TestWebLoginLimitPerAddress(t *testing.T) {
+	e := newWeb(t, func(c *config.Config, _ string) { c.PublicURL = "https://pc.example.ts.net" })
+	now := time.Now()
+	e.s.webAuth.now = func() time.Time { return now }
+	try := func(from, code string) int {
+		t.Helper()
+		resp, _ := e.browser("POST", "/web/api/login", `{"code":"`+code+`"}`, map[string]string{"Cookie": "", "X-Forwarded-For": from})
+		return resp.StatusCode
+	}
+	code := func() string { return e.phone("POST", "/v1/web/login-code", nil, 200)["code"].(string) }
+
+	for i := 0; i < loginTries; i++ {
+		try("100.64.0.1", "WRONG")
+	}
+	if c := try("100.64.0.1", code()); c != 429 {
+		t.Errorf("the guesser: %d", c)
+	}
+	// What the client writes before the proxy's entry does not count.
+	if c := try("9.9.9.9, 100.64.0.1", code()); c != 429 {
+		t.Errorf("the guesser with a made-up chain: %d", c)
+	}
+	if c := try("100.64.0.2", code()); c != 200 {
+		t.Errorf("another address: %d", c)
+	}
+	// Changing the address does not go on for ever.
+	for i := loginTries; i < loginTotal; i++ {
+		if c := try(fmt.Sprintf("100.64.1.%d", i), "WRONG"); c != 401 {
+			t.Fatalf("try %d: %d", i, c)
+		}
+	}
+	if c := try("100.64.0.3", code()); c != 429 {
+		t.Errorf("after %d failures of all: %d", loginTotal, c)
+	}
+	now = now.Add(loginWindow)
+	if c := try("100.64.0.1", code()); c != 200 {
+		t.Errorf("a minute later: %d", c)
+	}
+}
+
+// Without a proxy a local program could name any address and never be limited.
+func TestWebLoginLimitWithoutProxy(t *testing.T) {
+	for _, public := range []string{"", "http://192.168.0.5:8787"} {
+		e := newWeb(t, nil)
+		e.s.cfg.PublicURL = public
+		host := "127.0.0.1"
+		try := func(from string) int {
+			t.Helper()
+			rq := httptest.NewRequest("POST", "http://"+host+"/web/api/login", strings.NewReader(`{"code":"WRONG"}`))
+			rq.RemoteAddr = "127.0.0.1:5000"
+			for k, v := range map[string]string{"Origin": "http://" + host, "X-Kirok": "1", "Content-Type": "application/json", "X-Forwarded-For": from} {
+				rq.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			e.s.Handler().ServeHTTP(w, rq)
+			return w.Code
+		}
+		for i := 0; i < loginTries; i++ {
+			if c := try(fmt.Sprintf("100.64.0.%d", i)); c != 401 {
+				t.Fatalf("%q try %d: %d", public, i, c)
+			}
+		}
+		if c := try("100.64.9.9"); c != 429 {
+			t.Errorf("%q: a new forged address is not limited: %d", public, c)
+		}
+	}
+}
+
+func TestClientAddr(t *testing.T) {
+	proxied := &Server{cfg: &config.Config{PublicURL: "https://pc.example.ts.net"}}
+	for _, public := range []string{"", "http://pc.example.ts.net", "https://", "::"} {
+		r := &http.Request{RemoteAddr: "127.0.0.1:5000", Header: http.Header{"X-Forwarded-For": {"100.64.0.7"}}}
+		if got := (&Server{cfg: &config.Config{PublicURL: public}}).clientAddr(r); got != "127.0.0.1" {
+			t.Errorf("public_url %q: %s", public, got)
+		}
+	}
+	for _, c := range []struct{ remote, forwarded, want string }{
+		{"127.0.0.1:5000", "", "127.0.0.1"},
+		{"127.0.0.1:5000", "100.64.0.7", "100.64.0.7"},
+		{"[::1]:5000", "1.2.3.4, fd7a::1", "fd7a::1"},
+		{"127.0.0.1:5000", "not an address", "127.0.0.1"},
+		{"192.168.0.9:5000", "100.64.0.7", "192.168.0.9"},
+	} {
+		r := &http.Request{RemoteAddr: c.remote, Header: http.Header{}}
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		if got := proxied.clientAddr(r); got != c.want {
+			t.Errorf("%s %q: %s, want %s", c.remote, c.forwarded, got, c.want)
+		}
+	}
+}
+
 func TestWebLoginCodesAndSessions(t *testing.T) {
 	e := newWeb(t, nil)
 	now := time.Now()

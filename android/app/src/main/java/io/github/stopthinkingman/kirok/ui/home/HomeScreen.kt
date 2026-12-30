@@ -380,7 +380,7 @@ fun HomeScreen(
         val busy = vm.inProgressCount(req.ids)
         GtConfirmDialog(
             title = "${req.label}를 목록에서 삭제할까요?",
-            body = "전사문·요약·메모와 공유로 가져온 사본이 삭제됩니다. 기기의 원본 녹음 파일은 남습니다. 삭제한 녹음은 자동으로 다시 나타나지 않습니다." +
+            body = "휴지통으로 옮깁니다. 30일 동안 설정의 휴지통에서 복원할 수 있고, 그 뒤에는 전사문·요약·메모와 공유로 가져온 사본이 완전히 삭제됩니다. 기기의 원본 녹음 파일은 남습니다. 삭제한 녹음은 자동으로 다시 나타나지 않습니다." +
                 if (busy > 0) "\n처리 중인 ${busy}개는 제외됩니다." else "",
             confirmText = "삭제",
             onConfirm = { vm.delete(req.ids, req.label); deleteRequest = null },

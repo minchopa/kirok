@@ -1,6 +1,7 @@
 package io.github.stopthinkingman.kirok.data.guess
 
 import io.github.stopthinkingman.kirok.data.backup.BackupSql
+import io.github.stopthinkingman.kirok.data.backup.largeText
 import io.github.stopthinkingman.kirok.data.backup.RoomBackupSql
 import io.github.stopthinkingman.kirok.data.backup.SqlRow
 import io.github.stopthinkingman.kirok.data.correct.CorrectRules
@@ -267,8 +268,7 @@ class GuessStore internal constructor(
     // ---- reads
 
     private fun effective(recordingId: Long): List<EffectiveUtterance>? {
-        val js = sql.query("SELECT transcriptJson FROM recordings WHERE id = ?", listOf(recordingId)).firstOrNull()?.get("transcriptJson") as? String
-            ?: return null
+        val js = sql.largeText(recordingId, "transcriptJson") ?: return null
         val t = runCatching { json.decodeFromString(Transcript.serializer(), js) }.getOrNull() ?: return null
         return EffectiveTranscript.build(t, TranscriptEditor.edits(sql, recordingId).values.toList())
     }
